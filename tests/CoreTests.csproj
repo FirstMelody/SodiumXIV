@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="CleanWindow/**/*.cs" />
     <Compile Include="../Dev/PresentHistory.cs;../Dev/CallbackLifetime.cs;../FileLog.cs" />
   </ItemGroup>
 </Project>

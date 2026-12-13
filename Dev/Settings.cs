@@ -168,6 +168,7 @@ public sealed partial class Plugin
         var current=OutputSettings.Read(quality,gen.SelectedMode);
         var draft=outputDraft??current;
         Section("输出方式");
+        if(gen.CaptureConflict)ImGui.TextWrapped(FrameGeneration.CaptureWarning);
         Switch("无边框 Flip",ref draft.Flip);
         ImGui.SameLine(Em*16);
         Switch("补帧",ref draft.Generation);
@@ -223,6 +224,10 @@ public sealed partial class Plugin
             if(ImGui.Button("恢复无边框"))trial.Request();
             ImGui.SameLine();
             ImGui.TextColored(Warn,"启用 Flip 前请先退出独占全屏");
+            return;
+        }
+        if(gen.CaptureConflict&&draft.Generation){
+            ImGui.TextColored(Warn,"请关闭补帧开关或停用 CleanWindow");
             return;
         }
         if(Primary("应用",5)){

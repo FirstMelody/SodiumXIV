@@ -112,6 +112,22 @@ if($type.GetField('trialRequested',$flags).GetValue($live)){throw 'Apply did not
 $request.Invoke($live,@([Enum]::Parse($modes,'Native'),$false))
 $apply.Invoke($live,@())
 'PASS: draft, apply, mode switching, trial promotion and focus retention'
+$guard=$type.GetMethod('SetCaptureConflict',$flags)
+$guard.Invoke($live,@($true))
+foreach($name in 'Fsr','FsrFlip','IntelFlip'){
+    $request.Invoke($live,@([Enum]::Parse($modes,$name),$false))
+    $apply.Invoke($live,@())
+    if($actualMode.GetValue($live).ToString() -ne 'Native'){throw "CleanWindow allowed $name"}
+}
+$guard.Invoke($live,@($false))
+$request.Invoke($live,@([Enum]::Parse($modes,'FsrFlip'),$false))
+$apply.Invoke($live,@())
+if(!$active.GetValue($live)){throw 'Manual recovery failed'}
+$guard.Invoke($live,@($true))
+$apply.Invoke($live,@())
+if($active.GetValue($live)){throw 'Late CleanWindow load did not request shutdown'}
+$guard.Invoke($live,@($false))
+'PASS: CleanWindow conflict, late load and manual recovery'
 $allows=$type.GetMethod('AllowsAutoFg',$static)
 if(!$allows.Invoke($null,@($settings))){throw 'Default auto FG was disabled'}
 foreach($key in 'PreferIntel','ForceXeSS','PreferFlip','PreferGeneration'){

@@ -50,11 +50,26 @@ public sealed partial class Plugin
         }
         catch(Exception e){qualityInfo=e.Message;Write("画质 "+e);DisposeQuality();}
     }
-    private void UpdateQuality()
+    private CleanWindowCompat? cleanWindow;
+    private int checkCapturePlugins=1;
+    private void OnActivePluginsChanged(IActivePluginsChangedEventArgs _) =>
+        Interlocked.Exchange(ref checkCapturePlugins,1);
+
+    private unsafe void UpdateQuality()
     {
         if(fg==null)return;
         try
         {
+            if(Interlocked.Exchange(ref checkCapturePlugins,0)!=0){
+                bool loaded=pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName=="CleanWindow");
+                if(loaded)cleanWindow??=new CleanWindowCompat(Write);
+                fg.SetCaptureConflict(cleanWindow?.Refresh(loaded)==false);
+            }
+            if(cleanWindow?.Attached==true){
+                var device=FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Device.Instance();
+                var chain=device==null?null:device->SwapChain;
+                CleanWindowCompat.Publish(chain==null?0:(nint)chain->DXGISwapChain);
+            }
             if(applyQuality)
             {
                 applyQuality=false;
@@ -166,5 +181,6 @@ public sealed partial class Plugin
     private void DisposeQuality()
     {
         dlss?.Dispose();dlss=null;pacing?.Dispose();pacing=null;fg?.Dispose();fg=null;
+        cleanWindow?.Dispose();cleanWindow=null;
     }
 }

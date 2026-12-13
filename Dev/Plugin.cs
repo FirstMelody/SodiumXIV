@@ -88,6 +88,7 @@ public sealed partial class Plugin : IDalamudPlugin
         legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
         pi.UiBuilder.OpenMainUi += Toggle;
         pi.UiBuilder.OpenConfigUi += Toggle;
+        pi.ActivePluginsChanged += OnActivePluginsChanged;
         framework.Update += UpdateTrial;
         pi.UiBuilder.Draw += Draw;
     }
@@ -292,6 +293,9 @@ public sealed partial class Plugin : IDalamudPlugin
             if(fg.Combined)ImGui.TextWrapped(fg.ComboHud.Length>0?fg.ComboHud:fg.ComboStatus);
             else if(fg.Enabled)ImGui.TextWrapped(fg.Rate.Length>0?fg.Rate:"等待补帧输入");
             if(pacing?.HookOk!=true&&graphCount==0)ImGui.TextColored(Warn,"未接入游戏 Present");
+            if(fg.CaptureConflict)ImGui.TextWrapped(FrameGeneration.CaptureWarning);
+            else if(cleanWindow?.Attached==true)ImGui.TextColored(Mint,"CleanWindow · 仅捕获游戏主画面");
+            else if(cleanWindow?.NativePath==true)ImGui.TextColored(Subtle,"CleanWindow · 使用插件自身抓帧，未启用兼容补丁");
             if(fg.NeedsXeAttention)ImGui.TextWrapped(fg.XeStatus);
             Row("原始帧");
             ImGui.TextUnformatted(hudFps+"   ·   "+hudTiming);
@@ -303,6 +307,7 @@ public sealed partial class Plugin : IDalamudPlugin
     }
     public void Dispose()
     {
+        pi.ActivePluginsChanged -= OnActivePluginsChanged;
         framework.Update -= UpdateTrial;
         pi.UiBuilder.Draw -= Draw;
         // DLSS state must also survive developer updates in borderless mode.

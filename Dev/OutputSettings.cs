@@ -36,9 +36,25 @@ internal sealed unsafe partial class FrameGeneration
     internal bool Changing=>pendingMode.HasValue;
     internal OutputMode LastRequest {get;private set;}
     internal volatile bool Paused;
+    internal bool CaptureConflict { get; private set; }
+    internal const string CaptureWarning="CleanWindow 兼容检查失败，为避免崩溃已暂停补帧。请先停用 CleanWindow 再试。";
+    private static bool Generates(OutputMode mode)=>mode is OutputMode.Fsr or OutputMode.FsrFlip or OutputMode.IntelFlip;
+
+    internal void SetCaptureConflict(bool loaded){
+        if(CaptureConflict==loaded)return;
+        CaptureConflict=loaded;
+        if(!loaded)return;
+        CancelAutomaticFg();
+        if(Generates(SelectedMode))RequestMode(OutputMode.Native);
+        log(CaptureWarning);
+    }
 
     internal void RequestMode(OutputMode mode,bool test=false){
         CancelAutomaticFg();
+        if(CaptureConflict&&Generates(mode)){
+            log(CaptureWarning);
+            return;
+        }
         LastRequest=mode;
         pendingMode=mode;
         pendingTrial=test;
