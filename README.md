@@ -4,9 +4,9 @@
 
 ## 安装
 
-在 Dalamud 设置的自定义插件仓库中添加以下地址。已添加 LithiumXIV 的用户只需刷新插件列表。
+在 Dalamud 设置的自定义插件仓库中添加以下[共享仓库](https://github.com/FirstMelody/DalamudPlugins)地址。已订阅 LithiumXIV 旧源的用户可继续使用原地址，迁移时替换旧条目即可。
 
-    https://raw.githubusercontent.com/FirstMelody/LithiumXIV/main/repo.json
+    https://raw.githubusercontent.com/FirstMelody/DalamudPlugins/main/pluginmaster.json
 
 停用 FramePerfectCN、Frame Perfect 和 XivDlssFix 后安装 SodiumXIV。使用 `/sodium` 打开设置，也支持旧命令 `/fpcn`。旧开发版配置和 DLSS 备份保存在原目录，请在旧版中完成需要的恢复操作。
 
