@@ -38,7 +38,7 @@ internal sealed unsafe partial class FrameGeneration
                     else if(sceneBound){
                         afterEval=false;
                         lock(gate){
-                            if(!disposed && (Enabled||Combined) && engine!=0 && saveScene!=null)
+                            if(InWorld && !disposed && (Enabled||Combined) && engine!=0 && saveScene!=null)
                                 gotHud=saveScene(engine,sc->DXGISwapChain)==1;
                         }
                     }

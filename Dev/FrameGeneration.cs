@@ -15,9 +15,23 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
     private delegate* unmanaged<nint,void*,int> present;
     private delegate* unmanaged<nint,uint> detail;
     private delegate* unmanaged<nint,void> release;
+    private delegate* unmanaged<nint,uint,void> setCadence;
+    private delegate* unmanaged<nint,uint*,ulong> readCadence;
+    internal volatile FrameCadence Cadence=FrameCadence.Balanced;
+    private FrameCadence appliedCadence=FrameCadence.Balanced;
+    internal volatile string ScheduleStats="";
+    internal string ScheduleLabel=>Cadence switch{
+        FrameCadence.LowLatency=>"低延迟",FrameCadence.Smooth=>"流畅优先",_=>"均衡"
+    };
+    private void ApplyCadence(){
+        appliedCadence=Cadence;
+        setCadence(engine,(uint)appliedCadence);
+        log($"补帧调度 · {ScheduleLabel}");
+        ResetScheduleStats();
+    }
     private string runtime="";
     private Task<string>? amdCheck;
-    // Called under gate. Flip and XeFG only need the bridge, not AMD's runtime.
+    // Called under gate. Both plain Flip and FSR use the DX12 proxy swap chain.
     private bool PrepareAmd()
     {
         if(runtime.Length!=0)return true;
@@ -55,12 +69,13 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             else Note("联合输出正在使用插帧。");
             return;
         }
-        if(on && (Flip||output!=0)){
+        if(on && (Flip)){
             Note("请先停止当前输出，再从补帧与 Flip 页同时启用。");return;
         }
         Limiter.ResetSample();
         Paused=false;
         Enabled=on;
+        ScheduleStats="";
         trialEnd=trial?Environment.TickCount64+15000:0;
         Rate="";sample=0;total=extra=inputs=misses=0;
         Note(on?"等待前台超分输入": "关闭");
@@ -84,9 +99,9 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         saveScene=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"saveScene");
         present=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"presentPair");
         detail=(delegate* unmanaged<nint,uint>)NativeLibrary.GetExport(module,"detail");
-        drawFlip=(delegate* unmanaged<nint*,void*,nuint*,int>)NativeLibrary.GetExport(module,"flipDraw");
-        closeFlip=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(module,"flipClose");
-        hideFlip=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(module,"flipHide");
+        flipEligible=(delegate* unmanaged<nint,int>)NativeLibrary.GetExport(module,"flipEligible");
+        setCadence=(delegate* unmanaged<nint,uint,void>)NativeLibrary.GetExport(module,"setCadence");
+        readCadence=(delegate* unmanaged<nint,uint*,ulong>)NativeLibrary.GetExport(module,"readCadence");
         LoadUnified();
         release=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(module,"release");
     }
@@ -97,9 +112,9 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
     }
     internal void Capture(uint w,uint h,float x,float y,float mx,float my,byte reset)
     {
-        if(Paused||(!Enabled&&!Combined))return;
+        if(!InWorld||Paused||(!Enabled&&!Combined))return;
         lock(gate)try{
-            if(disposed||Paused||inside||Flip||output!=0)return;
+            if(!InWorld||disposed||Paused||inside||Flip)return;
             if(Combined ? (session==0||engine==0) : (!Enabled||session!=0))return;
             var rt=RenderTargetManager.Instance();
             if(rt==null||rt->DepthStencil==null||rt->Velocity==null||w==0||h==0)return;
@@ -112,7 +127,10 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             int rc;
             var start=System.Diagnostics.Stopwatch.GetTimestamp();
             fixed(nint* p=&engine)fixed(char* path=runtime)
-                rc=capture(p,path,z,v,w,h,x,y,MathF.CopySign(w,mx),MathF.CopySign(h,my),reset);
+                rc=capture(p,path,z,v,w,h,x,y,MathF.CopySign(w,mx),MathF.CopySign(h,my),resetInput?1:reset);
+            if(rc==0)resetInput=false;
+            if(first&&engine!=0)ApplyCadence();
+            captureBusy=Combined&&rc==2;
             afterEval=rc==0 && SeparateHud && targetHook?.IsEnabled==true;
             sceneBound=gotHud=false;
             if(!first&&!Combined)captureTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
@@ -132,7 +150,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(!Enabled){Stop();return;}
             long now=Environment.TickCount64;
             if(trialEnd!=0&&now>=trialEnd){Enabled=false;Rate="";Note($"限时测试结束 · 额外提交 {total} 帧");Stop();return;}
-            if(Paused||engine==0)return;
+            if(!InWorld||resetInput||Paused||engine==0)return;
             var sc=(SwapChain*)swapChain;
             if(sc==null||sc->DXGISwapChain==null)return;
             inside=true;
@@ -164,6 +182,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
                 int accepted=inputs-skippedInputs;
                 Limiter.ObserveWindow(accepted,accepted+extra,skippedInputs);
                 Rate=$"FG +{extra*1000.0/(now-sample):F0}/s";
+                ScheduleStats=$"{ScheduleLabel} · 跳过 {skippedInputs}/{inputs}";
                 Status=$"原生 {inputs} 帧 · 额外提交 {extra} 帧 / {now-sample} ms · 累计 {total}";
                 if(skippedInputs!=0)Status+=$" · 跳过 {skippedInputs}";
                 if(SeparateHud)Status+=$" · UI 分离 {hudFrames}/{inputs}";
@@ -182,7 +201,8 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         targetHook?.Disable();
         targetCallbacks.Close(()=>targetHook?.Dispose());
         lock(gate){
-            disposed=true;Enabled=Flip=false;CloseCombined();CloseOutput();Stop();
+            disposed=true;Enabled=Flip=false;CloseCombined();retiringWorker?.Dispose();retiringWorker=null;Stop();
+            FinishFlipCheck(true);
             DisposeXe();
             if(module!=0)NativeLibrary.Free(module);
         }

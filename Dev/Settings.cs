@@ -19,7 +19,7 @@ public sealed partial class Plugin
         string action=args.Trim().ToLowerInvariant();
         if(action=="hud"){SetHud(!quality.ShowPerformance);return;}
         if(fg==null){Toggle();return;}
-        var current=fg.SelectedMode;
+        var current=fg.SettingsMode(quality);
         OutputMode? mode=action switch{
             "off"=>OutputMode.Native,
             "fg"=>current==OutputMode.Fsr?OutputMode.Native:OutputMode.Fsr,
@@ -35,7 +35,12 @@ public sealed partial class Plugin
             visible=true;page=1;return;
         }
         outputDraft=null;
-        fg.RequestMode(mode.Value,action is "combo" or "xefg");
+        bool test=action is "combo" or "xefg";
+        fg.RequestMode(mode.Value,test);
+        if(!test&&fg.SelectedMode==mode.Value){
+            OutputSettings.Read(quality,mode.Value).Write(quality);
+            quality.Save();
+        }
     }
     private void DrawWindow()
     {
@@ -69,7 +74,7 @@ public sealed partial class Plugin
         finally { ImGui.PopStyleColor(13);ImGui.PopStyleVar(5); }
     }
 
-    private static bool Segments(string id,ReadOnlySpan<string> options,ref int index,bool navigation=false)
+    private static bool Segments(string id,ReadOnlySpan<string> options,ref int index,bool navigation=false,ReadOnlySpan<string> hints=default)
     {
         float gap=Em*.24f;
         float width=(Space-gap*(options.Length-1))/options.Length;
@@ -87,6 +92,7 @@ public sealed partial class Plugin
                 }
                 bool pressed=ImGui.Button(options[i],new Vector2(width,Em*(navigation?2.15f:1.8f)));
                 if(selected)ImGui.PopStyleColor(2);
+                if(i<hints.Length&&ImGui.IsItemHovered())ImGui.SetTooltip(hints[i]);
                 if(!selected&&pressed){index=i;changed=true;}
             }
         }
@@ -125,7 +131,7 @@ public sealed partial class Plugin
     {
         ImGui.AlignTextToFramePadding();
         ImGui.TextColored(Subtle,name);
-        ImGui.SameLine(Em*8.8f);
+        ImGui.SameLine(Em*9.65f);
     }
 
     private static bool Primary(string label,float width=8)
@@ -142,7 +148,12 @@ public sealed partial class Plugin
     {
         if(Segments("tabs",Pages,ref page,true)&&page==2)Refresh();
         var size=page==1&&fg!=null?new Vector2(0,-Em*3.05f):Vector2.Zero;
-        var open=ImGui.BeginChild(Pages[page],size,false);
+        // Borderless children otherwise discard horizontal window padding.
+        float inset=.85f*Em;
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding,new Vector2(inset,.48f*Em));
+        bool open;
+        try{open=ImGui.BeginChild(Pages[page],size,false,ImGuiWindowFlags.AlwaysUseWindowPadding);}
+        finally{ImGui.PopStyleVar();}
         try
         {
             if(!open)return;
@@ -152,7 +163,11 @@ public sealed partial class Plugin
             else DrawOutput(fg);
         }
         finally{ImGui.EndChild();}
-        if(page==1&&fg!=null)DrawOutputFooter(fg);
+        if(page==1&&fg!=null){
+            ImGui.Indent(inset);
+            try{DrawOutputFooter(fg);}
+            finally{ImGui.Unindent(inset);}
+        }
     }
 
     private static void FpsSlider(string label,ref int value,int min,int max)
@@ -165,7 +180,7 @@ public sealed partial class Plugin
 
     private void DrawOutput(FrameGeneration gen)
     {
-        var current=OutputSettings.Read(quality,gen.SelectedMode);
+        var current=OutputSettings.Read(quality,gen.SettingsMode(quality));
         var draft=outputDraft??current;
         Section("输出方式");
         if(gen.CaptureConflict)ImGui.TextWrapped(FrameGeneration.CaptureWarning);
@@ -182,6 +197,13 @@ public sealed partial class Plugin
             }
             else ImGui.TextUnformatted("FSR FG   ·   XeFG 需开启 Flip");
             Section("补帧参数");
+            Row("帧调度");
+            int cadence=(int)draft.Cadence;
+            if(Segments("cadence",["低延迟","均衡","流畅优先"],ref cadence,hints:[
+                "跳过额外的平滑等待，优先响应操作。帧间隔可能波动。",
+                "根据帧耗时缩短等待，兼顾操作响应与画面平稳。",
+                "适当延后过早到达的帧，减少提交间隔波动。可能增加延迟。"]))
+                draft.Cadence=(FrameCadence)cadence;
             Row("帧率策略");
             int strategy=draft.Adaptive?1:0;
             if(Segments("strategy",["固定 ×2","自适应目标"],ref strategy))draft.Adaptive=strategy==1;
@@ -190,6 +212,10 @@ public sealed partial class Plugin
                 if(ImGui.IsItemHovered())ImGui.SetTooltip("按插帧提交比例调整原始帧上限，最高 ×2。不会跟随显示器刷新率。Ctrl + 点击输入数值。");
             }
             Switch("分离游戏 UI，减少重影",ref draft.Protect);
+            if(draft.Flip){
+                Switch("连续 2 秒提交低于输入时停止补帧",ref draft.StopSlow);
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("默认关闭。开启后仅停止补帧，保留无边框 Flip。");
+            }
         }
         Section("帧率限制");
         Switch("限制原始帧率",ref draft.Limit);
@@ -218,7 +244,7 @@ public sealed partial class Plugin
 
     private void DrawOutputFooter(FrameGeneration gen)
     {
-        var draft=outputDraft??OutputSettings.Read(quality,gen.SelectedMode);
+        var draft=outputDraft??OutputSettings.Read(quality,gen.SettingsMode(quality));
         ImGui.Separator();
         if(draft.Flip&&trial.Owned){
             if(ImGui.Button("恢复无边框"))trial.Request();
@@ -233,6 +259,7 @@ public sealed partial class Plugin
         if(Primary("应用",5)){
             draft.Write(quality);
             gen.SeparateHud=draft.Protect;
+            gen.Cadence=draft.Cadence;
             gen.RequestMode(draft.Mode);
             outputDraft=null;
             quality.Save();
@@ -240,7 +267,7 @@ public sealed partial class Plugin
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
         var status=outputDraft.HasValue?"待应用":gen.Changing?"正在应用":gen.Paused?"后台暂停，切回自动恢复":
-            gen.Preparing?"正在准备":gen.RemainingSeconds>0?$"试用剩余 {gen.RemainingSeconds} 秒":
+            gen.SettingsMode(quality)!=gen.SelectedMode?"等待前台无边框":gen.WaitingForWorld?"进入游戏后补帧":gen.Preparing?"正在准备":gen.RemainingSeconds>0?$"试用剩余 {gen.RemainingSeconds} 秒":
             gen.Combined?gen.ComboHud.Length>0?gen.ComboHud:"联合输出采样中":
             gen.Enabled?gen.Rate.Length>0?gen.Rate:"等待补帧输入":
             gen.Flip?"Flip 已开启":"游戏原生输出";

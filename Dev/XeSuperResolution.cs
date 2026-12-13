@@ -105,7 +105,7 @@ internal sealed unsafe partial class FrameGeneration
         UseXe=false;xeUnavailable=true;
         XeStatus="XeSS 未接管 · "+error;log(XeStatus);
     }
-    internal void UpdateXe(bool manual,bool exclusive,bool hooksOk,bool allowAutomatic){
+    internal void UpdateXe(bool manual,bool hooksOk){
         if(disposed)return;
         if(Interlocked.Exchange(ref retryPending,0)!=0){
             // A UI request must not clear the path underneath an in-flight render callback.
@@ -179,11 +179,6 @@ internal sealed unsafe partial class FrameGeneration
             }
             if(!UseXe){
                 XeStatus=graphics->GraphicsRezoUpscaleType==2?"DLSS · RTX":"正在等待 DLSS 通道";
-            }
-            if(allowAutomatic&&!Rtx&&!exclusive&&Volatile.Read(ref autoConsumed)==0&&
-                TakeAutoRequest(allowAutomatic,XeActive,GetForegroundWindow()==(nint)dev->hWnd)){
-                SetCombined(true,false);
-                LastRequest=OutputMode.FsrFlip;
             }
         }catch(Exception e){XeError(e.Message);}
     }

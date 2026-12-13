@@ -10,6 +10,8 @@ public sealed partial class Plugin
     [PluginService] internal static ISigScanner SigScanner {get;private set;}=null!;
     [PluginService] internal static IPluginLog PluginLog {get;private set;}=null!;
     [PluginService] internal static IDalamudPluginInterface PluginInterface {get;private set;}=null!;
+    [PluginService] internal static IClientState ClientState {get;private set;}=null!;
+    [PluginService] internal static IPlayerState PlayerState {get;private set;}=null!;
     [PluginService] internal static IGameConfig GameConfig {get;private set;}=null!;
     private DlssController? dlss;
     private FrameGeneration? fg;
@@ -28,7 +30,7 @@ public sealed partial class Plugin
         {
             if(pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName is "FramePerfect" or "FramePerfectCN" or "XivDlssFix"))
                 throw new InvalidOperationException("请先停用 FramePerfectCN、Frame Perfect 或 DLSS Fix");
-            quality=pi.GetPluginConfig() as Configuration ?? new Configuration{Mode=DlssMode.GameDefault,Preset=PresetOverride.Game,Reflex=ReflexMode.On,Enabled=false};
+            quality=pi.GetPluginConfig() as Configuration ?? new Configuration{UseAutomaticOutput=true,Mode=DlssMode.GameDefault,Preset=PresetOverride.Game,Reflex=ReflexMode.On,Enabled=false};
             mode=Math.Max(0,Array.IndexOf(Modes,quality.Mode));
             preset=Math.Max(0,Array.IndexOf(Presets,quality.Preset));
             reflexMode=Math.Clamp((int)quality.Reflex,0,2);
@@ -41,7 +43,8 @@ public sealed partial class Plugin
             scale=quality.CustomScalePercent;sharp=quality.Sharpness*100;fixedScale=quality.LockResolution;
             quality.OriginalLimit=Math.Clamp(quality.OriginalLimit,30,360);
             quality.OutputTarget=Math.Clamp(quality.OutputTarget,60,480);
-            fg=new FrameGeneration(dir,Write){SeparateHud=quality.ProtectHud};
+            if(!Enum.IsDefined(quality.Cadence))quality.Cadence=FrameCadence.Balanced;
+            fg=new FrameGeneration(dir,Write){SeparateHud=quality.ProtectHud,Cadence=quality.Cadence};
             fg.InitHud();
             pacing=new FramePacing(quality,log){Generation=fg};
             dlss=new DlssController(quality,log){Pacing=pacing};
@@ -88,7 +91,9 @@ public sealed partial class Plugin
                 if(dlss?.HooksOk==true) dlss.OnSettingsChanged(rebuild);
                 qualityInfo="已保存";
             }
-            fg?.UpdateXe(quality.ForceXeSS,trial.Owned,dlss?.HooksOk==true,FrameGeneration.AllowsAutoFg(quality));
+            fg?.UpdateGameplay(ClientState.IsLoggedIn,PlayerState.IsLoaded,quality.StopSlowGeneration);
+            fg?.UpdateXe(quality.ForceXeSS,dlss?.HooksOk==true);
+            fg?.AutoFlip(quality,trial.Owned);
             fg?.OutputTick();
             fg?.LimitOriginalFrame(quality);
             pacing?.FrameStart();

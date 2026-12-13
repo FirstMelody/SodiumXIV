@@ -105,6 +105,110 @@ int main(int argc,char** argv){
         test.Reset();DestroyWindow(popup);DestroyWindow(owner);
         return passed==64?0:33;
     }
+    bool coldIntel=argc>1&&std::string_view(argv[1])=="cold-intel";
+    bool toggleIntel=coldIntel||(argc>1&&std::string_view(argv[1])=="toggle-intel");
+    bool cold=coldIntel||(argc>1&&std::string_view(argv[1])=="cold-flip");
+    bool toggle=cold||toggleIntel||(argc>1&&std::string_view(argv[1])=="toggle");
+    if(toggle || (argc>1 && std::string_view(argv[1])=="handoff")){
+        // Keep both popups hidden. Exercise actual DX12 shutdown and DX11
+        // submission on the same game device without taking desktop focus.
+        RECT rect{0,0,W,H};
+        auto pump=[]{
+            MSG msg;
+            while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
+                TranslateMessage(&msg);DispatchMessageW(&msg);
+            }
+        };
+        for(int cycle=0;cycle<5;cycle++){
+            auto ref=new UnifiedRef(std::make_shared<UnifiedSession>());
+            auto& s=**ref;
+            if(toggleIntel){
+                s.e->useIntel=true;
+                GetFullPathNameW(L"..\\XeSS\\bin\\libxess_fg.dll",MAX_PATH,path,nullptr);
+                for(int i=0;i<16;i+=5)s.e->camera[i]=s.e->camera[16+i]=1;
+            }
+            HWND popup=s.popup=makeComboWindow(window,rect);
+            if(!popup)return 70;
+            CHECK(launchUnified(*ref,a.Get(),W,H,path));
+            auto e=s.e.get();
+            if(cold){
+                for(int i=0;i<600&&e->realCount<80;i++){
+                    pump();
+                    ctx->ClearRenderTargetView(color.Get(),bg);
+                    int rc=unifiedPlain(e,sc.Get());
+                    if(rc<0||e->fault){printf("plain failed %d / %d\n",rc,int(e->fault));return 82;}
+                    CHECK(sc->Present(0,0));
+                    Sleep(6);
+                }
+                printf("cold Flip: real %u generated %u presented %u\n",e->realCount.load(),e->generatedCount.load(),e->displayCount.load());
+                if(e->realCount<80||e->generatedCount||e->displayCount<75)return 83;
+            }
+            for(int i=0;i<500;i++){
+                pump();
+                if(e->fault)return 71;
+                ctx->ClearRenderTargetView(color.Get(),bg);
+                int rc=e->capture(z.Get(),v.Get(),W,H,0,0,W,H,false);
+                if(!rc&&unifiedSubmit(e,sc.Get())!=1)return 72;
+                CHECK(sc->Present(0,0));
+                if(!rc&&e->generatedCount>=5)break;
+                Sleep(5);
+            }
+            if(e->generatedCount<5)return 73;
+            if(toggle){
+                auto chain=e->chain.Get();
+                for(int pass=0;pass<2;pass++){
+                    bool plain=pass==0;
+                    auto before=e->realCount.load();
+                    UINT baseline=0;
+                    for(int i=0;i<300&&e->realCount<before+32;i++){
+                        pump();
+                        ctx->ClearRenderTargetView(color.Get(),bg);
+                        int rc=0;
+                        if(plain)rc=unifiedPlain(e,sc.Get());
+                        else if(!e->capture(z.Get(),v.Get(),W,H,0,0,W,H,false)){
+                            e->saveScene(sc.Get());
+                            rc=unifiedSubmit(e,sc.Get());
+                        }
+                        if(rc<0||e->fault){printf("fault %d rc %d\n",int(e->fault),rc);return 79;}
+                        CHECK(sc->Present(0,0));
+                        Sleep(6);
+                        if(!baseline&&e->realCount>=before+6)baseline=e->generatedCount;
+                    }
+                    printf("pass %d: real %u generated after warmup %u\n",pass,e->realCount-before,e->generatedCount-baseline);
+                    if(e->realCount<before+32||!baseline||chain!=e->chain.Get()||
+                        (plain?e->generatedCount!=baseline:e->generatedCount<=baseline))return 80;
+                }
+            }
+            HANDLE worker=unifiedCloseAsync(ref);
+            if(!worker)return 74;
+            auto start=GetTickCount64();
+            while(WaitForSingleObject(worker,0)!=WAIT_OBJECT_0){
+                if(GetTickCount64()-start>3000)return 75;
+                pump();
+                CHECK(sc->Present(0,0));
+                Sleep(5);
+            }
+            CloseHandle(worker);
+            pump();
+            if(IsWindow(popup))return 76;
+            CHECK(sc->Present(0,0));
+            if(toggle){heartbeat=GetTickCount64();continue;}
+            Borderless next;
+            CHECK(next.init(sc.Get(),d,rect));
+            int accepted=0;
+            for(int i=0;i<40;i++){
+                auto result=next.submit(back.Get());
+                if(FAILED(result))return 77;
+                accepted+=result==S_OK;
+                CHECK(sc->Present(0,0));
+                Sleep(4);
+            }
+            if(!accepted)return 78;
+            heartbeat=GetTickCount64();
+            printf("handoff %d: Flip accepted %d/40\n",cycle+1,accepted);
+        }
+        return 0;
+    }
     if(argc>1 && std::string_view(argv[1])=="stall"){
         simulateStall=true;
         auto ref=new UnifiedRef(std::make_shared<UnifiedSession>());
@@ -121,10 +225,13 @@ int main(int argc,char** argv){
             if(poll==1)s.shown=true;
             if(poll==-1001){
                 auto start=steady_clock::now();
-                unifiedClose(ref);
+                HANDLE worker=unifiedCloseAsync(ref);
                 double ms=duration<double,std::milli>(steady_clock::now()-start).count();
                 printf("watchdog: skipped=%d phase=%u close=%.3f ms\n",skipped,info[3],ms);
-                for(int j=0;j<300&&!weak.expired();j++)Sleep(5);
+                if(!worker)return 27;
+                DWORD result=WaitForSingleObject(worker,1500);
+                CloseHandle(worker);
+                if(result!=WAIT_OBJECT_0)return 28;
                 printf("async cleanup: %d\n",int(weak.expired()));
                 return weak.expired()&&skipped>30&&ms<100?0:26;
             }
@@ -151,15 +258,20 @@ int main(int argc,char** argv){
             CHECK(a->CreateRenderTargetView(low.Get(),nullptr,&sceneTarget));
         }
         const std::string_view mode(argv[1]);
-        bool bench=mode=="bench";
+        bool cadenceTest=mode=="cadence"||mode=="cadence40"||mode=="cadence-intel";
+        bool bench=mode=="bench"||cadenceTest;
+        int periodMs=mode=="cadence40"?25:10;
+        const int profiles[]={3,0,1,2,2,1,0,3};
         bool focus=mode=="focus-fsr"||mode=="focus-intel";
-        for(int cycle=0;cycle<(bench?4:3);cycle++){
-            serialTest=bench&&(cycle==0||cycle==3);
+        for(int cycle=0;cycle<(cadenceTest?8:bench?4:3);cycle++){
+            serialTest=!cadenceTest&&bench&&(cycle==0||cycle==3);
+            legacyPacing=cadenceTest&&profiles[cycle]==3;
             for(auto& t:timings)t=0;
             peakPending=0;
             UnifiedSession session;
             auto e=session.e.get();
-            e->useIntel=mode=="intel"||mode=="focus-intel";
+            e->useIntel=mode=="intel"||mode=="focus-intel"||mode=="cadence-intel";
+            if(cadenceTest)setCadence(e,profiles[cycle]);
             if(e->useIntel){
                 GetFullPathNameW(L"..\\XeSS\\bin\\libxess_fg.dll",MAX_PATH,path,nullptr);
                 for(int j=0;j<32;j+=5)if(j<16)e->camera[j]=e->camera[16+j]=1;
@@ -173,7 +285,7 @@ int main(int argc,char** argv){
             auto timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
             bool recovering=false;
             int resumed=0;
-            for(int i=0;i<260;i++){
+            for(int i=0;i<(periodMs==25?140:260);i++){
                 heartbeat=GetTickCount64();tick=i;stage=e->phase.load();
                 if(focus){
                     if(i==80||i==180){
@@ -203,7 +315,7 @@ int main(int argc,char** argv){
                 if(rc<0){printf("failed %d %x phase %d\n",rc,detail(e),stage.load());return 16;}
                 if(rc==0){
                     if((bench||cycle!=1)&&e->saveScene(sc.Get())!=1)return 17;
-                    if(cycle!=1){
+                    if(cadenceTest||cycle!=1){
                         lastBadge=i;
                         D3D11_RECT badge{64+i,32,100+i,56};
                         float panel[]={.6f,.4f,.2f,1};
@@ -215,10 +327,10 @@ int main(int argc,char** argv){
                 CHECK(sc->Present(0,0));
                 if(!bench)Sleep(i%7==0?1:10);
                 else {
-                    auto goal=benchStart+milliseconds((i+1)*10-(i%4==0?5:0));
+                    auto goal=benchStart+milliseconds((i+1)*periodMs-(i%4==0?periodMs/2:0));
                     LARGE_INTEGER due{};
                     due.QuadPart=duration_cast<nanoseconds>(steady_clock::now()-goal).count()/100;
-                    if(due.QuadPart<0&&SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))WaitForSingleObject(timer,30);
+                    if(due.QuadPart<0&&SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))WaitForSingleObject(timer,50);
                 }
             }
             while((e->busy||e->rendering)&&!e->fault)Sleep(1);
@@ -241,6 +353,16 @@ int main(int argc,char** argv){
                 if(errors)return 39;
             }
             std::sort(gpuLatency,gpuLatency+accepted);
+            if(cadenceTest){
+                UINT peak=0;
+                auto sample=readCadence(e,&peak);
+                if((sample&0xfffff)!=accepted||!(sample>>20)||readCadence(e,&peak))return 81;
+                double errors[512]{};
+                for(int n=1;n<accepted;n++)errors[n-1]=std::abs(submitTimes[n]-submitTimes[n-1]-periodMs);
+                std::sort(errors,errors+accepted-1);
+                printf("cadence %d p50 %.2f p95 %.2f gapErrorP95 %.2f skipped %d/%d\n",profiles[cycle],
+                    gpuLatency[accepted/2],gpuLatency[accepted*95/100],errors[(accepted-1)*95/100],backpressure,accepted+backpressure);
+            }
             printf("enqueue-to-GPU P50 %.2f P95 %.2f ms, peak pending estimate %u\n",gpuLatency[accepted/2],gpuLatency[accepted*95/100],peakPending);
             printf("%s record/input/present/gpu/drain ms",serialTest?"serial":"pipeline");
             for(double t:timings)printf(" %.3f",t/accepted);
@@ -276,6 +398,7 @@ int main(int argc,char** argv){
             ctx->ClearRenderTargetView(motion.Get(),bg);
             stage=3;
             auto rc=capture(&e,path,z.Get(),v.Get(),W,H,0,0,W,H,i==115);
+            if(e)setCadence(e,round%3);
             if(rc<0){printf("capture %d %x\n",rc,detail(e));return 3;}
             if(!rc&&saveScene(e,sc.Get())!=1)return 4;
             stage=4;

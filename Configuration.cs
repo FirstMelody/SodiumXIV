@@ -49,6 +49,8 @@ public enum ReflexMode
     Boost = 2,
 }
 
+public enum FrameCadence { LowLatency, Balanced, Smooth }
+
 [Serializable]
 public sealed class Configuration : IPluginConfiguration
 {
@@ -78,10 +80,15 @@ public sealed class Configuration : IPluginConfiguration
 
     public bool ShowPerformance { get; set; } = true;
     public bool CompactPerformance { get; set; }
+    // Older saved configs already contain PreferFlip/PreferGeneration/PreferIntel.
+    // Only a fresh install uses adapter-based defaults until the first Apply.
+    public bool UseAutomaticOutput { get; set; }
     public bool PreferFlip { get; set; } = true;
     public bool PreferGeneration { get; set; } = true;
     public bool PreferIntel { get; set; }
     public bool ProtectHud { get; set; } = true;
+    public FrameCadence Cadence { get; set; } = FrameCadence.Balanced;
+    public bool StopSlowGeneration { get; set; }
     public bool AdaptiveOutput { get; set; }
     public int OutputTarget { get; set; } = 144;
     public bool LimitOriginal { get; set; }

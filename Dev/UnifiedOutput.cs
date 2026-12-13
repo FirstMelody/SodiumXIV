@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using Dalamud.Bindings.ImGui;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
 namespace FramePerfect;
@@ -6,9 +7,38 @@ namespace FramePerfect;
 internal sealed unsafe partial class FrameGeneration
 {
     private delegate* unmanaged<nint*,nint*,void*,char*,int> unifiedOpen;
-    private delegate* unmanaged<nint,void*,int> unifiedSubmit;
+    private delegate* unmanaged<nint,void*,int> unifiedSubmit,unifiedPlain;
     private delegate* unmanaged<nint,uint*,int> unifiedPoll;
-    private delegate* unmanaged<nint,void> unifiedClose;
+    private delegate* unmanaged<nint,nint> unifiedCloseAsync;
+    [DllImport("kernel32.dll")]
+    private static extern uint WaitForSingleObject(SafeWaitHandle handle,uint milliseconds);
+    private SafeWaitHandle? retiringWorker;
+    private long retirementStarted;
+    private bool retirementWarned;
+
+    // Poll only at framework boundaries. The window thread must keep servicing
+    // messages while the old DX12 chain drains and posts WM_CLOSE.
+    private bool Retiring(){
+        if(retiringWorker==null)return false;
+        var elapsed=Environment.TickCount64-retirementStarted;
+        uint result=retiringWorker.IsInvalid?uint.MaxValue:WaitForSingleObject(retiringWorker,0);
+        if(result==0){
+            retiringWorker.Dispose();
+            retiringWorker=null;
+            if(ComboStatus=="正在释放旧输出")ComboStatus="已关闭";
+            log($"联合输出 · 工作线程已退出，耗时 {elapsed} ms");
+            return true; // Give the window pump a turn before creating a new chain.
+        }
+        if(result!=258 || elapsed>=3000){
+            pendingMode=null;
+            if(!retirementWarned){
+                retirementWarned=true;
+                FlipStatus=Status="旧输出尚未释放，已取消切换并保留游戏原生输出";
+                ComboNote(FlipStatus+$" · 等待结果 {result}");
+            }
+        }
+        return true;
+    }
     private nint session,sessionSource;
     private ImDrawCallback? submitCallback;
     internal volatile bool Combined;
@@ -16,7 +46,7 @@ internal sealed unsafe partial class FrameGeneration
     private delegate* unmanaged<nint,void*,float*,int> intelSubmit;
     private Task<string>? intelCheck;
     internal void StartIntel(bool test=true){
-        if(Combined||Flip||Enabled||session!=0||engine!=0||output!=0)return;
+        if(Combined||Flip||Enabled||session!=0||engine!=0)return;
         intelCheck=Task.Run(()=>{
             var file=Path.Combine(Runtimes.Intel.Current,"libxess_fg.dll");
             VerifyXe(file,Runtimes.Intel.Expected(file,"EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27"));
@@ -46,21 +76,44 @@ internal sealed unsafe partial class FrameGeneration
     private long combinedDeadline,combinedSample,requestedAt;
     private bool trialRequested,showing;
     internal int RemainingSeconds=>!trialRequested||!showing?0:(int)Math.Max(0,(combinedDeadline-Environment.TickCount64+999)/1000);
-    internal bool Preparing=>Combined&&!showing;
+    internal bool Preparing=>(Combined||Flip)&&!showing;
     private uint lastGenerated,lastReal,lastDisplay;
     private int skipped,slowSamples,hudCaptured,submittedInputs;
+    private int gateSkips,busySkips;
+    private bool captureBusy;
+    private void ResetScheduleStats(){
+        ScheduleStats="";
+        captureBusy=false;
+        Interlocked.Exchange(ref gateSkips,0);
+        busySkips=0;
+        if(session!=0&&readCadence!=null){
+            uint ignored;
+            readCadence(engine,&ignored);
+        }
+    }
+    private void UpdateScheduleStats(int missed,int locked){
+        uint peak;
+        ulong packed=readCadence(engine,&peak);
+        ulong count=packed&0xfffff;
+        string latency=count==0?"采样中":$"{(packed>>20)/(1000.0*count):F2} ms";
+        int missing=Math.Max(0,missed-locked-busySkips);
+        string pending=IntelActive?"":$" · 估计待提交峰值 {peak} 帧";
+        ScheduleStats=$"{ScheduleLabel} · 入队到 GPU 完成平均 {latency}{pending}\n跳过 {missed} 帧 · 队列忙 {busySkips} · 锁竞争 {locked} · 缺少输入 {missing}";
+        busySkips=0;
+    }
     internal volatile string ComboHud="";
     internal volatile string ComboStatus="已关闭";
     private void LoadUnified(){
         unifiedOpen=(delegate* unmanaged<nint*,nint*,void*,char*,int>)NativeLibrary.GetExport(module,"unifiedOpen");
         intelSubmit=(delegate* unmanaged<nint,void*,float*,int>)NativeLibrary.GetExport(module,"intelSubmit");
         unifiedSubmit=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"unifiedSubmit");
+        unifiedPlain=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"unifiedPlain");
         unifiedPoll=(delegate* unmanaged<nint,uint*,int>)NativeLibrary.GetExport(module,"unifiedPoll");
-        unifiedClose=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(module,"unifiedClose");
+        unifiedCloseAsync=(delegate* unmanaged<nint,nint>)NativeLibrary.GetExport(module,"unifiedCloseAsync");
     }
     private void ComboNote(string value){ComboStatus=value;log("联合输出 · "+value);}
     internal void SetCombined(bool enable,bool test=true){
-        if(enable && (Enabled||Flip||engine!=0||output!=0||session!=0)){
+        if(enable && (Enabled||Flip||engine!=0||session!=0)){
             ComboNote("请先关闭单独的插帧和无边框 Flip。");
             return;
         }
@@ -73,19 +126,52 @@ internal sealed unsafe partial class FrameGeneration
         showing=false;
         requestedAt=Environment.TickCount64;
         combinedDeadline=0;
-        ComboNote(enable?"等待前台无边框游戏和超分输入":"已关闭");
+        ComboNote(enable?"等待前台无边框游戏和超分输入":session!=0?"正在释放旧输出":"已关闭");
+    }
+    private bool reportPlain;
+    internal bool SessionFlip=>Flip&&session!=0;
+    private bool TryKeepSwapChain(OutputMode mode){
+        if(session==0||engine==0)return false;
+        bool plain=mode==OutputMode.Flip;
+        var currentBackend=IntelActive?OutputMode.IntelFlip:OutputMode.FsrFlip;
+        if(plain ? !Combined : !SessionFlip||mode!=currentBackend)return false;
+        reportPlain=plain;
+        Combined=!plain;
+        Flip=plain;
+        trialRequested=pendingTrial;
+        requestedAt=Environment.TickCount64;
+        combinedDeadline=0;
+        showing=afterEval=gotHud=sceneBound=false;
+        Rate=ComboHud="";
+        slowSamples=0;
+        Limiter.ResetSample();
+        FlipStatus=plain?"保留 Flip · 仅提交原始帧":"跟随游戏原生输出";
+        ComboNote(plain?"保留交换链，切至原始帧":"保留交换链，恢复补帧");
+        return true;
+    }
+    private bool FallBackToFlip(){
+        if(trialRequested||pendingMode.HasValue||!Combined||session==0||engine==0)return false;
+        pendingTrial=false;
+        if(!TryKeepSwapChain(OutputMode.Flip))return false;
+        LastRequest=OutputMode.Flip;
+        FlipNote("连续两秒提交帧数低于游戏输入，已停用补帧并保留 Flip");
+        return true;
     }
     private void CloseCombined(){
         IntelActive=false;Combined=false;combinedDeadline=0;showing=Paused=false;
         if(session==0)return;
         afterEval=gotHud=sceneBound=false;
+        Flip=false;
         var old=session;
         session=engine=sessionSource=0;
         Rate="";
-        unifiedClose(old);
+        retirementStarted=Environment.TickCount64;
+        retirementWarned=false;
+        retiringWorker=new SafeWaitHandle(unifiedCloseAsync(old),true);
     }
     private void ComboFail(string reason){
         IntelActive=false;Combined=false;
+        if(Flip){Flip=false;FlipStatus=reason;}
         ComboNote(reason+"，已请求恢复游戏输出");
     }
     private void SetComboPaused(bool background,long now){
@@ -97,11 +183,11 @@ internal sealed unsafe partial class FrameGeneration
         Limiter.ResetSample();
         slowSamples=0;
         requestedAt=now;
-        ComboNote(background?"后台暂停，保留补帧会话":"已回到前台，等待新画面");
+        ComboNote(background?"后台暂停，保留输出会话":"已回到前台，等待新画面");
     }
     private void ComboTick(){
         lock(gate)try{
-            if(disposed||!Combined){CloseCombined();return;}
+            if(disposed||(!Combined&&!Flip)){CloseCombined();return;}
             long now=Environment.TickCount64;
             if(combinedDeadline!=0 && now>=combinedDeadline){
                 CloseCombined();ComboNote("限时测试结束");return;
@@ -116,7 +202,10 @@ internal sealed unsafe partial class FrameGeneration
             }
             void* source=dev->SwapChain->DXGISwapChain;
             if(session==0){
-                if(!IntelActive&&!PrepareAmd())return;
+                if(!IntelActive&&!PrepareAmd()){
+                    if(now-requestedAt>10000)ComboFail("运行库检查超时");
+                    return;
+                }
                 if(module==0)Load();
                 if(IntelActive&&!intelCheck!.IsCompleted)return;
                 string selected=IntelActive?intelCheck!.GetAwaiter().GetResult():runtime;
@@ -133,6 +222,7 @@ internal sealed unsafe partial class FrameGeneration
                     return;
                 }
                 sessionSource=(nint)source;
+                ApplyCadence();
                 combinedSample=now;lastReal=lastGenerated=lastDisplay=0;skipped=slowSamples=0;
                 ComboNote("后台初始化 · 原生画面保持可用");
                 return;
@@ -159,15 +249,28 @@ internal sealed unsafe partial class FrameGeneration
                 showing=true;
                 if(trialRequested&&combinedDeadline==0)combinedDeadline=now+15000;
                 combinedSample=now;lastReal=info[0];lastGenerated=info[1];lastDisplay=info[2];
-                ComboNote($"已切换 · 启动 {now-requestedAt} ms · 启动期间未插帧 {skipped} 次");
+                if(PlainFrames)FlipNote("DX12 Flip 已开始提交原始帧");
+                else ComboNote($"已切换 · 启动 {now-requestedAt} ms · 启动期间未插帧 {skipped} 次");
                 Interlocked.Exchange(ref skipped,0);
+                ResetScheduleStats();
                 hudCaptured=submittedInputs=0;
                 return;
             }
             if(now-combinedSample>=1000){
-                int missed=Interlocked.Exchange(ref skipped,0);
+                int locked=Interlocked.Exchange(ref gateSkips,0);
+                int missed=Interlocked.Exchange(ref skipped,0)+locked;
                 long completed=info[0]-lastReal;
                 long submissions=info[2]-lastDisplay;
+                if(PlainFrames){
+                    FlipStatus=$"Flip · 原始帧 {submissions*1000.0/(now-combinedSample):F1}/s · 跳过 {missed}";
+                    if(reportPlain||lastGenerated!=info[1]||trialRequested)
+                        log($"{FlipStatus} · 额外生成 {info[1]-lastGenerated}");
+                    reportPlain=false;
+                    combinedSample=now;lastReal=info[0];lastGenerated=info[1];lastDisplay=info[2];
+                    hudCaptured=submittedInputs=0;
+                    return;
+                }
+                UpdateScheduleStats(missed,locked);
                 Limiter.ObserveWindow(completed,submissions,missed);
                 double k=1000.0/(now-combinedSample);
                 Rate=$"{(IntelActive?"XeFG":"FSR FG")} +{(info[1]-lastGenerated)*k:F0}/s";
@@ -175,39 +278,43 @@ internal sealed unsafe partial class FrameGeneration
                 ComboStatus=$"{ComboHud} · 跳过 {missed}";
                 if(SeparateHud)ComboStatus+=$" · UI 分离 {hudCaptured}/{submittedInputs}";
                 hudCaptured=submittedInputs=0;
-                if(trialRequested || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · XeSS 累计 {XeFrames}");
+                if(trialRequested || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · XeSS 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')}");
                 // Exclude startup. Compare complete one-second windows only.
-                if(lastDisplay!=0 && submissions < completed+missed)
-                    slowSamples++;
-                else slowSamples=0;
-                if(slowSamples>=2){
-                    ComboFail("连续两秒提交帧数低于游戏输入");CloseCombined();return;
+                if(SlowGeneration(lastDisplay!=0&&submissions<completed+missed)){
+                    if(!FallBackToFlip()){
+                        ComboFail("连续两秒提交帧数低于游戏输入");CloseCombined();
+                    }
+                    return;
                 }
                 combinedSample=now;lastReal=info[0];lastGenerated=info[1];lastDisplay=info[2];
             }
         }catch(Exception ex){ComboFail(ex.Message);CloseCombined();}
     }
     private void QueueCombined(){
-        if(Paused||!Combined||session==0||disposed)return;
+        if(Paused||(!Combined&&!SessionFlip)||session==0||disposed)return;
         try{
             submitCallback??=SubmitCombined;
             ImGui.GetForegroundDrawList(ImGui.GetMainViewport()).AddCallback(submitCallback,null);
         }catch(Exception ex){ComboFail(ex.Message);}
     }
     private void SubmitCombined(ImDrawList* list,ImDrawCmd* command){
-        if(Paused||!Combined||disposed)return;
+        if(Paused||(!Combined&&!SessionFlip)||disposed)return;
         if(!Monitor.TryEnter(gate)){
-            Interlocked.Increment(ref skipped);
+            Interlocked.Increment(ref gateSkips);
             return;
         }
         try{
-            if(disposed||Paused||!Combined||session==0||engine==0)return;
+            if(disposed||Paused||(!Combined&&!SessionFlip)||session==0||engine==0)return;
             var dev=Device.Instance();
             if(dev==null||dev->SwapChain==null||(nint)dev->SwapChain->DXGISwapChain!=sessionSource)return;
-            int rc=IntelActive?SubmitIntel():unifiedSubmit(engine,(void*)sessionSource);
+            int rc=PlainFrames?unifiedPlain(engine,(void*)sessionSource):IntelActive?SubmitIntel():unifiedSubmit(engine,(void*)sessionSource);
             if(rc<0)ComboFail($"取帧失败 {rc}");
-            else if(rc==0)Interlocked.Increment(ref skipped);
+            else if(rc==0){
+                if(captureBusy)busySkips++;
+                Interlocked.Increment(ref skipped);
+            }
             else {submittedInputs++;if(gotHud)hudCaptured++;}
+            captureBusy=false;
         }catch(Exception ex){ComboFail(ex.Message);}
         finally{Monitor.Exit(gate);}
     }

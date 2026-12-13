@@ -161,8 +161,8 @@ public sealed partial class Plugin : IDalamudPlugin
     }
     private void DrawDiagnostics()
     {
-        if(fg?.Combined==true)ImGui.TextWrapped("请停止联合输出后再采样主交换链。");
-        else if(!presentation.Busy&&ImGui.Button("PresentMon 采样 12 秒"))presentation.Start(Environment.ProcessId,fg?.OutputAddress??0);
+        if(fg?.Combined==true||fg?.Flip==true)ImGui.TextWrapped("请停止联合输出后再采样主交换链。");
+        else if(!presentation.Busy&&ImGui.Button("PresentMon 采样 12 秒"))presentation.Start(Environment.ProcessId,0);
         if(fg?.Enabled!=true&&fg?.Flip!=true&&fg?.Combined!=true&&!presentation.Busy){
             ImGui.SameLine();
             if(ImGui.Button(trial.Owned?"恢复无边框":"独占全屏试验（会闪屏）"))trial.Request();
@@ -288,10 +288,13 @@ public sealed partial class Plugin : IDalamudPlugin
             Row("超分与延迟");
             ImGui.TextUnformatted(hudScale+"   ·   "+hudReflex);
             Row("输出");
-            ImGui.TextUnformatted(fg.Combined?(fg.IntelActive?"XeFG ×2 + Flip":"FSR FG ×2 + Flip"):
+            ImGui.TextUnformatted(fg.WaitingForWorld?(fg.Combined?"Flip · 进入游戏后补帧":"原始帧 · 进入游戏后补帧"):fg.Combined?(fg.IntelActive?"XeFG ×2 + Flip":"FSR FG ×2 + Flip"):
                 fg.Flip?"无边框 Flip":fg.Enabled?"FSR FG ×2":"游戏原生");
-            if(fg.Combined)ImGui.TextWrapped(fg.ComboHud.Length>0?fg.ComboHud:fg.ComboStatus);
+            if(fg.WaitingForWorld)ImGui.TextWrapped("标题和角色选择界面仅显示原始帧。");
+            else if(fg.Combined)ImGui.TextWrapped(fg.ComboHud.Length>0?fg.ComboHud:fg.ComboStatus);
             else if(fg.Enabled)ImGui.TextWrapped(fg.Rate.Length>0?fg.Rate:"等待补帧输入");
+            if((fg.Combined||fg.Enabled)&&!fg.Paused&&fg.ScheduleStats.Length>0)
+                ImGui.TextWrapped(fg.ScheduleStats);
             if(pacing?.HookOk!=true&&graphCount==0)ImGui.TextColored(Warn,"未接入游戏 Present");
             if(fg.CaptureConflict)ImGui.TextWrapped(FrameGeneration.CaptureWarning);
             else if(cleanWindow?.Attached==true)ImGui.TextColored(Mint,"CleanWindow · 仅捕获游戏主画面");
@@ -302,7 +305,7 @@ public sealed partial class Plugin : IDalamudPlugin
             HudSettings();
             ImGui.SameLine();
         }
-        if (ImGui.Button("复制诊断")) ImGui.SetClipboardText($"SodiumXIV {BuildVersion}\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.AdapterName}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}");
+        if (ImGui.Button("复制诊断")) ImGui.SetClipboardText($"SodiumXIV {BuildVersion}\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.ScheduleStats}\n{fg?.AdapterName}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}");
         if(ImGui.CollapsingHeader("详细诊断与呈现测试"))DrawDiagnostics();
     }
     public void Dispose()

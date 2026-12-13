@@ -59,14 +59,25 @@ struct Borderless {
         if(FAILED(hr))return hr;
         return flip->GetBuffer(0,IID_PPV_ARGS(&destination));
     }
-    HRESULT draw(IDXGISwapChain* source){
-        DXGI_SWAP_CHAIN_DESC desc{};RECT r{};
+    HRESULT submit(ID3D11Texture2D* image){
+        context->CopyResource(destination.Get(),image);
+        DXGI_PRESENT_PARAMETERS params{};
+        auto hr=flip->Present1(0,flags|DXGI_PRESENT_DO_NOT_WAIT,&params);
+        return hr==DXGI_ERROR_WAS_STILL_DRAWING?S_FALSE:hr;
+    }
+    static HRESULT eligible(IDXGISwapChain* source,DXGI_SWAP_CHAIN_DESC& desc,RECT& r){
         if(!source || FAILED(source->GetDesc(&desc)))return E_POINTER;
-        if(!desc.Windowed || !active(desc.OutputWindow,r)){hide();return S_FALSE;}
+        if(!desc.Windowed || !active(desc.OutputWindow,r))return S_FALSE;
         if(desc.SwapEffect!=DXGI_SWAP_EFFECT_DISCARD || desc.SampleDesc.Count!=1 ||
            desc.BufferDesc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM ||
            desc.BufferDesc.Width!=UINT(r.right-r.left)||desc.BufferDesc.Height!=UINT(r.bottom-r.top))
             return DXGI_ERROR_UNSUPPORTED;
+        return S_OK;
+    }
+    HRESULT draw(IDXGISwapChain* source){
+        DXGI_SWAP_CHAIN_DESC desc{};RECT r{};
+        auto status=eligible(source,desc,r);
+        if(status!=S_OK){hide();return status;}
         if(!window){
             auto hr=init(source,desc,r);
             if(FAILED(hr))return hr;
@@ -78,10 +89,8 @@ struct Borderless {
         Microsoft::WRL::ComPtr<ID3D11Device> a,b;
         image->GetDevice(&a);destination->GetDevice(&b);
         if(a.Get()!=b.Get())return DXGI_ERROR_DEVICE_RESET;
-        context->CopyResource(destination.Get(),image.Get());
-        DXGI_PRESENT_PARAMETERS params{};
-        hr=flip->Present1(0,flags,&params);
-        if(FAILED(hr))return hr;
+        hr=submit(image.Get());
+        if(FAILED(hr)||hr==S_FALSE)return hr;
         if(!visible){
             if(GetForegroundWindow()!=owner)return S_FALSE;
             if(!SetWindowPos(window,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_NOOWNERZORDER))return E_FAIL;
@@ -91,15 +100,7 @@ struct Borderless {
     }
 };
 
-extern "C" __declspec(dllexport) HRESULT flipDraw(Borderless** state, IDXGISwapChain* source,UINT_PTR* address){
-    try{
-        if(!*state)*state=new Borderless();
-        auto hr=(*state)->draw(source);
-        *address=(UINT_PTR)(*state)->flip.Get();
-        if(FAILED(hr))(*state)->hide();
-        return hr;
-    }catch(...){return E_FAIL;}
+extern "C" __declspec(dllexport) HRESULT flipEligible(IDXGISwapChain* source){
+    DXGI_SWAP_CHAIN_DESC desc{};RECT bounds{};
+    return Borderless::eligible(source,desc,bounds);
 }
-extern "C" __declspec(dllexport) void flipHide(Borderless* state){if(state)state->hide();}
-extern "C" __declspec(dllexport) void flipClose(Borderless* state){delete state;}
-

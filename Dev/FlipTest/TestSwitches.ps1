@@ -77,6 +77,19 @@ $apply=$type.GetMethod("ApplyPending",$flags)
 $actualMode=$type.GetProperty("ActiveMode",$flags)
 $pause=$type.GetMethod("SetComboPaused",$flags)
 $sampleConfig=[Activator]::CreateInstance($settings.GetType())
+$cadences=$asm.GetType("FramePerfect.FrameCadence",$true)
+$policy=$options.GetField("Cadence",$flags)
+if($sampleConfig.Cadence.ToString() -ne 'Balanced'){throw 'Missing default cadence'}
+foreach($choice in [Enum]::GetValues($cadences)){
+    $before=$sampleConfig.Cadence
+    $draft=$readOptions.Invoke($null,@($sampleConfig,[Enum]::Parse($modes,'FsrFlip')))
+    $policy.SetValue($draft,$choice)
+    if($sampleConfig.Cadence -ne $before){throw 'Cadence changed before Apply'}
+    $writeOptions.Invoke($draft,@($sampleConfig))
+    $restored=$readOptions.Invoke($null,@($sampleConfig,[Enum]::Parse($modes,'IntelFlip')))
+    if($sampleConfig.Cadence -ne $choice -or $policy.GetValue($restored) -ne $choice){throw 'Cadence setting lost'}
+}
+'PASS: balanced default, three cadence settings, draft and apply'
 $draft=$readOptions.Invoke($null,@($sampleConfig,[Enum]::Parse($modes,'Native')))
 if($modeProperty.GetValue($draft).ToString() -ne 'Native'){throw 'UI confused old preferences with running state'}
 $options.GetField('Limit',$flags).SetValue($draft,$true)
@@ -112,6 +125,109 @@ if($type.GetField('trialRequested',$flags).GetValue($live)){throw 'Apply did not
 $request.Invoke($live,@([Enum]::Parse($modes,'Native'),$false))
 $apply.Invoke($live,@())
 'PASS: draft, apply, mode switching, trial promotion and focus retention'
+# Simulate a running native session at the framework boundary. Never call
+# the native poller with the sentinel handles.
+foreach($backend in 'FsrFlip','IntelFlip'){
+    $probe=$ctor.Invoke(@($PSScriptRoot,[Action[string]]{param($line)}))
+    $type.GetField('session',$flags).SetValue($probe,[IntPtr]101)
+    $type.GetField('engine',$flags).SetValue($probe,[IntPtr]102)
+    $active.SetValue($probe,$true)
+    $intelActive.SetValue($probe,($backend -eq 'IntelFlip'))
+    foreach($name in 'Flip',$backend,'Flip',$backend){
+        $request.Invoke($probe,@([Enum]::Parse($modes,$name),$false))
+        $apply.Invoke($probe,@())
+        if($actualMode.GetValue($probe).ToString() -ne $name -or
+           $type.GetProperty('SessionFlip',$flags).GetValue($probe) -ne ($name -eq 'Flip') -or
+           $type.GetField('session',$flags).GetValue($probe) -ne [IntPtr]101 -or
+           $type.GetField('engine',$flags).GetValue($probe) -ne [IntPtr]102){throw "Lost session during $backend -> $name"}
+    }
+    $fallback=$type.GetMethod('FallBackToFlip',$flags)
+    $type.GetField('trialRequested',$flags).SetValue($probe,$true)
+    if($fallback.Invoke($probe,@())){throw 'Trial unexpectedly became persistent'}
+    $type.GetField('trialRequested',$flags).SetValue($probe,$false)
+    if(!$fallback.Invoke($probe,@()) -or !$type.GetProperty('SessionFlip',$flags).GetValue($probe)){
+        throw 'Slow generation disabled Flip'
+    }
+    $type.GetField('engine',$flags).SetValue($probe,[IntPtr]::Zero)
+    $type.GetField('session',$flags).SetValue($probe,[IntPtr]::Zero)
+    $probe.Dispose()
+}
+'PASS: applying Flip preserves live FSR and Intel sessions'
+$world=$type.GetMethod("UpdateGameplay",$flags)
+$slow=$type.GetMethod("SlowGeneration",$flags)
+$plain=$type.GetProperty("PlainFrames",$flags)
+$waiting=$type.GetProperty("WaitingForWorld",$flags)
+if($settings.StopSlowGeneration){throw 'Slow shutdown must default to off'}
+foreach($name in 'Fsr','FsrFlip','IntelFlip'){
+    $request.Invoke($live,@([Enum]::Parse($modes,$name),$false))
+    $apply.Invoke($live,@())
+    foreach($state in @(@($false,$false),@($false,$true),@($true,$false),@($true,$true),@($false,$false),@($true,$true))){
+        $world.Invoke($live,@($state[0],$state[1],$false))
+        $menu=!($state[0] -and $state[1])
+        if($plain.GetValue($live) -ne $menu -or $waiting.GetValue($live) -ne $menu -or $actualMode.GetValue($live).ToString() -ne $name){throw "Menu gate failed $name"}
+        for($n=0;$n -lt 5;$n++){if($slow.Invoke($live,@($true))){throw 'Unexpected automatic shutdown'}}
+    }
+    $world.Invoke($live,@($true,$true,$true))
+    if($slow.Invoke($live,@($true)) -or $slow.Invoke($live,@($false)) -or $slow.Invoke($live,@($true)) -or !$slow.Invoke($live,@($true))){throw 'Optional slow shutdown threshold'}
+    $world.Invoke($live,@($false,$false,$true))
+    if($slow.Invoke($live,@($true))){throw 'Menu contributed a slow window'}
+}
+$request.Invoke($live,@([Enum]::Parse($modes,'Native'),$false))
+$apply.Invoke($live,@())
+'PASS: title/character select, world entry, logout, slow shutdown opt-in'
+$savedMode=$options.GetMethod("SavedMode",$static)
+$pref=[Activator]::CreateInstance($settings.GetType())
+$pref.UseAutomaticOutput=$true
+$pref.ShowPerformance=$false
+$pref.CompactPerformance=$true
+$pref.ForceXeSS=$true
+$pref.LockResolution=$false
+$pref.LimitOriginal=$true
+$pref.AdaptiveOutput=$true
+$pref.ProtectHud=$false
+$pref.StopSlowGeneration=$true
+$pref.Cadence=[Enum]::Parse($cadences,'Smooth')
+foreach($name in 'Native','Flip','Fsr','FsrFlip','IntelFlip'){
+    $wanted=[Enum]::Parse($modes,$name)
+    $draft=$readOptions.Invoke($null,@($pref,$wanted))
+    $writeOptions.Invoke($draft,@($pref))
+    $json=[Text.Json.JsonSerializer]::Serialize($pref,$pref.GetType(),[Text.Json.JsonSerializerOptions]::Default)
+    $copy=[Text.Json.JsonSerializer]::Deserialize($json,$pref.GetType(),[Text.Json.JsonSerializerOptions]::Default)
+    if($copy.UseAutomaticOutput -or $savedMode.Invoke($null,@($copy)) -ne $wanted){throw "Restart lost $name"}
+    foreach($key in 'ShowPerformance','CompactPerformance','ForceXeSS','LockResolution','AdaptiveOutput','LimitOriginal','ProtectHud','StopSlowGeneration','Cadence','PreferIntel','PreferFlip','PreferGeneration'){
+        if($copy.$key -ne $pref.$key){throw "Restart lost $key"}
+    }
+    $probe=$ctor.Invoke(@($PSScriptRoot,[Action[string]]{param($line)}))
+    if($type.GetMethod('SettingsMode',$flags).Invoke($probe,@($copy)) -ne $wanted){throw "Restart UI lost $name"}
+    if(!$copy.PreferFlip){
+        $type.GetMethod('AutoFlip',$flags).Invoke($probe,@($copy,$false))
+        $apply.Invoke($probe,@())
+        if($actualMode.GetValue($probe) -ne $wanted){throw "Standalone restart lost $name"}
+    }
+    $probe.Dispose()
+}
+'PASS: restart restores five output modes, engine, schedule, limits, HUD and quality switches'
+$worker=$type.GetField('retiringWorker',$flags)
+$started=$type.GetField('retirementStarted',$flags)
+foreach($timeout in $false,$true){
+    $done=[Threading.ManualResetEvent]::new($false)
+    try{
+        $worker.SetValue($live,$done.SafeWaitHandle)
+        $started.SetValue($live,[Environment]::TickCount64-$(if($timeout){4000L}else{0L}))
+        $request.Invoke($live,@([Enum]::Parse($modes,'Flip'),$false))
+        $apply.Invoke($live,@())
+        if($actualMode.GetValue($live).ToString() -ne 'Native'){throw 'Started Flip before worker exit'}
+        [void]$done.Set()
+        $apply.Invoke($live,@())
+        if($worker.GetValue($live) -or $actualMode.GetValue($live).ToString() -ne 'Native'){throw 'Missing window pump boundary'}
+        $apply.Invoke($live,@())
+        $expected=if($timeout){'Native'}else{'Flip'}
+        if($actualMode.GetValue($live).ToString() -ne $expected){throw "Wrong retirement result, expected $expected"}
+        $request.Invoke($live,@([Enum]::Parse($modes,'Native'),$false))
+        $apply.Invoke($live,@())
+    }finally{$done.Dispose()}
+}
+'PASS: worker exit, deferred Flip activation and timeout cancellation'
 $guard=$type.GetMethod('SetCaptureConflict',$flags)
 $guard.Invoke($live,@($true))
 foreach($name in 'Fsr','FsrFlip','IntelFlip'){
@@ -128,6 +244,34 @@ $apply.Invoke($live,@())
 if($active.GetValue($live)){throw 'Late CleanWindow load did not request shutdown'}
 $guard.Invoke($live,@($false))
 'PASS: CleanWindow conflict, late load and manual recovery'
+$flipDir=[IO.Directory]::CreateTempSubdirectory('SodiumFlip-')
+$autoProbe=$ctor.Invoke(@($flipDir.FullName,[Action[string]]{param($line)}))
+$begin=$type.GetMethod('BeginFlipCheck',$flags)
+$finish=$type.GetMethod('FinishFlipCheck',$flags)
+$can=$type.GetMethod('CanAutoFlip',$flags)
+try{
+    if(!$can.Invoke($autoProbe,@($settings))){throw 'Default Flip disabled'}
+    $settings.PreferFlip=$false
+    if($can.Invoke($autoProbe,@($settings))){throw 'Ignored saved opt-out'}
+    $settings.PreferFlip=$true
+    if(!$begin.Invoke($autoProbe,@($false))){throw 'Failed to arm startup marker'}
+    $second=$ctor.Invoke(@($flipDir.FullName,[Action[string]]{param($line)}))
+    if(!$begin.Invoke($second,@($false))){throw 'Second client mistaken for failed startup'}
+    $second.Dispose()
+    $finish.Invoke($autoProbe,@($false,$false))
+    if($begin.Invoke($autoProbe,@($false))){throw 'Retried after failed startup'}
+    if(!$begin.Invoke($autoProbe,@($true))){throw 'Manual recovery failed'}
+    $finish.Invoke($autoProbe,@($true,$true))
+    if(!$begin.Invoke($autoProbe,@($false))){throw 'Successful recovery still blocked'}
+    $finish.Invoke($autoProbe,@($true,$true))
+    $request.Invoke($autoProbe,@([Enum]::Parse($modes,'Native'),$false))
+    $apply.Invoke($autoProbe,@())
+    if($can.Invoke($autoProbe,@($settings))){throw 'Manual off rearmed auto Flip'}
+    'PASS: default Flip, saved opt-out, failed startup guard, recovery and manual stop'
+}finally{
+    $autoProbe.Dispose()
+    $flipDir.Delete()
+}
 $allows=$type.GetMethod('AllowsAutoFg',$static)
 if(!$allows.Invoke($null,@($settings))){throw 'Default auto FG was disabled'}
 foreach($key in 'PreferIntel','ForceXeSS','PreferFlip','PreferGeneration'){

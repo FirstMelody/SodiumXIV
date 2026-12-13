@@ -79,7 +79,7 @@ internal sealed unsafe partial class FrameGeneration
     internal readonly OriginalFrameLimiter Limiter=new();
     internal void LimitOriginalFrame(Configuration settings)
     {
-        float fps=Limiter.Resolve(settings,(Combined&&showing)||Enabled);
+        float fps=Limiter.Resolve(settings,InWorld&&((Combined&&showing)||Enabled));
         if(fps>0)
         {
             GetWindowThreadProcessId(GetForegroundWindow(),out uint pid);

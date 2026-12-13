@@ -34,7 +34,8 @@ static void simulateUiPresent();
 static bool simulateStall=false,serialTest=false;
 static double timings[5];
 static steady_clock::time_point enqueued[512];
-static double gpuLatency[512];
+static double gpuLatency[512],submitTimes[512];
+static bool legacyPacing=false;
 static UINT peakPending;
 static steady_clock::time_point benchStart,stamp;
 static void markTime(int i){
@@ -43,7 +44,15 @@ static void markTime(int i){
 }
 #endif
 #include "IntelFG.h"
+enum class Cadence : UINT { LowLatency, Balanced, Smooth };
 struct Engine {
+    std::atomic<Cadence> cadence{Cadence::Balanced};
+    Cadence lastCadence=Cadence::Balanced;
+    steady_clock::time_point queuedAt{},workAt{};
+    // Publish count and elapsed microseconds together for consistent samples.
+    std::atomic<UINT64> latencySamples{};
+    std::atomic<UINT> pendingPeak{};
+    UINT backlog{};
     bool useIntel{};
     IntelFG intel;
     float camera[32]{},workCamera[32]{};
@@ -385,18 +394,20 @@ struct Engine {
     // after the previous pair retires and before releasing the producer.
     Surface work[6];
     ComPtr<ID3D11CommandList> workConvert;
+    bool queuedPlain{},plainOutput{};
     struct Snapshot {
         UINT64 id;
         UINT width,height;
         float x,y,sx,sy,delta;
-        bool cut,hud;
+        bool cut,hud,plain;
     };
     std::atomic<bool> rendering{};
     Snapshot takeFrame(){
-        Snapshot data{frame,rw,rh,jx,jy,mx,my,dt,reset,isolated};
+        Snapshot data{frame,rw,rh,jx,jy,mx,my,dt,reset,isolated,queuedPlain};
         for(int i:{0,1,2,3,5})std::swap(work[i],input[i]);
         workConvert.Swap(convert);
         if(useIntel)memcpy(workCamera,camera,sizeof(camera));
+        workAt=queuedAt;
         rendering=true;
         busy=false;
         return data;
@@ -410,8 +421,14 @@ struct Engine {
         else self.fault=-__LINE__;
         return rc;
     }
-    int enqueue(IDXGISwapChain* sc){
-        if(!ready)return 0;
+    int enqueue(IDXGISwapChain* sc,bool plain=false){
+        if(plain){
+            if(int rc=fault.load())return rc;
+            if(!initialized||busy)return 0;
+            gotScene=false;
+            skipped=true; // Reset temporal history on the next generated frame.
+        }else if(!ready)return 0;
+        queuedPlain=plain;
         ready=false;
         if(busy||!unified||!sc)return -__LINE__;
         ComPtr<ID3D11Texture2D> image;
@@ -426,8 +443,9 @@ struct Engine {
         isolated=gotScene;
         ctx->CopyResource(input[0].image.Get(),image.Get());
         if(isolated)ctx->ExecuteCommandList(input[0].overlay.Get(),TRUE);
+        queuedAt=steady_clock::now();
 #ifdef FPCN_COMBO_TEST
-        enqueued[(frame+1)%512]=steady_clock::now();
+        enqueued[(frame+1)%512]=queuedAt;
 #endif
         CHECK(ctx->Signal(sharedFence.Get(),++frame*2-1));
         ctx->Flush();
@@ -442,6 +460,7 @@ struct Engine {
         CHECK(f.Dispatch(&swap,&waitPresents.header));
         UINT count{};
         CHECK(chain->GetLastPresentCount(&count));
+        backlog=0;
         displayCount=expectedPresents=count;
         return 0;
     }
@@ -450,15 +469,26 @@ struct Engine {
     void smoothBurst(float delta,bool cut){
         // Limit catch-up bursts on the worker only. Never delay a queued input.
         auto now=steady_clock::now();
-        if(cut||delta<2||delta>50){period=0;previousSubmit=now;return;}
+        const auto mode=cadence.load(std::memory_order_relaxed);
+        if(mode!=lastCadence){period=0;lastCadence=mode;}
+        if(mode==Cadence::LowLatency||cut||delta<2||delta>50){period=0;previousSubmit=now;return;}
         if(period>0&&timer&&!busy&&!stopping){
             float gap=duration<float,std::milli>(now-previousSubmit).count();
-            float delay=std::min(1.25f,period*.78f-gap);
+            const float age=duration<float,std::milli>(now-workAt).count();
+            // Spend only spare time before the next input. Under load, submit
+            // immediately instead of adding a second queue behind the SDK.
+            const bool smooth=mode==Cadence::Smooth;
+            float delay=std::min({smooth?2.5f:.85f,period*(smooth?.93f:.76f)-gap,
+                                  period*(smooth?.85f:.55f)-age});
+            if(backlog>=3)delay=0;
+#ifdef FPCN_COMBO_TEST
+            if(legacyPacing)delay=std::min(1.25f,period*.78f-gap);
+#endif
             if(delay>.25f){
                 LARGE_INTEGER due{};due.QuadPart=-LONGLONG(delay*10000);
                 if(SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE)){
                     HANDLE events[]={wake,timer};
-                    WaitForMultipleObjects(2,events,FALSE,2);
+                    WaitForMultipleObjects(2,events,FALSE,smooth?3:2);
                 }
             }
         }
@@ -481,18 +511,23 @@ struct Engine {
         if(simulateStall && frame==6)Sleep(1100);
         markTime(0);
 #endif
-        CHECK(fence->SetEventOnCompletion(frame*2-1,completed));
-        if(WaitForSingleObject(completed,500)!=WAIT_OBJECT_0)return -__LINE__;
+        if(fence->GetCompletedValue()<frame*2-1){
+            CHECK(fence->SetEventOnCompletion(frame*2-1,completed));
+            if(WaitForSingleObject(completed,500)!=WAIT_OBJECT_0)return -__LINE__;
+        }
 #ifdef FPCN_COMBO_TEST
         markTime(1);
 #endif
         ID3D12CommandList* work[]={cmd.Get()};
         queue->ExecuteCommandLists(1,work);
         phase=4;
-        smoothBurst(delta,cut);
-        if(useIntel){intel.mark(UINT(frame),XELL_RENDERSUBMIT_END);intel.mark(UINT(frame),XELL_PRESENT_START);}
+        if(!plainOutput)smoothBurst(delta,cut);
+        if(useIntel&&!plainOutput){intel.mark(UINT(frame),XELL_RENDERSUBMIT_END);intel.mark(UINT(frame),XELL_PRESENT_START);}
+#ifdef FPCN_COMBO_TEST
+        submitTimes[(frame-1)%512]=duration<double,std::milli>(steady_clock::now()-benchStart).count();
+#endif
         auto hr=chain->Present(0,DXGI_PRESENT_ALLOW_TEARING);
-        if(useIntel)intel.mark(UINT(frame),XELL_PRESENT_END);
+        if(useIntel&&!plainOutput)intel.mark(UINT(frame),XELL_PRESENT_END);
         CHECK(queue->Signal(displayFence.Get(),frame*2));
         submitted=frame*2;
         if(FAILED(hr)){error=hr;return -__LINE__;}
@@ -502,6 +537,10 @@ struct Engine {
 #endif
         CHECK(displayFence->SetEventOnCompletion(submitted,completed));
         if(WaitForSingleObject(completed,500)!=WAIT_OBJECT_0)return -__LINE__;
+        if(!plainOutput){
+            const auto us=duration_cast<microseconds>(steady_clock::now()-workAt).count();
+            latencySamples.fetch_add((UINT64(us)<<20)+1,std::memory_order_relaxed);
+        }
         // FG uses the game queue (async compute disabled). Its fence protects
         // the shared inputs. Let the swap chain pace the copied output separately.
 #ifdef FPCN_COMBO_TEST
@@ -509,6 +548,7 @@ struct Engine {
         gpuLatency[(frame-1)%512]=duration<double,std::milli>(stamp-enqueued[frame%512]).count();
 #endif
         if(useIntel){
+            if(plainOutput){++displayCount;++realCount;phase=2;return 0;}
             xefg_swapchain_present_status_t s{};
             int result=intel.xefgSwapChainGetLastPresentStatus(intel.handle,&s);
             if(result<0)return -2000+result;
@@ -521,8 +561,10 @@ struct Engine {
         UINT shown=0;
         CHECK(chain->GetLastPresentCount(&shown));
         displayCount=shown;
-        expectedPresents+=2;
+        expectedPresents+=plainOutput?1:2;
         UINT pending=expectedPresents>shown?expectedPresents-shown:0;
+        if(pending>pendingPeak.load(std::memory_order_relaxed))pendingPeak.store(pending,std::memory_order_relaxed);
+        backlog=pending;
         bool drain=pending>=4;
 #ifdef FPCN_COMBO_TEST
         peakPending=std::max(peakPending,pending);
@@ -545,11 +587,37 @@ struct Engine {
         return recordPair(data,unified?work:input);
     }
     int recordPair(Snapshot data,Surface* input){
-        auto [frame,rw,rh,jx,jy,mx,my,dt,reset,isolated]=data;
+        auto [frame,rw,rh,jx,jy,mx,my,dt,reset,isolated,plain]=data;
         if(frame>3&&!wait((frame-3)*2))return -__LINE__;
         CHECK(b->GetDeviceRemovedReason());
         auto& alloc=allocators[frame%3];
         CHECK(alloc->Reset());CHECK(cmd->Reset(alloc.Get(),nullptr));
+        // Change modes only on the worker, at the boundary of a complete frame.
+        // Keep the same HWND, proxy swap chain, device and queue throughout.
+        if(unified&&plainOutput!=plain){
+            if(useIntel){
+                INTEL_OK(intel.xefgSwapChainSetEnabled(intel.handle,plain?0:1));
+                intel.enabled=!plain;
+            }else{
+                if(submitted)if(int rc=drainPresents())return rc;
+                if(plain){
+                    if(registeredUi){
+                        ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12 ui{};
+                        ui.header.type=FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_REGISTERUIRESOURCE_DX12;
+                        CHECK(f.Configure(&swap,&ui.header));
+                        registeredUi=false;
+                    }
+                    ffxConfigureDescFrameGeneration off{};
+                    off.header.type=FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
+                    off.swapChain=chain.Get();off.frameID=frame;
+                    CHECK(f.Configure(&model,&off.header));
+                }
+            }
+            plainOutput=plain;
+            reset=true;
+            previousSubmit={};period=0;
+        }
+        if(plain)return presentUnified(frame,false,dt,true);
         if(useIntel){
             UINT id=UINT(frame);
             INTEL_OK(intel.xellSleep(intel.latency,id));
@@ -605,12 +673,18 @@ struct Engine {
         return 0;
     }
     void pace(float interval,bool warmup){
-        if(warmup||!completed||!timer)return;
+        const auto mode=cadence.load(std::memory_order_relaxed);
+        // D3D11 already waits on the shared GPU fence. In low latency mode
+        // release the extra display gate without another CPU timer.
+        if(mode==Cadence::LowLatency||warmup||!completed||!timer)return;
         // Start timing when the GPU has actually generated the intermediate image.
         if(FAILED(fence->SetEventOnCompletion(submitted,completed)))return;
         if(WaitForSingleObject(completed,50)!=WAIT_OBJECT_0)return;
         LARGE_INTEGER due{};
-        due.QuadPart=-static_cast<LONGLONG>(std::clamp(interval*0.35f,1.0f,4.0f)*10000);
+        const float delay=mode==Cadence::Smooth?std::clamp(interval*.45f,1.f,5.f)
+                                               :std::clamp(interval*.30f,0.f,3.f);
+        if(delay<.25f||busy||stopping)return;
+        due.QuadPart=-static_cast<LONGLONG>(delay*10000);
         if(SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))
             WaitForSingleObject(timer,12);
     }
@@ -658,6 +732,13 @@ struct Engine {
     }
 };
 #define API extern "C" __declspec(dllexport)
+API void setCadence(Engine* e,UINT mode){
+    if(e)e->cadence.store(mode<=2?Cadence(mode):Cadence::Balanced,std::memory_order_relaxed);
+}
+API UINT64 readCadence(Engine* e,UINT* pending){
+    *pending=e->pendingPeak.exchange(0);
+    return e->latencySamples.exchange(0);
+}
 API int capture(Engine** ptr,const wchar_t* path,ID3D11Texture2D* z,ID3D11Texture2D* v,UINT w,UINT h,float x,float y,float mx,float my,int cut){
     try {
         if(!*ptr){

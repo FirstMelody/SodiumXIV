@@ -4,6 +4,7 @@
 // A module reference keeps the native worker alive across Dalamud hot reload.
 struct UnifiedSession {
     std::unique_ptr<Engine> e{new Engine};
+    HANDLE worker{};
     HWND owner{};
     HWND popup{};
     RECT bounds{};
@@ -13,6 +14,7 @@ struct UnifiedSession {
     ULONGLONG progress=GetTickCount64();
     UINT lastCount{};
     ~UnifiedSession(){
+        if(worker)CloseHandle(worker);
         if(popup && IsWindow(popup)){
             if(GetWindowThreadProcessId(popup,nullptr)==GetCurrentThreadId())DestroyWindow(popup);
             else PostMessageW(popup,WM_CLOSE,0,0);
@@ -52,7 +54,7 @@ static HRESULT launchUnified(UnifiedRef& ref,ID3D11Device* device,UINT w,UINT h,
         delete raw;
         return E_FAIL;
     }
-    CloseHandle(thread);
+    ref->worker=thread;
     return S_OK;
 }
 static HWND makeComboWindow(HWND owner,RECT bounds){
@@ -97,6 +99,9 @@ API int intelSubmit(Engine* e,IDXGISwapChain* sc,const float* camera){
     if(!e->ready)return 0;
     memcpy(e->camera,camera,sizeof(e->camera));
     try{return e->enqueue(sc);}catch(...){return -__LINE__;}
+}
+API int unifiedPlain(Engine* e,IDXGISwapChain* sc){
+    try{return e&&e->unified?e->enqueue(sc,true):-1;}catch(...){return -__LINE__;}
 }
 API int unifiedSubmit(Engine* e,IDXGISwapChain* sc){
     try{return e&&e->unified?e->enqueue(sc):-1;}catch(...){return -__LINE__;}
@@ -155,11 +160,17 @@ API int unifiedPoll(UnifiedRef* ref,UINT* info){
     if(s.shown && GetCursorPos(&p) && PtInRect(&r,p) && WindowFromPoint(p)==s.popup)return -1004;
     return rc;
 }
-API void unifiedClose(UnifiedRef* ref){
-    if(!ref)return;
+// Transfer the worker handle to the caller. The thread signals only after
+// cleanup, including release of its shared session and native module reference.
+API HANDLE unifiedCloseAsync(UnifiedRef* ref){
+    if(!ref)return nullptr;
     auto& s=**ref;
     if(s.shown)ShowWindowAsync(s.popup,SW_HIDE);
+    HANDLE worker=s.worker;
+    s.worker=nullptr;
     s.e->stopping=true;
+    SetEvent(s.e->wake);
     delete ref;
+    return worker;
 }
 
