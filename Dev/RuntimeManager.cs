@@ -65,13 +65,18 @@ internal sealed class RuntimeManager
                 if(folder==Previous&&sha!=OldHash)throw new IOException("备份无效");
             }
         }
-        private static string Blob(string path)
+        internal static string Blob(string path,CancellationToken token=default)
         {
             using var input=File.OpenRead(path);
             using var sha=IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
             sha.AppendData(Encoding.ASCII.GetBytes($"blob {input.Length}\0"));
-            byte[] buffer=new byte[131072];
-            for(int n;(n=input.Read(buffer))>0;)sha.AppendData(buffer,0,n);
+            var buffer=System.Buffers.ArrayPool<byte>.Shared.Rent(65536);
+            try{
+                for(int n;(n=input.Read(buffer))>0;){
+                    token.ThrowIfCancellationRequested();
+                    sha.AppendData(buffer,0,n);
+                }
+            }finally{System.Buffers.ArrayPool<byte>.Shared.Return(buffer);}
             return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
         }
         private void Run(Func<Task> work)

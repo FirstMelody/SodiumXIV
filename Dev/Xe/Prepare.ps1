@@ -1,4 +1,6 @@
+param([switch]$PrepareOnly)
 $ErrorActionPreference='Stop'
+$proxyArgs=if($env:GITHUB_ACTIONS -eq 'true'){@()}else{@('-x','http://127.0.0.1:10808')}
 $dest=Join-Path $PSScriptRoot '..\obj\XeSS'
 $rev='de0fb9c1c510661c571164e1418ceca8101dab69'
 $files=@{
@@ -11,12 +13,13 @@ foreach($name in $files.Keys){
     $file=Join-Path $dest $name
     if(!(Test-Path $file)){
         New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null
-        curl.exe -x http://127.0.0.1:10808 -fsSL --retry 2 "https://raw.githubusercontent.com/intel/xess/$rev/$name" -o "$file.part"
+        curl.exe @proxyArgs -fsSL --retry 2 --max-time 180 "https://raw.githubusercontent.com/intel/xess/$rev/$name" -o "$file.part"
         if($LASTEXITCODE -ne 0 -or (Get-FileHash "$file.part").Hash -ne $files[$name]){throw "XeSS 下载校验失败 $name"}
         Move-Item -LiteralPath "$file.part" -Destination $file
     }
     if((Get-FileHash $file).Hash -ne $files[$name]){throw "XeSS 文件校验失败 $name"}
 }
 & "$PSScriptRoot\TestFG.ps1" -PrepareOnly
+if($PrepareOnly){return}
 & "$PSScriptRoot\Build.cmd"
 if($LASTEXITCODE){throw "XeSS 构建或像素检查失败"}

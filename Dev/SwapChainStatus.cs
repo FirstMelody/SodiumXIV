@@ -36,14 +36,14 @@ internal static unsafe class SwapChainStatus
         return sc!=null && sc->GetDesc(&desc)>=0 && !desc.Windowed;
     }
 
-    internal static string SetFull(bool enable)
+    internal static string SetFull(bool enable,int hz=0)
     {
         var dev=Device.Instance();
         if(dev==null || dev->SwapChain==null) return "设备未就绪";
         var sc=(IDXGISwapChain*)dev->SwapChain->DXGISwapChain;
         DXGI_SWAP_CHAIN_DESC desc;
         if(sc==null || sc->GetDesc(&desc)<0) return "未找到交换链";
-        if(enable && (!desc.Windowed || (int)desc.SwapEffect!=0 || desc.BufferDesc.Width!=1920 || desc.BufferDesc.Height!=1080)) return "当前交换链不符合本机测试条件";
+        if(enable && (!desc.Windowed || (int)desc.SwapEffect!=0 || hz<24 || hz>1000)) return "当前交换链或刷新率不支持独占试验";
         if(!enable && desc.Windowed) return "已在窗口模式";
         if(enable)
         {
@@ -53,19 +53,28 @@ internal static unsafe class SwapChainStatus
             try
             {
                 var want=desc.BufferDesc;
-                want.RefreshRate.Numerator=240;
+                DXGI_OUTPUT_DESC monitor;
+                if(output->GetDesc(&monitor)<0)return "无法读取显示器尺寸";
+                var bounds=monitor.DesktopCoordinates;
+                if(want.Width!=bounds.right-bounds.left||want.Height!=bounds.bottom-bounds.top)
+                    return "请先将无边框游戏分辨率设为当前显示器分辨率";
+                want.RefreshRate.Numerator=(uint)hz;
                 want.RefreshRate.Denominator=1;
                 want.ScanlineOrdering=0;
                 want.Scaling=0;
                 if(output->FindClosestMatchingMode(&want,&match,null)<0 ||
                     match.Width!=want.Width || match.Height!=want.Height || match.RefreshRate.Denominator==0 ||
-                    Math.Abs((double)match.RefreshRate.Numerator/match.RefreshRate.Denominator-240)>1.5)
-                    return "未找到 1080p 240 Hz 模式";
+                    Math.Abs((double)match.RefreshRate.Numerator/match.RefreshRate.Denominator-hz)>1.05)
+                    return $"未找到 {want.Width}×{want.Height} {hz} Hz 模式";
             }
             finally {output->Release();}
             var enter=sc->SetFullscreenState(true,null);
             if(enter.Value!=0)return $"全屏切换失败 0x{enter.Value:X8}";
             var resize=sc->ResizeTarget(&match);
+            if(resize.Value<0){
+                var rollback=sc->SetFullscreenState(false,null);
+                return $"显示模式切换失败 0x{resize.Value:X8}，恢复窗口 0x{rollback.Value:X8}";
+            }
             return $"DXGI 全屏 {match.RefreshRate.Numerator}/{match.RefreshRate.Denominator} Hz · ResizeTarget 0x{resize.Value:X8}";
         }
         var hr=sc->SetFullscreenState(enable,null);

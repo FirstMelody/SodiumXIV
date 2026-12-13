@@ -13,14 +13,29 @@
 ## 使用
 
 - 超分页调整渲染比例、锐化与低延迟。修改后点击应用。
-- 补帧与 Flip 可分别开启。建议使用无边框全屏，先试用 15 秒。XeFG 需要 Flip。输入 `/sodium off` 停止插件输出。
-- 自动模式在非 RTX 设备使用 XeSS，在默认设置和有效输入下会尝试启动 FSR FG。补帧仍属实验功能，可能出现卡顿、画面异常或不兼容。
+- 在「补帧与 Flip」页分别切换无边框 Flip 和补帧，再点底部「应用」。运行中可直接调整。关闭两个开关并应用即可恢复游戏原生输出，也可输入 `/sodium off`。XeFG 需要同时开启 Flip，单独补帧使用 FSR FG。
+- 切换设置页或关闭面板会保留未应用的修改。切到其他应用时暂停补帧并隐藏输出窗口，回到游戏后自动恢复。输出窗口失效、尺寸变化或前台输出超时仍会触发回退。
+- 要限时试用联合输出，可输入 `/sodium combo`，或用 `/sodium xefg` 试用 XeFG。试用时长为 15 秒。
+- 补帧仍属实验功能，可能出现卡顿、画面异常或不兼容。
 - 运行库页会查询官方 GitHub 发布。安装或恢复 DLSS 会改写游戏目录的 nvngx_dlss.dll，需重启游戏。卸载插件不会自动恢复该文件。其他运行库存放在插件配置目录。
 - 已在国服开发环境测试部分功能。其他客户端版本、显卡和显示模式的兼容性尚待验证。
 
+## 自动超分与帧率控制
+
+- **自动超分**按游戏交换链对应的 DXGI 显卡和游戏输入通道选择。NVIDIA 设备名称包含 RTX 时优先用游戏 DLSS 通道。若仍在游戏 FSR 通道，或显卡未识别为 RTX，则尝试 XeSS。也可手动强制 XeSS。是否接管成功请看运行状态。
+- **自动启动补帧**只在非 RTX、自动超分、已选 Flip 和 FSR FG、XeSS 已接管且游戏在前台时尝试。每次插件加载最多尝试一次。手动停止或切换输出方式后，本次加载期间不会自行重启。选择 XeFG 需手动启动。
+- **自适应目标**使用补帧的实测提交倍率估算原始帧上限。例如目标 144 FPS、实测 ×2 时，原始帧上限为 72 FPS。另设手动上限时取较低值。限帧仅对前台游戏生效。提交帧数和实际显示帧数可能不同。
+- SodiumXIV 不读取 NVIDIA 驱动档案来判断 G-SYNC，也不会按显示器刷新率自动设限。PresentMon 用于手动诊断，Reflex 用于低延迟控制。当前限帧器没有与垂直消隐同步，固定刷新率下也可能掉帧。上游的零掉帧记录只代表那次测试。
+
 ## 构建
 
-在 Windows x64 使用 .NET 10、Dalamud API 15、Visual Studio C++ Build Tools 和 PowerShell 7。进入 Dev 目录，依次运行 Xe/Prepare.ps1、FsrCheck/Test-Fsr.ps1、FsrCheck/BuildBridge.cmd 和 Pack.ps1。按本机环境调整脚本中的代理和 SDK 路径。运行 FlipTest/TestSwitches.ps1 检查打包产物。
+在 Windows x64 使用 .NET 10、Dalamud API 15、Visual Studio C++ Build Tools 和 PowerShell 7。进入 Dev 目录，依次运行 Xe/Prepare.ps1、FsrCheck/Test-Fsr.ps1、FsrCheck/BuildBridge.cmd 和 Pack.ps1。按本机环境调整脚本中的代理和 SDK 路径。运行 FlipTest/TestSwitches.ps1 检查打包产物。在仓库根目录运行 `dotnet run --project tests/CoreTests.csproj -c Release` 可检查性能统计、回调和日志。
+
+## 自动构建与发布
+
+推送 main、提出 PR 或手动运行 [Build and release](https://github.com/FirstMelody/SodiumXIV/actions/workflows/build-release.yml) 时，工作流会校验 Dalamud 和 SDK 依赖，编译托管插件及两个原生桥接库，运行离线回归，上传 `SodiumXIV.zip` 和候选 `repo.json`。实际 GPU 插帧与游戏内切换仍需本地验证。
+
+推送指向 main 历史的 `v主版本.次版本.修订号` 标签时，工作流会创建 GitHub 预发布版，核对安装包 SHA-256 后再更新本仓库的单插件发布清单。新旧两个订阅源会定时读取清单。普通提交不会改变玩家安装的版本。
 
 ## 来源
 

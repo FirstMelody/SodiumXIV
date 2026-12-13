@@ -10,6 +10,7 @@ public sealed partial class Plugin
     private long nextHud;
     private bool resetHud, hudLogged;
     private string hudFps="-- FPS", hudTiming="采样中", hudScale="", hudReflex="";
+    private string nativeRate="原生 -- FPS", extraRate="";
     private float graphMax=16.67f;
     private static readonly Vector4 Mint=new(.39f,.93f,.76f,1);
     private static readonly Vector4 Subtle=new(.72f,.8f,.9f,1);
@@ -51,11 +52,13 @@ public sealed partial class Plugin
                 hudLogged=true;
             }
         }
+        nativeRate="原生 "+hudFps;
+        extraRate=fg is {Enabled:true} && fg.Rate.Length>0?"额外提交  "+fg.Rate:"";
         var s=dlss?.Status;
         hudScale=s is {EvalsPerSecond:>0,OutputH:>0,RenderH:>0}
             ? $"DLSS  {s.RenderW}×{s.RenderH}  {100.0*s.RenderH/s.OutputH:F0}%"
             : "DLSS  --";
-        if(fg?.UseXe==true)hudScale=fg.XeActive?"XeSS":"XeSS 未接管";
+        if(fg is {UseXe:true} or {NeedsXeAttention:true})hudScale=fg.XeActive?"XeSS":"XeSS 未接管";
         hudReflex=fg?.IntelActive==true?"XeLL 开":quality.Reflex==ReflexMode.Off?"Reflex 关":
             pacing?.LastSleepStatus is {Result:0,LowLatency:true}
                 ? (quality.Reflex==ReflexMode.Boost?"Reflex +":"Reflex 开") : "Reflex --";
@@ -87,11 +90,12 @@ public sealed partial class Plugin
             {
                 if(!draw)return;
                 var combo=fg?.Combined==true;
-                ImGui.TextColored(Mint,combo?"原生 "+hudFps:hudFps);
+                ImGui.TextColored(Mint,combo?nativeRate:hudFps);
                 if(combo)ImGui.SameLine();else ImGui.SameLine(em*5);
                 ImGui.TextUnformatted(hudTiming);
-                if(combo)ImGui.TextColored(Mint,fg!.ComboHud.Length>0?fg.ComboHud:"联合输出采样中");
-                else if(fg is {Enabled:true} && fg.Rate.Length>0)ImGui.TextColored(Mint,"额外提交  "+fg.Rate);
+                if(fg?.Paused==true)ImGui.TextColored(Subtle,"后台暂停");
+                else if(combo)ImGui.TextColored(Mint,fg!.ComboHud.Length>0?fg.ComboHud:"联合输出采样中");
+                else if(fg is {Enabled:true} && extraRate.Length>0)ImGui.TextColored(Mint,extraRate);
                 if(quality.CompactPerformance)return;
                 var size=new Vector2(em*16.2f,em*1.55f);
                 var a=ImGui.GetCursorScreenPos();

@@ -16,9 +16,30 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
     private delegate* unmanaged<nint,uint> detail;
     private delegate* unmanaged<nint,void> release;
     private string runtime="";
+    private Task<string>? amdCheck;
+    // Called under gate. Flip and XeFG only need the bridge, not AMD's runtime.
+    private bool PrepareAmd()
+    {
+        if(runtime.Length!=0)return true;
+        if(amdCheck==null){
+            var bundle=Runtimes.Fsr;
+            amdCheck=Task.Run(()=>{
+                var file=Path.Combine(bundle.Current,RuntimeManager.Amd);
+                var hash=bundle.Expected(file,RuntimeManager.NewHash);
+                using var input=File.OpenRead(file);
+                if(Convert.ToHexString(SHA256.HashData(input))!=hash)
+                    throw new IOException("FSR FG 运行库校验失败");
+                return file;
+            });
+            return false;
+        }
+        if(!amdCheck.IsCompleted)return false;
+        try{runtime=amdCheck.GetAwaiter().GetResult();return true;}
+        finally{amdCheck=null;}
+    }
     private bool disposed,inside;
     private long sample,trialEnd;
-    private int extra,total,inputs,misses;
+    private int extra,total,inputs,misses,skippedInputs;
     private long captureTicks,presentTicks,sleepTicks,originalTicks;
     private int draws;
     internal void Drawn(){if(inside)draws++;}
@@ -38,9 +59,10 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             Note("请先停止当前输出，再从补帧与 Flip 页同时启用。");return;
         }
         Limiter.ResetSample();
+        Paused=false;
         Enabled=on;
         trialEnd=trial?Environment.TickCount64+15000:0;
-        Rate="";sample=0;total=extra=inputs=0;
+        Rate="";sample=0;total=extra=inputs=misses=0;
         Note(on?"等待前台超分输入": "关闭");
     }
     private void Load()
@@ -50,19 +72,21 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         string hash=File.ReadAllText(bridge).Trim();
         if(hash.Length!=64||!hash.All(Uri.IsHexDigit))throw new IOException("桥接版本无效");
         string library=Path.Combine(root,hash+".dll");
-        runtime=Path.Combine(Runtimes.Fsr.Current,RuntimeManager.Amd);
-        foreach(var pair in new[]{(library,hash),(runtime,Runtimes.Fsr.Expected(runtime,RuntimeManager.NewHash))}){
-            if(!File.Exists(pair.Item1))throw new IOException("缺少 "+Path.GetFileName(pair.Item1)+" · 请重新安装插件");
-            using var stream=File.OpenRead(pair.Item1);
-            if(Convert.ToHexString(SHA256.HashData(stream))!=pair.Item2)throw new IOException("文件校验失败");
-        }
+        using var stream=File.OpenRead(library);
+        if(Convert.ToHexString(SHA256.HashData(stream))!=hash)throw new IOException("补帧桥校验失败");
         module=NativeLibrary.Load(library);
+        try{BindBridge();}
+        catch{NativeLibrary.Free(module);module=0;throw;}
+    }
+    private void BindBridge()
+    {
         capture=(delegate* unmanaged<nint*,char*,void*,void*,uint,uint,float,float,float,float,int,int>)NativeLibrary.GetExport(module,"capture");
         saveScene=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"saveScene");
         present=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"presentPair");
         detail=(delegate* unmanaged<nint,uint>)NativeLibrary.GetExport(module,"detail");
         drawFlip=(delegate* unmanaged<nint*,void*,nuint*,int>)NativeLibrary.GetExport(module,"flipDraw");
         closeFlip=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(module,"flipClose");
+        hideFlip=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(module,"flipHide");
         LoadUnified();
         release=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(module,"release");
     }
@@ -73,15 +97,16 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
     }
     internal void Capture(uint w,uint h,float x,float y,float mx,float my,byte reset)
     {
-        if(!Enabled&&!Combined)return;
+        if(Paused||(!Enabled&&!Combined))return;
         lock(gate)try{
-            if(disposed||inside||Flip||output!=0)return;
+            if(disposed||Paused||inside||Flip||output!=0)return;
             if(Combined ? (session==0||engine==0) : (!Enabled||session!=0))return;
             var rt=RenderTargetManager.Instance();
             if(rt==null||rt->DepthStencil==null||rt->Velocity==null||w==0||h==0)return;
             void* z=rt->DepthStencil->D3D11Texture2D;
             void* v=rt->Velocity->D3D11Texture2D;
             if(z==null||v==null)return;
+            if(!Combined&&!PrepareAmd())return;
             if(module==0)Load();
             bool first=engine==0;
             int rc;
@@ -98,6 +123,8 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
     }
     internal void Present(nint swapChain)
     {
+        // No native state to advance when generation and spatial tracking are idle.
+        if(!Enabled&&!Combined&&!UseXe&&engine==0&&session==0&&!afterEval)return;
         lock(gate)try{
             ResetScene();
             afterEval=false;
@@ -105,7 +132,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(!Enabled){Stop();return;}
             long now=Environment.TickCount64;
             if(trialEnd!=0&&now>=trialEnd){Enabled=false;Rate="";Note($"限时测试结束 · 额外提交 {total} 帧");Stop();return;}
-            if(engine==0)return;
+            if(Paused||engine==0)return;
             var sc=(SwapChain*)swapChain;
             if(sc==null||sc->DXGISwapChain==null)return;
             inside=true;
@@ -117,26 +144,43 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(rc<0){Fail($"呈现 {rc} / 0x{detail(engine):X8}");return;}
             if(rc==0 && ++misses>=5){Limiter.ResetSample();Rate="";Status="暂停 · 等待前台超分输入";sample=0;return;}
             if(rc!=0)misses=0;
-            if(sample==0){hudFrames=0;sample=now;extra=inputs=0;captureTicks=presentTicks=sleepTicks=originalTicks=0;draws=0;}
+            // Count only frames after the sampling boundary. Adjacent windows share
+            // a timestamp, never a frame. Avoid the extra +1 FPS at each reset.
+            if(sample==0){
+                sample=now;
+                inputs=extra=hudFrames=skippedInputs=0;
+                captureTicks=presentTicks=sleepTicks=originalTicks=0;
+                draws=0;
+                if(rc==2&&++total==1)Note(gotHud?"插帧中 · UI 已分离":"插帧中 · UI 未分离");
+                gotHud=false;
+                return;
+            }
             inputs++;
+            if(rc==0)skippedInputs++;
             if(gotHud&&rc!=0)hudFrames++;
             gotHud=false;
             if(rc==2){extra++;if(++total==1)Note(hudFrames>0?"插帧中 · UI 已分离":"插帧中 · UI 未分离");}
             if(now-sample>=1000){
-                Limiter.Observe(inputs,inputs+extra);
+                int accepted=inputs-skippedInputs;
+                Limiter.ObserveWindow(accepted,accepted+extra,skippedInputs);
                 Rate=$"FG +{extra*1000.0/(now-sample):F0}/s";
                 Status=$"原生 {inputs} 帧 · 额外提交 {extra} 帧 / {now-sample} ms · 累计 {total}";
+                if(skippedInputs!=0)Status+=$" · 跳过 {skippedInputs}";
                 if(SeparateHud)Status+=$" · UI 分离 {hudFrames}/{inputs}";
-                double scale=1000.0/System.Diagnostics.Stopwatch.Frequency/Math.Max(1,inputs-1);
+                double scale=1000.0/System.Diagnostics.Stopwatch.Frequency/Math.Max(1,inputs);
                 Status+=$" · 取帧 {captureTicks*scale:F2} ms · 提交 {presentTicks*scale:F2} ms";
                 if(trialEnd!=0||total==extra)log($"FSR FG · {Status} · 原提交 {originalTicks*scale:F2} · Reflex {sleepTicks*scale:F2} · UI {draws}");
-                sample=0;
+                sample=now;
+                inputs=extra=hudFrames=skippedInputs=0;
+                captureTicks=presentTicks=sleepTicks=originalTicks=0;
+                draws=0;
             }
         }catch(Exception e){Fail(e.Message);}
     }
     public void Dispose(){
         Limiter.Dispose();
-        targetHook?.Dispose();
+        targetHook?.Disable();
+        targetCallbacks.Close(()=>targetHook?.Dispose());
         lock(gate){
             disposed=true;Enabled=Flip=false;CloseCombined();CloseOutput();Stop();
             DisposeXe();

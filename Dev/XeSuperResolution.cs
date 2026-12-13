@@ -17,7 +17,24 @@ internal sealed unsafe partial class FrameGeneration
     private Task<string>? verifiedRuntime;
     private bool routedDlss,attemptedRoute;
     private nint graphicsOwner;
-    private bool xeUnavailable,autoPending,xeAutoStarted,hasAdapter;
+    private volatile bool xeUnavailable,hasAdapter;
+    // Rebuilding the swap chain or retrying XeSS must never re-arm a cancelled session.
+    private int autoConsumed,retryPending;
+    private long nextAdapterProbe;
+    private byte currentChannel;
+    internal bool NeedsXeAttention=>xeUnavailable || (UseXe&&!XeActive);
+    internal bool AdapterReady=>hasAdapter;
+    internal string AutoLabel=>!hasAdapter?"自动  ·  检测中":
+        ChooseXe(false,Rtx,currentChannel)?"自动  ·  XeSS":currentChannel==2?"自动  ·  DLSS":"自动  ·  等待输入";
+
+    internal static bool AllowsAutoFg(Configuration config) =>
+        !config.ForceXeSS && config.PreferGeneration && config.PreferFlip && !config.PreferIntel;
+
+    internal bool TakeAutoRequest(bool allowed,bool active,bool foreground)
+    {
+        if(!allowed||Rtx||!active||!foreground||Combined||Enabled||Flip)return false;
+        return Interlocked.CompareExchange(ref autoConsumed,1,0)==0;
+    }
     private volatile bool seenSpatial;
     private volatile int xeCode=int.MinValue;
     private long lastXe;
@@ -55,6 +72,10 @@ internal sealed unsafe partial class FrameGeneration
         if(!File.Exists(file))throw new IOException("缺少 XeSS 桥接文件 · 请重新安装插件");
         VerifyXe(file,hash);
         xeModule=NativeLibrary.Load(file);
+        try{BindXe();}
+        catch{NativeLibrary.Free(xeModule);xeModule=0;throw;}
+    }
+    private void BindXe(){
         adapterInfo=(delegate* unmanaged<void*,DXGI_ADAPTER_DESC*,int>)NativeLibrary.GetExport(xeModule,"adapterInfo");
         applyXe=(delegate* unmanaged<nint*,char*,void*,void*,void*,void*,uint,uint,float,float,float,float,int,int>)NativeLibrary.GetExport(xeModule,"applyXe");
         spatial=(delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int>)NativeLibrary.GetExport(xeModule,"replaceSpatial");
@@ -85,22 +106,40 @@ internal sealed unsafe partial class FrameGeneration
         XeStatus="XeSS 未接管 · "+error;log(XeStatus);
     }
     internal void UpdateXe(bool manual,bool exclusive,bool hooksOk,bool allowAutomatic){
-        if(disposed||xeUnavailable)return;
+        if(disposed)return;
+        if(Interlocked.Exchange(ref retryPending,0)!=0){
+            // A UI request must not clear the path underneath an in-flight render callback.
+            xeUnavailable=false;
+            nextAdapterProbe=0;
+            hasAdapter=false;
+            verifiedRuntime=null;
+        }
+        // Unified output owns the foreground watchdog. A stale XeSS timestamp
+        // while the game is minimized must not cancel a running session.
+        if(xeUnavailable)return;
         var dev=Device.Instance();
         if(dev==null||dev->SwapChain==null||dev->SwapChain->DXGISwapChain==null)return;
         var sc=dev->SwapChain->DXGISwapChain;
         try{
             if(!hasAdapter||adapterSource!=(nint)sc){
+                if(Environment.TickCount64<nextAdapterProbe)return;
                 lock(gate){
+                    hasAdapter=false;
+                    UseXe=false;
+                    ReleaseXe();
+                    if(verifiedRuntime==null)xePath="";
                     if(xeModule==0)LoadXe();
                     DXGI_ADAPTER_DESC info=default;
-                    if(adapterInfo(sc,&info)!=0)return;
+                    if(adapterInfo(sc,&info)!=0){
+                        nextAdapterProbe=Environment.TickCount64+1000;
+                        AdapterName="暂未识别渲染设备，正在重试";
+                        return;
+                    }
+                    nextAdapterProbe=0;
                     AdapterName=new string((char*)&info.Description);
                     Rtx=IsRtx(info.VendorId,AdapterName);
                     log($"DXGI 渲染设备 · {AdapterName} · {info.VendorId:X4}:{info.DeviceId:X4} · RTX={Rtx}");
                     hasAdapter=true;adapterSource=(nint)sc;
-                    ReleaseXe();UseXe=false;
-                    autoPending=!Rtx;
                 }
             }
             var graphics=GraphicsConfig.Instance();
@@ -116,7 +155,8 @@ internal sealed unsafe partial class FrameGeneration
                 log("超分 · 临时启用游戏 DLSS 输入通道");
             }
             if(!Rtx&&routedDlss)RestoreRoute();
-            bool want=ChooseXe(manual,Rtx,graphics->GraphicsRezoUpscaleType);
+            currentChannel=graphics->GraphicsRezoUpscaleType;
+            bool want=ChooseXe(manual,Rtx,currentChannel);
             if(want&&xePath.Length==0){
                 if(verifiedRuntime==null){
                     var file=Path.Combine(Runtimes.Intel.Current,"libxess.dll");
@@ -129,7 +169,6 @@ internal sealed unsafe partial class FrameGeneration
             if(want!=UseXe){
                 lock(gate){
                     ReleaseXe();
-                    autoPending=!Rtx;
                     UseXe=want;XeStatus=want?"等待超分输入":"使用 DLSS";
                     log("超分 · "+XeStatus);
                 }
@@ -141,27 +180,27 @@ internal sealed unsafe partial class FrameGeneration
             if(!UseXe){
                 XeStatus=graphics->GraphicsRezoUpscaleType==2?"DLSS · RTX":"正在等待 DLSS 通道";
             }
-            if(allowAutomatic&&autoPending&&XeActive&&!exclusive&&GetForegroundWindow()==(nint)dev->hWnd){
-                autoPending=false;
-                if(!Combined&&!Enabled&&!Flip){
-                    SetCombined(true,false);xeAutoStarted=Combined;
-                }
-            }
-            if(xeAutoStarted&&!Combined)xeAutoStarted=false;
-            if(xeAutoStarted&&!XeActive&&Environment.TickCount64-lastXe>1000){
-                SetCombined(false);xeAutoStarted=false;
+            if(allowAutomatic&&!Rtx&&!exclusive&&Volatile.Read(ref autoConsumed)==0&&
+                TakeAutoRequest(allowAutomatic,XeActive,GetForegroundWindow()==(nint)dev->hWnd)){
+                SetCombined(true,false);
+                LastRequest=OutputMode.FsrFlip;
             }
         }catch(Exception e){XeError(e.Message);}
     }
-    internal void CancelAutomaticFg()=>autoPending=false;
-    internal void RetryXe(){xeUnavailable=false;hasAdapter=false;verifiedRuntime=null;}
+    internal void CancelAutomaticFg(){
+        Interlocked.Exchange(ref autoConsumed,1);
+    }
+    internal void RetryXe()=>Interlocked.Exchange(ref retryPending,1);
     private void ResetScene(){targetCount=0;scenePass=processed=false;}
+    private uint lastInputWidth,lastInputHeight,lastOutputWidth,lastOutputHeight;
     private bool ReportXe(int code,uint w,uint h,bool fromSpatial){
         if(code==0){
             Interlocked.Increment(ref xeFrames);
             Interlocked.Exchange(ref lastXe,Environment.TickCount64);
         }
-        if(code!=xeCode||seenSpatial!=fromSpatial){
+        if(code!=xeCode||seenSpatial!=fromSpatial||code==0&&
+            (w!=lastInputWidth||h!=lastInputHeight||outWidth!=lastOutputWidth||outHeight!=lastOutputHeight)){
+            lastInputWidth=w;lastInputHeight=h;lastOutputWidth=outWidth;lastOutputHeight=outHeight;
             seenSpatial=fromSpatial;
             xeCode=code;
             XeStatus=code switch{

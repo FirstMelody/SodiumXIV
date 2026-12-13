@@ -1,7 +1,14 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param(
+    [ValidatePattern('^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')]
+    [string]$ReleaseTag
+)
+$ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$env:DALAMUD_HOME = Join-Path $env:APPDATA 'XIVLauncherCN\addon\Hooks\dev'
-dotnet build (Join-Path $root 'SodiumXIV.csproj') -c Release
+$options = @()
+if ($env:DALAMUD_LIB_PATH) { $options += "-p:DalamudLibPath=$env:DALAMUD_LIB_PATH" }
+else { $env:DALAMUD_HOME = Join-Path $env:APPDATA 'XIVLauncherCN\addon\Hooks\dev' }
+if ($ReleaseTag) { $options += "-p:Version=$($ReleaseTag.Substring(1)).0" }
+dotnet build (Join-Path $root 'SodiumXIV.csproj') -c Release @options
 if ($LASTEXITCODE -ne 0) { throw '编译失败' }
 
 $stage = Join-Path $root 'bin\Release\SodiumXIV'
@@ -9,6 +16,14 @@ if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
 foreach ($name in 'SodiumXIV.dll', 'SodiumXIV.json', 'SodiumXIV.deps.json') {
     Copy-Item (Join-Path $root "bin\Release\$name") $stage
+}
+
+$dllVersion = [Reflection.AssemblyName]::GetAssemblyName("$stage\SodiumXIV.dll").Version
+$tag = "v$($dllVersion.ToString(3))"
+$entry = Get-Content -LiteralPath "$stage\SodiumXIV.json" -Raw | ConvertFrom-Json
+if ($entry.InternalName -cne 'SodiumXIV' -or $entry.AssemblyVersion -cne $dllVersion.ToString() -or
+    $entry.RepoUrl -cne 'https://github.com/FirstMelody/SodiumXIV' -or ($ReleaseTag -and $ReleaseTag -cne $tag)) {
+    throw 'Manifest, DLL and release tag do not agree.'
 }
 
 # Native bridges: the plugin copies these from its own folder into pluginConfigs on first load.
@@ -44,6 +59,16 @@ foreach($item in @{
 Copy-Item "$root\AMD-LICENSE.md" $fg
 Copy-Item "$root\..\assets\icon.png" $stage
 Copy-Item "$root\..\README.md" $stage
-$zip = Join-Path $root 'bin\Release\SodiumXIV.zip' 
+$zip = Join-Path $root 'bin\Release\SodiumXIV.zip'
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
 "已打包 $zip（$([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB）"
+
+$url = "$($entry.RepoUrl)/releases/download/$tag/SodiumXIV.zip"
+$entry | Add-Member -NotePropertyMembers @{
+    DownloadLinkInstall = $url
+    DownloadLinkUpdate = $url
+    IsHide = $false
+    IsTestingExclusive = $false
+    LastUpdate = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+}
+ConvertTo-Json -InputObject @($entry) -Depth 16 | Set-Content "$root\bin\Release\repo.json" -Encoding utf8NoBOM

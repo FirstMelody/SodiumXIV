@@ -7,7 +7,9 @@ struct UnifiedSession {
     HWND owner{};
     HWND popup{};
     RECT bounds{};
-    bool shown{};
+    bool shown{},paused{};
+    UINT resumeCount{},resumeFrame{};
+    bool resuming{};
     ULONGLONG progress=GetTickCount64();
     UINT lastCount{};
     ~UnifiedSession(){
@@ -99,24 +101,55 @@ API int intelSubmit(Engine* e,IDXGISwapChain* sc,const float* camera){
 API int unifiedSubmit(Engine* e,IDXGISwapChain* sc){
     try{return e&&e->unified?e->enqueue(sc):-1;}catch(...){return -__LINE__;}
 }
+// Only the owner thread changes visibility. Keep the worker and swap chain alive
+// through Alt+Tab, without presenting stale content or charging idle time to the watchdog.
+static void pauseUnified(UnifiedSession& s){
+    if(s.paused)return;
+    if(s.shown)ShowWindow(s.popup,SW_HIDE);
+    s.shown=false;
+    s.paused=true;
+    s.e->ready=false;
+    s.e->skipped=true;
+}
 static int progressStatus(UnifiedSession& s,UINT* info,ULONGLONG now){
     auto& e=*s.e;
     info[0]=e.realCount;info[1]=e.generatedCount;info[2]=e.displayCount;info[3]=e.phase;
     if(int rc=e.fault.load())return rc;
+    if(s.paused){
+        s.paused=false;
+        s.progress=now;
+        s.resumeCount=info[2];
+        s.resumeFrame=UINT(e.frame)+1;
+        s.resuming=true;
+    }
     if(info[2]!=s.lastCount){s.progress=now;s.lastCount=info[2];}
     if(now-s.progress>(s.shown?600u:(e.useIntel?10000u:4000u)))return -1001;
-    return info[2]>=2?1:0;
+    if(s.resuming && INT(info[0]-s.resumeFrame)<0)return 0;
+    if(info[2]-s.resumeCount<2)return 0;
+    s.resuming=false;
+    return 1;
 }
 API int unifiedPoll(UnifiedRef* ref,UINT* info){
     auto& s=**ref;
-    auto rc=progressStatus(s,info,GetTickCount64());
+    if(!IsWindow(s.owner)||!IsWindow(s.popup))return -1002;
     RECT r{};
-    if(!Borderless::active(s.owner,r)||!EqualRect(&r,&s.bounds)||!IsWindow(s.popup))return -1002;
+    if(!Borderless::active(s.owner,r)||!EqualRect(&r,&s.bounds)){
+        if(GetForegroundWindow()!=s.owner||IsIconic(s.owner)||!IsWindowVisible(s.owner)){
+            pauseUnified(s);
+            return 2;
+        }
+        return -1002;
+    }
+    auto rc=progressStatus(s,info,GetTickCount64());
+    if(rc<0)return rc;
     if(rc>0&&!s.shown){
         if(!SetWindowPos(s.popup,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_NOOWNERZORDER))return -1003;
         s.shown=true;
         POINT center{r.left+(r.right-r.left)/2,r.top+(r.bottom-r.top)/2};
-        if(!mousePasses(s.owner,s.popup,center))return -1004;
+        if(!mousePasses(s.owner,s.popup,center)){
+            if(GetForegroundWindow()!=s.owner){pauseUnified(s);return 2;}
+            return -1004;
+        }
     }
     POINT p{};
     if(s.shown && GetCursorPos(&p) && PtInRect(&r,p) && WindowFromPoint(p)==s.popup)return -1004;

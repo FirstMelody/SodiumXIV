@@ -104,10 +104,10 @@ internal sealed partial class DllUpdater
 
             // 2. verify: size + git blob hash, NVIDIA signature, version
             this.State = "正在验证签名和文件哈希…";
-            var bytes = await File.ReadAllBytesAsync(temp, ct);
-            if (bytes.LongLength != this.LatestSize)
-                throw new InvalidOperationException($"size mismatch: got {bytes.LongLength}, expected {this.LatestSize}");
-            var sha = GitBlobSha1(bytes);
+            long length=new FileInfo(temp).Length;
+            if(length!=LatestSize)
+                throw new InvalidOperationException($"size mismatch: got {length}, expected {LatestSize}");
+            var sha=RuntimeManager.Bundle.Blob(temp,ct);
             if (!string.Equals(sha, this.LatestSha, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"hash mismatch: got {sha}, expected {this.LatestSha}");
             var signer = VerifySignature(temp);
@@ -167,16 +167,7 @@ internal sealed partial class DllUpdater
         static string Pad(string s) => s.Split('.').Length == 1 ? s + ".0" : s;
     }
 
-    /// <summary>Git's blob id: SHA-1 over "blob &lt;size&gt;\0" + content (what the GitHub contents API reports as sha).</summary>
-    private static string GitBlobSha1(byte[] content)
-    {
-        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
-        sha.AppendData(Encoding.ASCII.GetBytes($"blob {content.LongLength}\0"));
-        sha.AppendData(content);
-        return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
-    }
-
-    /// <summary>WinVerifyTrust on the file, then checks that the Authenticode signer is NVIDIA. Returns the signer subject.</summary>
+    /// <summary>Check Authenticode trust and the expected hardware vendor.</summary>
     internal static unsafe string VerifySignature(string path, bool presentMon = false, bool intel = false)
     {
         var action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE"); // WINTRUST_ACTION_GENERIC_VERIFY_V2

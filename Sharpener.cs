@@ -66,15 +66,13 @@ void main(uint3 id : SV_DispatchThreadID)
     private ID3D11Resource* output; // AddRef'd, to notice when the game recreates its target
     private uint width;
     private uint height;
-    private DXGI_FORMAT format;
     private bool disabled;
     private int errors;
 
     private float current;
     private long lastTick;
 
-    private long applied;
-    private double cpuMsTotal;
+    private string activeState="";
 
     public Sharpener(FileLog log)
     {
@@ -84,13 +82,11 @@ void main(uint3 id : SV_DispatchThreadID)
 
     public string State { get; private set; } = "off";
 
-    /// <summary>The strength actually applied on the last frame (after the glide).</summary>
-    public float Current => this.current;
-
     /// <summary>Called on the render thread right after the DLSS evaluate, every frame. <paramref name="target"/> is the
     /// slider value (0 = off). <paramref name="gameOutputTexture"/> is the game's Kernel::Texture* for the DLSS output.</summary>
     public void Apply(nint gameOutputTexture, float target)
     {
+        if(target<=0 && current==0 && State=="off")return;
         var now = Stopwatch.GetTimestamp();
         var dt = this.lastTick == 0 ? 0f : (float)Math.Min(0.1, (now - this.lastTick) / (double)Stopwatch.Frequency);
         this.lastTick = now;
@@ -100,7 +96,7 @@ void main(uint3 id : SV_DispatchThreadID)
 
         if (this.current <= 0.001f)
         {
-            if (this.State.StartsWith("active"))
+            if (State==activeState || State=="compiling shader...")
                 this.State = "off";
             return;
         }
@@ -114,7 +110,6 @@ void main(uint3 id : SV_DispatchThreadID)
             return; // never wait on the render thread
         }
 
-        var sw = Stopwatch.StartNew();
         ID3D11Resource* res = null;
         ID3D11DeviceContext* ctx = null;
         try
@@ -136,37 +131,26 @@ void main(uint3 id : SV_DispatchThreadID)
 
             var state = default(D3DUtil.ComputeState);
             state.Save(ctx);
-
-            ctx->CopySubresourceRegion((ID3D11Resource*)this.copy, 0, 0, 0, 0, res, 0, null);
-            ctx->CSSetShader(this.shader, null, 0);
-            var srv = this.copySrv;
-            ctx->CSSetShaderResources(0, 1, &srv);
-            var uav = this.outputUav;
-            ctx->CSSetUnorderedAccessViews(0, 1, &uav, null);
-            var cb = this.constants;
-            ctx->CSSetConstantBuffers(0, 1, &cb);
-            ctx->Dispatch((this.width + 7) / 8, (this.height + 7) / 8, 1);
-
-            state.Restore(ctx);
-
-            this.applied++;
-            this.cpuMsTotal += sw.Elapsed.TotalMilliseconds;
-            this.State = $"active {this.width}x{this.height} {this.format}";
+            try
+            {
+                ctx->CopySubresourceRegion((ID3D11Resource*)this.copy, 0, 0, 0, 0, res, 0, null);
+                ctx->CSSetShader(this.shader, null, 0);
+                var srv = this.copySrv;
+                ctx->CSSetShaderResources(0, 1, &srv);
+                var uav = this.outputUav;
+                ctx->CSSetUnorderedAccessViews(0, 1, &uav, null);
+                var cb = this.constants;
+                ctx->CSSetConstantBuffers(0, 1, &cb);
+                ctx->Dispatch((this.width + 7) / 8, (this.height + 7) / 8, 1);
+            }
+            finally { state.Restore(ctx); }
+            State=activeState;
         }
         finally
         {
             if (ctx != null) ctx->Release();
             if (res != null) res->Release();
         }
-    }
-
-    /// <summary>Returns applied-count and average CPU ms since the last call (for the stats line).</summary>
-    public (long Count, double AvgCpuMs) TakeStats()
-    {
-        var r = (this.applied, this.applied > 0 ? this.cpuMsTotal / this.applied : 0);
-        this.applied = 0;
-        this.cpuMsTotal = 0;
-        return r;
     }
 
     private bool EnsureResources(ID3D11Resource* res)
@@ -187,12 +171,14 @@ void main(uint3 id : SV_DispatchThreadID)
 
         this.ReleaseTargets();
 
-        if (this.device == null)
+        ID3D11Device* dev = null;
+        res->GetDevice(&dev);
+        if (dev == null)
+            return this.Fail("GetDevice returned null");
+        if (dev == device)dev->Release();
+        else
         {
-            ID3D11Device* dev = null;
-            res->GetDevice(&dev);
-            if (dev == null)
-                return this.Fail("GetDevice returned null");
+            ReleaseDevice();
             this.device = dev;
             try
             {
@@ -201,6 +187,7 @@ void main(uint3 id : SV_DispatchThreadID)
             }
             catch (Exception e)
             {
+                ReleaseDevice();
                 return this.Fail(e.InnerException?.Message ?? e.Message);
             }
 
@@ -234,9 +221,10 @@ void main(uint3 id : SV_DispatchThreadID)
 
         res->AddRef();
         this.output = res;
+        activeState=$"active {desc.Width}x{desc.Height} {desc.Format}";
         this.width = desc.Width;
         this.height = desc.Height;
-        this.format = desc.Format;
+        this.errors=0;
         this.log.Enqueue($"sharpen: resources for DLSS output {desc.Width}x{desc.Height} {desc.Format} bind=0x{desc.BindFlags:X}");
         return true;
     }
@@ -264,6 +252,11 @@ void main(uint3 id : SV_DispatchThreadID)
     {
         this.disabled = true;
         this.ReleaseTargets();
+        ReleaseDevice();
+    }
+
+    private void ReleaseDevice()
+    {
         if (this.constants != null) { this.constants->Release(); this.constants = null; }
         if (this.shader != null) { this.shader->Release(); this.shader = null; }
         if (this.device != null) { this.device->Release(); this.device = null; }

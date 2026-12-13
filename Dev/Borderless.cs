@@ -7,7 +7,7 @@ internal sealed unsafe partial class FrameGeneration
 {
     private nint output,outputSource;
     private delegate* unmanaged<nint*,void*,nuint*,int> drawFlip;
-    private delegate* unmanaged<nint,void> closeFlip;
+    private delegate* unmanaged<nint,void> closeFlip,hideFlip;
     private ImDrawCallback? callback;
     private long deadline,lastOutput,interval;
     private int count;
@@ -24,6 +24,7 @@ internal sealed unsafe partial class FrameGeneration
             FlipNote("请先停止当前输出，再从补帧与 Flip 页同时启用。");return;
         }
         deadline=test?Environment.TickCount64+15000:0;
+        Paused=false;
         Flip=enable;
         lastOutput=interval=Environment.TickCount64;
         count=0;
@@ -34,9 +35,24 @@ internal sealed unsafe partial class FrameGeneration
         if(output!=0){closeFlip(output);output=0;}
         outputSource=0;OutputAddress=0;
     }
+    private static bool GameForeground(){
+        var device=Device.Instance();
+        return device!=null && (nint)device->hWnd!=0 && GetForegroundWindow()==(nint)device->hWnd;
+    }
     internal void OutputTick()
     {
+        ApplyPending();
         if(Combined||session!=0){ComboTick();return;}
+        if(Enabled){
+            bool background=!GameForeground();
+            if(background!=Paused)lock(gate){
+                Paused=background;
+                Limiter.ResetSample();
+                sample=0;misses=0;Rate="";
+                afterEval=sceneBound=gotHud=false;
+            }
+            return;
+        }
         if(!Flip&&output==0)return;
         lock(gate){
             if(disposed||inOutput)return;
@@ -47,10 +63,18 @@ internal sealed unsafe partial class FrameGeneration
             if(deadline!=0 && now>=deadline){
                 Flip=false;deadline=0;FlipNote("限时测试结束");
             }
-            GetWindowThreadProcessId(GetForegroundWindow(),out uint pid);
-            if(pid!=Environment.ProcessId){
-                if(output!=0)FlipNote("后台暂停");
-                CloseOutput();lastOutput=now;return;
+            if(Flip&&!GameForeground()){
+                if(!Paused){
+                    Paused=true;
+                    if(output!=0)hideFlip(output);
+                    FlipNote("后台暂停");
+                }
+                return;
+            }
+            if(Paused){
+                Paused=false;
+                lastOutput=interval=now;
+                count=0;
             }
             if(Flip && now-lastOutput>2000){
                 Flip=false;FlipNote("没有收到有效画面，已回退");
@@ -61,7 +85,7 @@ internal sealed unsafe partial class FrameGeneration
     internal void QueueOutput()
     {
         if(Combined){QueueCombined();return;}
-        if(!Flip||inOutput||disposed||Enabled||inside||engine!=0)return;
+        if(Paused||!Flip||inOutput||disposed||Enabled||inside||engine!=0)return;
         try{
             callback??=OnRendered;
             ImGui.GetForegroundDrawList(ImGui.GetMainViewport()).AddCallback(callback,null);
@@ -69,9 +93,9 @@ internal sealed unsafe partial class FrameGeneration
     }
     private void OnRendered(ImDrawList* list,ImDrawCmd* command)
     {
-        if(!Flip||inOutput||disposed||Enabled||inside||engine!=0)return;
+        if(Paused||!Flip||inOutput||disposed||Enabled||inside||engine!=0)return;
         lock(gate)try{
-            if(disposed||inOutput||!Flip||Enabled||inside||engine!=0)return;
+            if(disposed||Paused||inOutput||!Flip||Enabled||inside||engine!=0)return;
             inOutput=true;
             var dev=Device.Instance();
             if(dev==null||dev->SwapChain==null)return;

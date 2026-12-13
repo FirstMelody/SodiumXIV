@@ -8,6 +8,7 @@ internal sealed class FullscreenTrial(IGameConfig config, Presentation capture, 
     [DllImport("user32.dll")] static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
     private long requested, poll, settle;
+    private int requestedHz;
     private bool exitPending;
     internal bool Owned { get; private set; }
     internal string Status {get; private set;}="跟随游戏显示模式，切回前台时不会自动切换全屏。";
@@ -48,7 +49,7 @@ internal sealed class FullscreenTrial(IGameConfig config, Presentation capture, 
                     Note("已退出独占全屏，切回前台时保持游戏显示模式。");
                 }else if(settle!=0 && now>=settle){
                     settle=0;
-                    if(SwapChainStatus.Hz()<238)Restore();
+                    if(Math.Abs(SwapChainStatus.Hz()-requestedHz)>1)Restore();
                     else Note("手动全屏已开启，退出后不会自动重启。");
                 }
                 return;
@@ -60,10 +61,10 @@ internal sealed class FullscreenTrial(IGameConfig config, Presentation capture, 
                 Note("请求已取消，请在游戏前台且采样结束后手动开启。");return;
             }
             if(!config.System.TryGetUInt("ScreenMode",out var mode) || mode!=2 ||
-                SwapChainStatus.Fullscreen() || SwapChainStatus.Hz()<238){
-                Note("仅适用于本机 1080p 240 Hz 无边框模式。");return;
+                SwapChainStatus.Fullscreen() || (requestedHz=SwapChainStatus.Hz())<24){
+                Note("需要无边框全屏并能识别当前显示器刷新率。");return;
             }
-            Note(SwapChainStatus.SetFull(true));
+            Note(SwapChainStatus.SetFull(true,requestedHz));
             Owned=SwapChainStatus.Fullscreen();
             if(Owned)settle=now+1800;
         }

@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:APPDATA 'XIVLauncherCN'
 $dest = Join-Path $root 'devPlugins\SodiumXIV'
+New-Item -ItemType Directory -Force $dest | Out-Null
 $dll = Join-Path $dest 'SodiumXIV.dll'
 $config = Get-Content -LiteralPath (Join-Path $root 'dalamudConfig.json') -Raw | ConvertFrom-Json -AsHashtable
 if (!$config.DevPluginSettings[$dll].AutomaticReloading) { Write-Warning 'SodiumXIV 自动重载未开启' }
@@ -66,13 +67,13 @@ Write-Output "已部署 $version"
 if (Get-Process ffxiv_dx11 -ErrorAction SilentlyContinue) {
     for ($i=0; $i -lt 32; $i++) {
         Start-Sleep -Milliseconds 250
-        if ((Get-Item $log).Length -gt $start) {
+        if ((Test-Path $log) -and (Get-Item $log).Length -gt $start) {
             $stream = [IO.File]::Open($log,'Open','Read','ReadWrite')
             try {
                 $stream.Position=$start
                 $reader=[IO.StreamReader]::new($stream)
                 $recent=$reader.ReadToEnd()
-                if ($recent -match 'Dev [0-9.]+ ·' -and $recent -match 'DXGI (Discard|Sequential|Flip)') { Write-Output $recent; return }
+                if ($recent -match 'Dev [0-9.]+ ·' -and $recent -match '画质模块 True · Present True') { Write-Output $recent; return }
             } finally { $stream.Dispose() }
         }
     }

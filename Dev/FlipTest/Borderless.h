@@ -100,5 +100,6 @@ extern "C" __declspec(dllexport) HRESULT flipDraw(Borderless** state, IDXGISwapC
         return hr;
     }catch(...){return E_FAIL;}
 }
+extern "C" __declspec(dllexport) void flipHide(Borderless* state){if(state)state->hide();}
 extern "C" __declspec(dllexport) void flipClose(Borderless* state){delete state;}
 

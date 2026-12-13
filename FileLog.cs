@@ -1,81 +1,65 @@
-using System;
-using System.Collections.Concurrent;
-using System.IO;
 using System.Text;
+using System.Threading.Channels;
 
 namespace FramePerfect;
 
-/// <summary>
-/// Plain-text log at pluginConfigs\FramePerfect\frameperfect.log (plus a copy in dalamud.log).
-/// Lines from other threads (e.g. the render thread) are queued and flushed on the framework thread.
-/// </summary>
+// Producers never wait on storage. Limit queued records if a driver repeatedly reports errors.
 internal sealed class FileLog : IDisposable
 {
-    private readonly object gate = new();
-    private readonly StreamWriter writer;
-    private readonly ConcurrentQueue<string> pending = new();
+    private readonly Channel<(DateTime time,string level,string message)> queue =
+        Channel.CreateBounded<(DateTime,string,string)>(new BoundedChannelOptions(2048){
+            SingleReader=true,FullMode=BoundedChannelFullMode.Wait
+        });
+    private readonly Task pump;
+    private int dropped;
+    internal string FilePath { get; }
+    internal string? Failure { get; private set; }
 
-    public string FilePath { get; }
-
-    public FileLog(string directory)
+    internal FileLog(string directory)
     {
-        Directory.CreateDirectory(directory);
-        this.FilePath = Path.Combine(directory, "frameperfect.log");
-        try
-        {
-            var info = new FileInfo(this.FilePath);
-            if (info.Exists && info.Length > 4 * 1024 * 1024)
-                File.Move(this.FilePath, this.FilePath + ".old", true);
-        }
-        catch
-        {
-            // rotation is best effort
-        }
-
-        var stream = new FileStream(this.FilePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
-        this.writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+        FilePath=Path.Combine(directory,"startup.log");
+        pump=Task.Run(Drain);
     }
 
-    public void Info(string message) => this.Write("INF", message);
+    internal void Info(string line)=>Add("INF",line);
+    internal void Warn(string line)=>Add("WRN",line);
+    internal void Error(string line)=>Add("ERR",line);
+    internal void Enqueue(string line)=>Add("RT",line);
 
-    public void Warn(string message) => this.Write("WRN", message);
-
-    public void Error(string message) => this.Write("ERR", message);
-
-    /// <summary>Thread-safe and cheap: just enqueues. Use from hooks that may run on the render thread.</summary>
-    public void Enqueue(string message) => this.pending.Enqueue($"{DateTime.Now:HH:mm:ss.fff} [RT ] {message}");
-
-    /// <summary>Like <see cref="Enqueue"/> but stamped with the time the event happened (e.g. a GPU readback of an older frame).</summary>
-    public void EnqueueAt(DateTime time, string message) => this.pending.Enqueue($"{time:HH:mm:ss.fff} [RT ] {message}");
-
-    public void Flush()
+    private void Add(string level,string line)
     {
-        while (this.pending.TryDequeue(out var line))
-        {
-            lock (this.gate)
-                this.writer.WriteLine(line);
-            Plugin.PluginLog.Information(line);
-        }
+        if(!queue.Writer.TryWrite((DateTime.Now,level,line)))Interlocked.Increment(ref dropped);
     }
 
-    private void Write(string level, string message)
+    private async Task Drain()
     {
-        var line = $"{DateTime.Now:HH:mm:ss.fff} [{level}] {message}";
-        lock (this.gate)
-            this.writer.WriteLine(line);
-
-        switch (level)
-        {
-            case "ERR": Plugin.PluginLog.Error(message); break;
-            case "WRN": Plugin.PluginLog.Warning(message); break;
-            default: Plugin.PluginLog.Information(message); break;
+        try{
+            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+            var info=new FileInfo(FilePath);
+            if(info.Exists&&info.Length>4*1024*1024){
+                try{File.Move(FilePath,FilePath+".old",true);}catch(IOException){}
+            }
+            using var file=new FileStream(FilePath,FileMode.Append,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete);
+            using var writer=new StreamWriter(file,new UTF8Encoding(false));
+            while(await queue.Reader.WaitToReadAsync().ConfigureAwait(false)){
+                for(int n=0;n<256&&queue.Reader.TryRead(out var item);n++){
+                    writer.WriteLine($"{item.time:yyyy-MM-dd HH:mm:ss.fff} [{Environment.ProcessId}] [{item.level}] {item.message}");
+                    if(item.level=="ERR")Plugin.PluginLog?.Error(item.message);
+                    else if(item.level=="WRN")Plugin.PluginLog?.Warning(item.message);
+                }
+                int lost=Interlocked.Exchange(ref dropped,0);
+                if(lost>0)writer.WriteLine($"[WRN] skipped {lost} records");
+                writer.Flush();
+            }
+        }catch(Exception e){
+            Failure=e.Message;
+            queue.Writer.TryComplete();
         }
     }
 
     public void Dispose()
     {
-        this.Flush();
-        lock (this.gate)
-            this.writer.Dispose();
+        queue.Writer.TryComplete();
+        pump.Wait(500);
     }
 }

@@ -38,6 +38,7 @@ internal sealed unsafe class Reflex : IDisposable
     private readonly delegate* unmanaged<nint, byte*, int> setMarker;
     private readonly delegate* unmanaged<nint, byte*, int> getLatency;
     private readonly byte* latencyBuffer;
+    private nint library;
     private nint device; // AddRef'd ID3D11Device (IUnknown) handed to every call
 
     private Reflex(nint device, nint qi)
@@ -73,6 +74,21 @@ internal sealed unsafe class Reflex : IDisposable
             return null;
         }
 
+        try
+        {
+            var instance=Bind(d3d11Device,lib,out error);
+            if(instance!=null){
+                instance.library=lib;
+                lib=0;
+            }
+            return instance;
+        }
+        finally { if(lib!=0)NativeLibrary.Free(lib); }
+    }
+
+    private static Reflex? Bind(nint d3d11Device,nint lib,out string error)
+    {
+        error=string.Empty;
         if (!NativeLibrary.TryGetExport(lib, "nvapi_QueryInterface", out var qi))
         {
             error = "nvapi_QueryInterface export missing";
@@ -172,6 +188,7 @@ internal sealed unsafe class Reflex : IDisposable
 
     public void Dispose()
     {
+        if(device==0)return;
         try
         {
             this.SetSleepMode(false, false, 0);
@@ -188,5 +205,6 @@ internal sealed unsafe class Reflex : IDisposable
         }
 
         NativeMemory.Free(this.latencyBuffer);
+        if(library!=0){NativeLibrary.Free(library);library=0;}
     }
 }

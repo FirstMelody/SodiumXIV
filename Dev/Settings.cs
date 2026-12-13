@@ -13,48 +13,29 @@ public sealed partial class Plugin
     private static float Em=>ImGui.GetTextLineHeight();
     private static float Space=>ImGui.GetContentRegionAvail().X;
 
-    private void StartOutput(bool test)
-    {
-        if(quality.PreferIntel)fg?.StartIntel(test);
-        else fg?.SetCombined(true,test);
-    }
+    private OutputSettings? outputDraft;
     private void HandleCommand(string command,string args)
     {
-        switch(args.Trim().ToLowerInvariant()){
-            case "hud": SetHud(!quality.ShowPerformance);break;
-            case "xefg on":
-            case "xefg":
-                if(fg==null||trial.Owned||fg.Flip||fg.Enabled||(fg.Combined&&!fg.IntelActive)){
-                    visible=true;
-                    break;
-                }
-                bool timed=args.Trim().Equals("xefg",StringComparison.OrdinalIgnoreCase);
-                if(!fg.IntelActive)fg.StartIntel(timed);
-                else if(timed)StopOutput();
-                break;
-            case "off": StopOutput();break;
-            case "on":
-            case "combo":
-                if(fg==null||trial.Owned||fg.Enabled||fg.Flip){
-                    visible=true;
-                    break;
-                }
-                bool test=args.Trim().Equals("combo",StringComparison.OrdinalIgnoreCase);
-                if(!fg.Combined)StartOutput(test);
-                else if(test)StopOutput();
-                break;
-            case "fg": fg?.Set(!fg.Enabled);break;
-            case "flip": fg?.ToggleOutput(!fg.Flip);break;
-            default: Toggle();break;
+        string action=args.Trim().ToLowerInvariant();
+        if(action=="hud"){SetHud(!quality.ShowPerformance);return;}
+        if(fg==null){Toggle();return;}
+        var current=fg.SelectedMode;
+        OutputMode? mode=action switch{
+            "off"=>OutputMode.Native,
+            "fg"=>current==OutputMode.Fsr?OutputMode.Native:OutputMode.Fsr,
+            "flip"=>current==OutputMode.Flip?OutputMode.Native:OutputMode.Flip,
+            "xefg" when current==OutputMode.IntelFlip=>OutputMode.Native,
+            "xefg" or "xefg on"=>OutputMode.IntelFlip,
+            "combo" when current is OutputMode.FsrFlip or OutputMode.IntelFlip=>OutputMode.Native,
+            "on" or "combo"=>quality.PreferIntel?OutputMode.IntelFlip:OutputMode.FsrFlip,
+            _=>null
+        };
+        if(mode==null){Toggle();return;}
+        if(trial.Owned && mode is OutputMode.Flip or OutputMode.FsrFlip or OutputMode.IntelFlip){
+            visible=true;page=1;return;
         }
-    }
-    private void StopOutput()
-    {
-        if(fg==null)return;
-        fg.CancelAutomaticFg();
-        if(fg.Combined)fg.SetCombined(false);
-        else if(fg.Flip)fg.ToggleOutput(false);
-        else if(fg.Enabled)fg.Set(false);
+        outputDraft=null;
+        fg.RequestMode(mode.Value,action is "combo" or "xefg");
     }
     private void DrawWindow()
     {
@@ -88,7 +69,7 @@ public sealed partial class Plugin
         finally { ImGui.PopStyleColor(13);ImGui.PopStyleVar(5); }
     }
 
-    private static bool Segments(string id,string[] options,ref int index,bool navigation=false)
+    private static bool Segments(string id,ReadOnlySpan<string> options,ref int index,bool navigation=false)
     {
         float gap=Em*.24f;
         float width=(Space-gap*(options.Length-1))/options.Length;
@@ -147,20 +128,21 @@ public sealed partial class Plugin
         ImGui.SameLine(Em*8.8f);
     }
 
-    private static bool Primary(string label)
+    private static bool Primary(string label,float width=8)
     {
         ImGui.PushStyleColor(ImGuiCol.Button,Mint);
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered,new Vector4(.58f,.99f,.84f,1));
         ImGui.PushStyleColor(ImGuiCol.ButtonActive,new Vector4(.31f,.78f,.67f,1));
         ImGui.PushStyleColor(ImGuiCol.Text,new Vector4(.025f,.115f,.12f,1));
-        try { return ImGui.Button(label,new Vector2(Em*8,Em*1.95f)); }
+        try { return ImGui.Button(label,new Vector2(Em*width,Em*1.95f)); }
         finally { ImGui.PopStyleColor(4); }
     }
 
     private void DrawSettings()
     {
-        Segments("tabs",Pages,ref page,true);
-        var open=ImGui.BeginChild(Pages[page],Vector2.Zero,false);
+        if(Segments("tabs",Pages,ref page,true)&&page==2)Refresh();
+        var size=page==1&&fg!=null?new Vector2(0,-Em*3.05f):Vector2.Zero;
+        var open=ImGui.BeginChild(Pages[page],size,false);
         try
         {
             if(!open)return;
@@ -170,121 +152,93 @@ public sealed partial class Plugin
             else DrawOutput(fg);
         }
         finally{ImGui.EndChild();}
+        if(page==1&&fg!=null)DrawOutputFooter(fg);
     }
 
-    private static bool FpsSlider(string label,ref int value,int min,int max)
+    private static void FpsSlider(string label,ref int value,int min,int max)
     {
         Row(label);
         ImGui.SetNextItemWidth(-1);
         ImGui.SliderInt("##"+label,ref value,min,max,"%d FPS",ImGuiSliderFlags.AlwaysClamp);
         value=Math.Clamp(value,min,max);
-        return ImGui.IsItemDeactivatedAfterEdit();
     }
 
     private void DrawOutput(FrameGeneration gen)
     {
-        bool active=gen.Combined||gen.Enabled||gen.Flip;
-        bool flip=active?gen.Combined||gen.Flip:quality.PreferFlip;
-        bool generate=active?gen.Combined||gen.Enabled:quality.PreferGeneration;
-        bool save=false;
-        Section(active?"输出方式    ·    请先停止再切换":"输出方式");
-        ImGui.BeginDisabled(active);
-        try
+        var current=OutputSettings.Read(quality,gen.SelectedMode);
+        var draft=outputDraft??current;
+        Section("输出方式");
+        Switch("无边框 Flip",ref draft.Flip);
+        ImGui.SameLine(Em*16);
+        Switch("补帧",ref draft.Generation);
+        if(draft.Generation)
         {
-            if(Switch("无边框 Flip",ref flip)){
-                gen.CancelAutomaticFg();
-                quality.PreferFlip=flip;
-                save=true;
+            Row("补帧引擎");
+            if(draft.Flip){
+                int selected=draft.Intel?1:0;
+                if(Segments("engine",["FSR FG","XeFG  ·  XeLL"],ref selected))draft.Intel=selected==1;
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("XeFG 尚在试验中，运行时会以 XeLL 接管 Reflex。");
             }
-            ImGui.SameLine(Em*16);
-            if(Switch("补帧",ref generate)){
-                gen.CancelAutomaticFg();
-                quality.PreferGeneration=generate;
-                save=true;
-            }
-            if(generate)
-            {
-                Row("补帧引擎");
-                if(flip){
-                    int selected=(active?gen.IntelActive:quality.PreferIntel)?1:0;
-                    if(Segments("engine",["FSR FG","XeFG  ·  XeLL"],ref selected)){
-                        quality.PreferIntel=selected==1;save=true;
-                    }
-                }
-                else ImGui.TextUnformatted("FSR FG   ·   XeFG 需开启 Flip");
-            }
-        }
-        finally { ImGui.EndDisabled(); }
-        if(generate)
-        {
-            if(flip&&ImGui.IsItemHovered())ImGui.SetTooltip("XeFG 尚在试验中，运行时会以 XeLL 接管 Reflex。");
+            else ImGui.TextUnformatted("FSR FG   ·   XeFG 需开启 Flip");
             Section("补帧参数");
             Row("帧率策略");
-            int strategy=quality.AdaptiveOutput?1:0;
-            if(Segments("strategy",["固定 ×2","自适应目标"],ref strategy)){
-                quality.AdaptiveOutput=strategy==1;save=true;
+            int strategy=draft.Adaptive?1:0;
+            if(Segments("strategy",["固定 ×2","自适应目标"],ref strategy))draft.Adaptive=strategy==1;
+            if(draft.Adaptive){
+                FpsSlider("目标提交帧率",ref draft.Target,60,480);
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("按插帧提交比例调整原始帧上限，最高 ×2。不会跟随显示器刷新率。Ctrl + 点击输入数值。");
             }
-            if(quality.AdaptiveOutput){
-                int target=quality.OutputTarget;
-                save|=FpsSlider("目标提交帧率",ref target,60,480);
-                quality.OutputTarget=target;
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("根据实际提交比例调整原始帧上限，最高 ×2。按 Ctrl 点击可输入数值。");
-            }
-            bool protect=quality.ProtectHud;
-            if(Switch("分离游戏 UI，减少重影",ref protect)){
-                quality.ProtectHud=gen.SeparateHud=protect;save=true;
-            }
+            Switch("分离游戏 UI，减少重影",ref draft.Protect);
         }
         Section("帧率限制");
-        bool limit=quality.LimitOriginal;
-        if(Switch("限制原始帧率",ref limit)){quality.LimitOriginal=limit;save=true;}
+        Switch("限制原始帧率",ref draft.Limit);
         ImGui.SameLine();
-        float cap=gen.Limiter.Current;
         ImGui.AlignTextToFramePadding();
+        float cap=gen.Limiter.Current;
         var hint=cap>0?$"当前上限 {cap:0.#} FPS":"仅前台生效";
-        if(limit&&generate&&quality.AdaptiveOutput&&2*quality.OriginalLimit<quality.OutputTarget)
-            hint=$"手动限制后最高 {2*quality.OriginalLimit} FPS";
+        if(draft.Limit&&draft.Generation&&draft.Adaptive&&2*draft.Original<draft.Target)
+            hint=$"手动限制后最高 {2*draft.Original} FPS";
         ImGui.TextColored(Subtle,hint);
-        if(limit){
-            int fps=quality.OriginalLimit;
-            save|=FpsSlider("手动上限",ref fps,30,360);
-            quality.OriginalLimit=fps;
+        if(draft.Limit){
+            FpsSlider("手动上限",ref draft.Original,30,360);
             if(ImGui.IsItemHovered())ImGui.SetTooltip("仅限制前台游戏的原始帧。与自适应同时使用时取较低值。");
         }
-        if(save)quality.Save();
-
-        ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.Spacing();
-        if(active)
-        {
-            if(Primary("停止输出"))StopOutput();
-            ImGui.SameLine();
-            ImGui.AlignTextToFramePadding();
-            ImGui.TextColored(Mint,gen.Preparing?"正在准备":gen.RemainingSeconds>0?$"试用剩余 {gen.RemainingSeconds} 秒":
-                gen.Combined&&gen.ComboHud.Length>0?gen.ComboHud:generate?gen.Rate.Length>0?gen.Rate:"等待补帧输入":"Flip 已启用");
-        }
-        else if(!flip&&!generate)ImGui.TextColored(Subtle,"使用游戏原生输出");
-        else if(flip&&trial.Owned){
-            if(Primary("恢复无边框"))trial.Request();
-        }
-        else
-        {
-            void Start(bool test)
-            {
-                gen.CancelAutomaticFg();
-                if(generate&&flip)StartOutput(test);
-                else if(flip)gen.ToggleOutput(true,test);
-                else gen.Set(true,test);
-            }
-            if(Primary("启动输出"))Start(false);
-            ImGui.SameLine();
-            if(ImGui.Button("试用 15 秒",new Vector2(Em*7,Em*1.95f)))Start(true);
-            if(flip){ImGui.SameLine();ImGui.AlignTextToFramePadding();ImGui.TextColored(Subtle,"需无边框全屏");}
-            if(gen.Combined||gen.Flip||gen.Enabled)return;
-            var note=flip?generate?gen.ComboStatus:gen.FlipStatus:gen.Status;
-            if(note is not ("已关闭" or "关闭" or "跟随游戏原生输出"))
+        outputDraft=draft==current?null:draft;
+        if(!gen.Changing&&gen.SelectedMode==OutputMode.Native){
+            var note=gen.LastRequest switch{
+                OutputMode.Flip=>gen.FlipStatus,
+                OutputMode.Fsr=>gen.Status,
+                _=>gen.ComboStatus
+            };
+            if(!string.IsNullOrEmpty(note)&&note is not ("已关闭" or "关闭" or "跟随游戏原生输出"))
                 ImGui.TextWrapped(note);
         }
+    }
+
+    private void DrawOutputFooter(FrameGeneration gen)
+    {
+        var draft=outputDraft??OutputSettings.Read(quality,gen.SelectedMode);
+        ImGui.Separator();
+        if(draft.Flip&&trial.Owned){
+            if(ImGui.Button("恢复无边框"))trial.Request();
+            ImGui.SameLine();
+            ImGui.TextColored(Warn,"启用 Flip 前请先退出独占全屏");
+            return;
+        }
+        if(Primary("应用",5)){
+            draft.Write(quality);
+            gen.SeparateHud=draft.Protect;
+            gen.RequestMode(draft.Mode);
+            outputDraft=null;
+            quality.Save();
+        }
+        ImGui.SameLine();
+        ImGui.AlignTextToFramePadding();
+        var status=outputDraft.HasValue?"待应用":gen.Changing?"正在应用":gen.Paused?"后台暂停，切回自动恢复":
+            gen.Preparing?"正在准备":gen.RemainingSeconds>0?$"试用剩余 {gen.RemainingSeconds} 秒":
+            gen.Combined?gen.ComboHud.Length>0?gen.ComboHud:"联合输出采样中":
+            gen.Enabled?gen.Rate.Length>0?gen.Rate:"等待补帧输入":
+            gen.Flip?"Flip 已开启":"游戏原生输出";
+        ImGui.TextColored(outputDraft.HasValue?Warn:Mint,status);
     }
 }

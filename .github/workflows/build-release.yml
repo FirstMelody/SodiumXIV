@@ -1,0 +1,118 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install .NET 10
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Fetch current Dalamud CN build references
+        shell: pwsh
+        run: ./scripts/fetch-dalamud.ps1 -Destination (Join-Path $env:RUNNER_TEMP 'dalamud-cn')
+
+      - name: Run timing and callback regression tests
+        shell: pwsh
+        run: dotnet run --project tests/CoreTests.csproj -c Release
+
+      - name: Fetch pinned SDK headers and verify runtime hashes
+        shell: pwsh
+        run: |
+          ./Dev/Xe/Prepare.ps1 -PrepareOnly
+          ./Dev/FsrCheck/Test-Fsr.ps1 -PrepareOnly
+
+      - name: Compile both native bridges and test focus recovery without a GPU
+        shell: pwsh
+        run: |
+          ./Dev/Xe/Build.cmd build-only
+          if ($LASTEXITCODE) { throw "XeSS bridge failed" }
+          ./Dev/FsrCheck/BuildBridge.cmd build-only
+          if ($LASTEXITCODE) { throw "FG bridge failed" }
+          ./Dev/FsrCheck/TestCombo.cmd focus
+          if ($LASTEXITCODE) { throw "Focus test failed" }
+
+      - name: Build plugin package
+        shell: pwsh
+        run: |
+          $options = @{}
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $options.ReleaseTag = $env:GITHUB_REF_NAME }
+          ./Dev/Pack.ps1 @options
+
+      - name: Check plugin routing, output transitions and frame limiter
+        shell: pwsh
+        run: |
+          if ([Environment]::Version.Major -eq 10) {
+            ./Dev/FlipTest/TestSwitches.ps1
+          } else {
+            dotnet tool install PowerShell --version 7.6.0 --tool-path "$env:RUNNER_TEMP/pwsh10"
+            if ($LASTEXITCODE) { throw "Could not install PowerShell for .NET 10" }
+            & "$env:RUNNER_TEMP/pwsh10/pwsh.exe" -NoProfile -File ./Dev/FlipTest/TestSwitches.ps1
+            if ($LASTEXITCODE) { throw "Switch tests failed" }
+          }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: sodiumxiv-package
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            Dev/bin/Release/SodiumXIV.zip
+            Dev/bin/Release/repo.json
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'FirstMelody/SodiumXIV'
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: sodiumxiv-release
+      cancel-in-progress: false
+    steps:
+      - name: Check out main
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Confirm the release is on main
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor $env:GITHUB_SHA HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Release tags must point to a commit on main.' }
+
+      - name: Download verified package
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: sodiumxiv-package
+          path: ${{ runner.temp }}/sodiumxiv-package
+
+      - name: Publish release and update plugin index
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $artifact = Join-Path $env:RUNNER_TEMP 'sodiumxiv-package'
+          ./scripts/publish-release.ps1 -ArtifactDir $artifact -Repository $env:GITHUB_REPOSITORY -ReleaseTag $env:GITHUB_REF_NAME

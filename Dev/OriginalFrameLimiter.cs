@@ -9,7 +9,7 @@ internal sealed class OriginalFrameLimiter : IDisposable
 {
     private SafeWaitHandle? timer;
     private long next;
-    private float previous;
+    private long previousPeriod;
     private volatile float ratio;
     internal volatile float Current;
 
@@ -22,14 +22,17 @@ internal sealed class OriginalFrameLimiter : IDisposable
 
     internal void ResetSample() => ratio=0;
 
-    // Use whole sampling windows. Ignore startup, and stop targeting if FG stalls.
-    // Limit compensation to 25% so backpressure cannot double the requested load.
-    internal void Observe(long originals,long submitted)
+    // Measure the multiplier of accepted frames. A missed input is not a lower FG
+    // multiplier. Raising the source cap under backpressure makes the queue less stable.
+    internal void ObserveWindow(long accepted,long submitted,int skipped)
     {
-        if(originals<10 || submitted<=originals){ ResetSample(); return; }
-        var measured=Math.Clamp((float)submitted/originals,1.6f,2f);
+        // Keep the last estimate for partial busy windows, never for a stalled output.
+        if(skipped>0 && accepted is >0 and <10 && submitted>0)return;
+        if(accepted<10 || submitted<=accepted){ResetSample();return;}
+        float measured=Math.Clamp((float)submitted/accepted,1.6f,2f);
         if(measured>1.97f)measured=2;
-        var before=ratio;
+        float before=ratio;
+        if(skipped>0)measured=Math.Max(measured,before>0?before:2f);
         ratio=before==0 ? measured : before+(measured-before)*.35f;
     }
 
@@ -42,14 +45,19 @@ internal sealed class OriginalFrameLimiter : IDisposable
         return cap==0?adaptive:Math.Min(adaptive,cap);
     }
 
+    internal static long Retarget(long deadline,long previousPeriod,long period,long now) =>
+        deadline==0 ? now : Math.Min(now+period,deadline-previousPeriod+period);
+
     internal void Pace(float fps)
     {
         if(fps<=0){next=0;Current=0;return;}
         Current=fps;
         long period=(long)(Stopwatch.Frequency/(double)fps);
         long now=Stopwatch.GetTimestamp();
-        if(next==0 || Math.Abs(previous-fps)>.5f)next=now;
-        previous=fps;
+        // Retarget the existing deadline instead of granting a free frame every
+        // time the adaptive estimate changes. Preserve the small drift correction.
+        next=Retarget(next,previousPeriod,period,now);
+        previousPeriod=period;
         long remaining=next-now;
         if(remaining>0)
         {

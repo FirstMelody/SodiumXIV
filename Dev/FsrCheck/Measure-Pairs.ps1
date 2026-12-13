@@ -1,5 +1,5 @@
 # Read-only analysis of the 20-second PresentMon captures collected after
-# SodiumXIV consumes its 15-second trial marker. Does not change game state.
+# starting a 15-second trial with /sodium combo. Does not change game state.
 param([Parameter(Mandatory)][string[]]$Path)
 $ErrorActionPreference='Stop'
 foreach($file in $Path){

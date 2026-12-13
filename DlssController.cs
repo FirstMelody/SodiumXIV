@@ -1,7 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Text;
 using System.Threading;
 using Dalamud.Hooking;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
@@ -105,7 +104,6 @@ internal sealed unsafe class DlssController : IDisposable
 
     private nint dlssManager;
     private byte? originalModeByte;
-#if FRAMEPERFECT_CN
     internal bool KeepOnReload;
     internal int SavedMode => originalModeByte.HasValue ? originalModeByte.Value : -1;
     internal void Resume(int savedMode)
@@ -115,102 +113,82 @@ internal sealed unsafe class DlssController : IDisposable
         pendingApply=forceRecreate=false;
         log.Info("DLSS retained on automatic reload");
     }
-#endif
     private string lastSelectLine = string.Empty;
     private string lastRangeLine = string.Empty;
     private bool pendingApply = true;
-    private DateTime nextStats = DateTime.Now.AddSeconds(5);
-    private DateTime lastApplyRequest = DateTime.MinValue;
+    private long nextStats;
+    private long lastApplyRequest = -1001;
     private (byte, byte)? lastWatch;
     private long selectCalls;
     private long selectCallsAtApply;
-    private DateTime? verifyApplyAt;
-    private bool modulesLoggedWithDlss;
+    private long? verifyApplyAt;
     private bool forceRecreate = true;
-    private volatile bool refreshModules = true;
-    private DateTime nextModuleRefresh = DateTime.MinValue;
     private readonly Sharpener sharpener;
-    private readonly FrameProbe probe;
     private string pendingApplyReason = "startup";
-    private string loggedToggles = string.Empty;
     private volatile bool historyResetPending;
     private string historyResetReason = string.Empty;
 
-    public RuntimeInfo Runtime { get; }
 
-    /// <summary>Set by the plugin; its present and Reflex lines are written with the periodic stats.</summary>
+    // Shares the active frame generation backend with Present.
     public FramePacing? Pacing { get; set; }
 
     public string SharpenState => this.sharpener.State;
 
-    public FrameProbe Probe => this.probe;
 
-    public string ModeLabel => this.config.Mode switch
-    {
-        DlssMode.Dlaa => "DLAA",
-        DlssMode.Quality => "Quality",
-        DlssMode.Balanced => "Balanced",
-        DlssMode.Performance => "Performance",
-        DlssMode.UltraPerformance => "Ultra Performance",
-        DlssMode.Custom => $"Custom {this.config.CustomScalePercent:0.#}%",
-        _ => "game default",
-    };
-
-    private long resetCount;
-    private float gameMvX, gameMvY, usedMvX, usedMvY;
-    private float jitterMinX = float.MaxValue, jitterMaxX = float.MinValue, jitterMinY = float.MaxValue, jitterMaxY = float.MinValue;
-
-    // render thread statistics
-    private readonly object statsGate = new();
-    private long evalCount;
-    private long evalFail;
-    private int sizeChanges;
-    private int changeMessages;
-    private uint curW, curH, outW, outH;
-    private uint minW = uint.MaxValue, minH = uint.MaxValue, maxW, maxH;
-    private DateTime statsStart = DateTime.Now;
-    private long totalEvals;
+    private readonly CallbackLifetime callbacks=new();
+    private long frames, sampledFrames;
+    private long sampleTime=Stopwatch.GetTimestamp();
+    private uint curW,curH,outW,outH;
+    private int ngxMode;
+    private DlssStatus status=new();
 
     public bool HooksOk { get; }
 
-    public DlssStatus Status { get; private set; } = new();
+    public DlssStatus Status => Volatile.Read(ref status);
 
     public DlssController(Configuration config, FileLog log)
     {
         this.config = config;
         this.log = log;
 
-        var module = Process.GetCurrentProcess().MainModule!;
-        log.Info($"==== Frame Perfect start | exe={module.FileName} base=0x{module.BaseAddress:X} game={ReadGameVersion(module.FileName)}");
-        this.Runtime = new RuntimeInfo(Path.GetDirectoryName(module.FileName)!);
+        using var process=Process.GetCurrentProcess();
+        var module = process.MainModule!;
+        log.Info($"==== SodiumXIV start | exe={module.FileName} base=0x{module.BaseAddress:X} game={ReadGameVersion(module.FileName)}");
         this.sharpener = new Sharpener(log);
-        this.probe = new FrameProbe(log);
 
         this.selectHook = this.TryHook<SelectModeDelegate>("DlssManager::SelectMode", SigSelectMode, this.SelectModeDetour, module.BaseAddress);
         this.rangeHook = this.TryHook<RangeCallbackDelegate>("RTM DLSS range callback", SigRangeCallback, this.RangeDetour, module.BaseAddress);
         this.createHook = this.TryHook<CreateFeatureDelegate>("DlssManager::CreateFeature", SigCreateFeature, this.CreateFeatureDetour, module.BaseAddress);
         this.evalHook = this.TryHook<EvaluateDelegate>("DLSS evaluate", SigEvaluate, this.EvaluateDetour, module.BaseAddress);
 
-        this.HooksOk = this.selectHook != null && this.rangeHook != null;
-        if (!this.HooksOk)
-            log.Error("Required hooks missing (game patched?). The plugin will only observe; nothing is changed.");
-
-#if FRAMEPERFECT_CN
-        this.HooksOk = this.HooksOk && this.createHook != null && this.evalHook != null;
-        if (!this.HooksOk)
-        {
-            this.pendingApply = false;
+        HooksOk=selectHook!=null && rangeHook!=null && createHook!=null && evalHook!=null;
+        if(!HooksOk){
+            pendingApply=false;
+            log.Warn("DLSS 兼容性检查失败，未启用任何 DLSS Hook");
             return;
         }
-        this.pendingApply = this.forceRecreate = config.Enabled;
-#endif
-        this.LogEnvironment();
+        pendingApply=forceRecreate=config.Enabled;
         this.LogConfig("startup");
 
-        this.selectHook?.Enable();
-        this.rangeHook?.Enable();
-        this.createHook?.Enable();
-        this.evalHook?.Enable();
+        try{
+            selectHook!.Enable();
+            rangeHook!.Enable();
+            createHook!.Enable();
+            evalHook!.Enable();
+        }catch(Exception e){
+            HooksOk=false;
+            pendingApply=false;
+            DisableHooks();
+            log.Error("DLSS 初始化已回滚 · "+e.Message);
+        }
+    }
+
+    private void DisableHooks()
+    {
+        evalHook?.Disable();
+        createHook?.Disable();
+        rangeHook?.Disable();
+        selectHook?.Disable();
     }
 
     private Hook<T>? TryHook<T>(string name, string sig, T detour, nint moduleBase) where T : Delegate
@@ -238,6 +216,7 @@ internal sealed unsafe class DlssController : IDisposable
 
     private byte SelectModeDetour(nint dlss, uint* displaySize, byte flag)
     {
+        using var lease=callbacks.Enter();
         this.dlssManager = dlss;
         Interlocked.Increment(ref this.selectCalls);
         var cfg = (byte*)GraphicsConfig.Instance();
@@ -249,7 +228,7 @@ internal sealed unsafe class DlssController : IDisposable
 
         try
         {
-            if (cfg != null && this.originalModeByte.HasValue && !active && cfg[CfgDlssMode] != this.originalModeByte.Value)
+            if (cfg != null && this.originalModeByte.HasValue && !active)
             {
                 // plugin disabled / game-default mode: hand the game its own value back
                 cfg[CfgDlssMode] = this.originalModeByte.Value;
@@ -320,6 +299,7 @@ internal sealed unsafe class DlssController : IDisposable
 
     private byte RangeDetour(uint* displaySize, uint* optimal, uint* min, uint* max)
     {
+        using var lease=callbacks.Enter();
         var result = this.rangeHook!.Original(displaySize, optimal, min, max);
 
         try
@@ -366,6 +346,7 @@ internal sealed unsafe class DlssController : IDisposable
 
     private byte CreateFeatureDetour(nint dlss)
     {
+        using var lease=callbacks.Enter();
         var originalPreset = *(int*)(dlss + DlssPreset);
         var swapped = false;
         if (this.config.Enabled && this.config.Preset != PresetOverride.Game)
@@ -376,7 +357,6 @@ internal sealed unsafe class DlssController : IDisposable
 
         try
         {
-            this.refreshModules = true;
             this.log.Enqueue($"CreateFeature: render={Dim((uint*)(dlss + DlssOptimal))} output={Dim((uint*)(dlss + DlssDisplay))} " +
                              $"mode={PerfQualityName(*(int*)(dlss + DlssPerfQuality))} preset {PresetName(originalPreset)} -> {PresetName(*(int*)(dlss + DlssPreset))}");
             return this.createHook!.Original(dlss);
@@ -398,6 +378,7 @@ internal sealed unsafe class DlssController : IDisposable
 
     private byte EvaluateDetour(nint args)
     {
+        using var lease=callbacks.Enter();
         float gmx = 0, gmy = 0;
         if (this.historyResetPending)
         {
@@ -434,13 +415,9 @@ internal sealed unsafe class DlssController : IDisposable
             // never block the frame
         }
 
-#if FRAMEPERFECT_CN
         var replaced = this.Pacing?.Generation?.ReplaceDlss(args, EvalOutputTexture, EvalSubrect,
             EvalJitter, EvalMvScale, EvalReset) == true;
         var result = replaced ? (byte)1 : this.evalHook!.Original(args);
-#else
-        var result = this.evalHook!.Original(args);
-#endif
 
         if (result != 0)
         {
@@ -455,18 +432,6 @@ internal sealed unsafe class DlssController : IDisposable
                 this.log.Enqueue($"sharpen exception: {e.Message}");
             }
 
-            if (this.config.FlashDetector)
-            {
-                try
-                {
-                    this.probe.SharpenNow = this.sharpener.Current;
-                    this.probe.Measure(output);
-                }
-                catch (Exception e)
-                {
-                    this.log.Enqueue($"flash probe exception: {e.Message}");
-                }
-            }
         }
 
         try
@@ -478,9 +443,7 @@ internal sealed unsafe class DlssController : IDisposable
             var reset = *(byte*)(args + EvalReset);
             var umx = *(float*)(args + EvalMvScale);
             var umy = *(float*)(args + EvalMvScale + 4);
-#if FRAMEPERFECT_CN
             if(result!=0) this.Pacing?.Generation?.Capture(w,h,jx,jy,umx,umy,reset);
-#endif
             var dlss = *(nint*)(args + EvalDlss);
             uint ow = 0, oh = 0;
             if (dlss != 0)
@@ -489,36 +452,10 @@ internal sealed unsafe class DlssController : IDisposable
                 oh = *(uint*)(dlss + DlssDisplay + 4);
             }
 
-            lock (this.statsGate)
-            {
-                this.evalCount++;
-                this.totalEvals++;
-                if (result == 0)
-                    this.evalFail++;
-                if (reset != 0)
-                    this.resetCount++;
-                this.gameMvX = gmx;
-                this.gameMvY = gmy;
-                this.usedMvX = umx;
-                this.usedMvY = umy;
-                this.jitterMinX = Math.Min(this.jitterMinX, jx);
-                this.jitterMaxX = Math.Max(this.jitterMaxX, jx);
-                this.jitterMinY = Math.Min(this.jitterMinY, jy);
-                this.jitterMaxY = Math.Max(this.jitterMaxY, jy);
-
-                if ((w != this.curW || h != this.curH) && this.curH != 0)
-                {
-                    this.sizeChanges++;
-                    if (this.changeMessages++ < 20)
-                        this.log.Enqueue($"DLSS input size changed: {this.curW}x{this.curH} -> {w}x{h} (output {ow}x{oh})");
-                }
-
-                this.curW = w;
-                this.curH = h;
-                this.outW = ow;
-                this.outH = oh;
-                if (h < this.minH || (h == this.minH && w < this.minW)) { this.minW = w; this.minH = h; }
-                if (h > this.maxH || (h == this.maxH && w > this.maxW)) { this.maxW = w; this.maxH = h; }
+            if(result!=0){
+                curW=w;curH=h;outW=ow;outH=oh;
+                ngxMode=dlss==0?-1:*(int*)(dlss+DlssPerfQuality);
+                Interlocked.Increment(ref frames);
             }
         }
         catch
@@ -533,9 +470,7 @@ internal sealed unsafe class DlssController : IDisposable
 
     public void Update()
     {
-#if FRAMEPERFECT_CN
         if (!this.HooksOk) return;
-#endif
         // The DLSS mode is only re-selected when the render targets are rebuilt, so watch for the
         // situations where the game would otherwise keep a stale size (lobby -> in game, FSR -> DLSS).
         var cfg = (byte*)GraphicsConfig.Instance();
@@ -552,17 +487,17 @@ internal sealed unsafe class DlssController : IDisposable
             this.lastWatch = watch;
         }
 
-        if (this.pendingApply && this.HooksOk && (DateTime.Now - this.lastApplyRequest).TotalSeconds > 1)
+        if (this.pendingApply && this.HooksOk && Environment.TickCount64 - this.lastApplyRequest > 1000)
         {
             if (this.RequestResolutionChange(this.pendingApplyReason))
             {
                 this.pendingApply = false;
                 this.selectCallsAtApply = Interlocked.Read(ref this.selectCalls);
-                this.verifyApplyAt = DateTime.Now.AddSeconds(3);
+                this.verifyApplyAt = Environment.TickCount64+3000;
             }
         }
 
-        if (this.verifyApplyAt.HasValue && DateTime.Now >= this.verifyApplyAt.Value)
+        if (this.verifyApplyAt.HasValue && Environment.TickCount64 >= this.verifyApplyAt.Value)
         {
             this.verifyApplyAt = null;
             if (Interlocked.Read(ref this.selectCalls) == this.selectCallsAtApply && cfg != null && cfg[CfgUpscaleType] == 2)
@@ -585,22 +520,11 @@ internal sealed unsafe class DlssController : IDisposable
             }
         }
 
-        if (this.refreshModules || DateTime.Now >= this.nextModuleRefresh)
-        {
-            this.refreshModules = false;
-            this.nextModuleRefresh = DateTime.Now.AddSeconds(30);
-            var changedLine = this.Runtime.RefreshModules();
-            if (changedLine != null)
-                this.log.Info(changedLine);
+        var tick=Environment.TickCount64;
+        if(tick>=nextStats){
+            nextStats=tick+1000;
+            PublishStatus();
         }
-
-        if (DateTime.Now >= this.nextStats)
-        {
-            this.nextStats = DateTime.Now.AddSeconds(Math.Clamp(this.config.StatsIntervalSeconds, 1, 300));
-            this.WriteStats();
-        }
-
-        this.log.Flush();
     }
 
     /// <summary>Re-run the game's render-target/DLSS setup so a new mode takes effect immediately.
@@ -617,130 +541,27 @@ internal sealed unsafe class DlssController : IDisposable
         if (device == null || RenderTargetManager.Instance() == null)
             return false;
 
-        this.lastApplyRequest = DateTime.Now;
+        this.lastApplyRequest = Environment.TickCount64;
         device[DevRequestResolutionChange] = 1;
         this.log.Info($"Requested render-target rebuild ({reason}); device size={*(uint*)(device + DevWidth)}x{*(uint*)(device + DevHeight)}");
         return true;
     }
 
-    private void WriteStats()
+    // Only read game-owned memory during evaluation. The HUD consumes a managed snapshot.
+    private void PublishStatus()
     {
-        long count, fails, total, resets;
-        int changes;
-        uint cw, ch, ow, oh, mnW, mnH, mxW, mxH;
-        float gmx, gmy, umx, umy, jx0, jx1, jy0, jy1;
-        double seconds;
-        lock (this.statsGate)
-        {
-            count = this.evalCount;
-            fails = this.evalFail;
-            resets = this.resetCount;
-            changes = this.sizeChanges;
-            total = this.totalEvals;
-            cw = this.curW; ch = this.curH; ow = this.outW; oh = this.outH;
-            mnW = this.minW; mnH = this.minH; mxW = this.maxW; mxH = this.maxH;
-            gmx = this.gameMvX; gmy = this.gameMvY; umx = this.usedMvX; umy = this.usedMvY;
-            jx0 = this.jitterMinX; jx1 = this.jitterMaxX; jy0 = this.jitterMinY; jy1 = this.jitterMaxY;
-            seconds = Math.Max(0.001, (DateTime.Now - this.statsStart).TotalSeconds);
-            this.evalCount = 0;
-            this.evalFail = 0;
-            this.resetCount = 0;
-            this.sizeChanges = 0;
-            this.changeMessages = 0;
-            this.minW = this.minH = uint.MaxValue;
-            this.maxW = this.maxH = 0;
-            this.jitterMinX = this.jitterMinY = float.MaxValue;
-            this.jitterMaxX = this.jitterMaxY = float.MinValue;
-            this.statsStart = DateTime.Now;
-        }
-
-        var cfg = (byte*)GraphicsConfig.Instance();
-        var rtm = (byte*)RenderTargetManager.Instance();
-
-        var status = new DlssStatus
-        {
-            HooksOk = this.HooksOk,
-            EvalsPerSecond = count / seconds,
-            TotalEvals = total,
-            RenderW = cw,
-            RenderH = ch,
-            OutputW = ow,
-            OutputH = oh,
-            Stable = count > 0 && changes == 0 && mnH == mxH && mnW == mxW,
-            UpscaleType = cfg != null ? cfg[CfgUpscaleType] : (byte)0,
-            ModeByte = cfg != null ? cfg[CfgDlssMode] : (byte)0,
-            NgxMode = this.dlssManager != 0 ? PerfQualityName(*(int*)(this.dlssManager + DlssPerfQuality)) : "?",
-            RangeMinH = rtm != null ? *(ushort*)(rtm + RtmMinH) : (ushort)0,
-            RangeMaxH = rtm != null ? *(ushort*)(rtm + RtmMaxH) : (ushort)0,
-            RadialBlur = cfg != null && cfg[CfgRadialBlur] != 0,
-            DepthOfField = cfg != null && cfg[CfgDepthOfField] != 0,
-        };
-        this.Status = status;
-        this.Runtime.RefreshFromReShadeLogAsync(); // results show up in the next stats line
-
-        var toggles = this.Runtime.NrToggles;
-        if (toggles != this.loggedToggles)
-        {
-            var added = toggles.StartsWith(this.loggedToggles) ? toggles[this.loggedToggles.Length..].TrimStart(',', ' ') : toggles;
-            this.loggedToggles = toggles;
-            if (added.Length > 0)
-                this.log.Info($"NR (RenoDX) F6 toggles from ReShade.log: {added}");
-        }
-
-        var sb = new StringBuilder();
-        if (count > 0)
-        {
-            var pct = oh != 0 ? 100.0 * ch / oh : 0;
-            sb.Append($"STATS {seconds:0.0}s: evals={count} ({count / seconds:0.0}/s) fail={fails} | DLSS in={cw}x{ch} ");
-            sb.Append($"[min {mnW}x{mnH}, max {mxW}x{mxH}, changes {changes}] -> out={ow}x{oh} | scale={pct:0.0}% | ");
-            sb.Append(status.Stable ? "STABLE" : "VARYING");
-        }
-        else
-        {
-            sb.Append($"STATS {seconds:0.0}s: no DLSS evaluate calls (DLSS not active, menu/loading, or upscaler is FSR)");
-        }
-
-        this.log.Info(sb.ToString());
-        if (count > 0)
-        {
-            this.log.Info($"  EVAL: resets={resets} mvScale game=({gmx:0.#},{gmy:0.#}) sent=({umx:0.#},{umy:0.#}) [{this.config.MvScale}] " +
-                          $"jitter x[{jx0:0.000}..{jx1:0.000}] y[{jy0:0.000}..{jy1:0.000}]");
-            var (sharpCount, sharpCpu) = this.sharpener.TakeStats();
-            this.log.Info($"  SHARPEN: strength={this.config.Sharpness:0.00} (applied now {this.sharpener.Current:0.00}) frames={sharpCount} cpu={sharpCpu:0.000}ms/frame state={this.sharpener.State}");
-            if (this.config.FlashDetector)
-            {
-                foreach (var l in this.probe.TakeStatsLine().Split('\n'))
-                    this.log.Info("  " + l.Trim());
-            }
-            this.log.Info($"  DLL: upscaler={this.Runtime.Upscaler} | NR={this.Runtime.NeuralRendering} (runtime {this.Runtime.NrRuntimeVersion})");
-            this.log.Info($"  NR (RenoDX): state={this.Runtime.NrState} gpu={this.Runtime.NrCostMs}ms flicker={this.Runtime.NrFlickerStops} " +
-                          $"stabilizer restarts={this.Runtime.NrStabilizerRestarts} contract={this.Runtime.NrContractSummary}");
-        }
-
-        this.Pacing?.WriteStats();
-
-        if (count > 0 && !this.modulesLoggedWithDlss)
-        {
-            this.modulesLoggedWithDlss = true;
-            this.log.Info("first DLSS frames seen; loaded modules now:");
-            this.LogModules();
-        }
-
-        if (rtm != null)
-        {
-            this.log.Info($"  RTM: appliedH={*(ushort*)(rtm + RtmAppliedH)} targetH={*(ushort*)(rtm + RtmTargetH)} " +
-                          $"rangeH=[{*(ushort*)(rtm + RtmMinH)}..{*(ushort*)(rtm + RtmMaxH)}] gpuMs={*(float*)(rtm + RtmGpuMs):0.00} " +
-                          $"frameAvgMs={*(float*)(rtm + RtmFrameAvg):0.00} scale={*(float*)(rtm + RtmScale):0.000} " +
-                          $"rezo=({*(float*)(rtm + RtmScaleX):0.000},{*(float*)(rtm + RtmScaleY):0.000})");
-        }
-
-        if (cfg != null)
-        {
-            this.log.Info($"  CFG: upscaleType={cfg[CfgUpscaleType]} ({(cfg[CfgUpscaleType] == 2 ? "DLSS" : cfg[CfgUpscaleType] == 1 ? "FSR" : "?")}) " +
-                          $"dlssModeByte={cfg[CfgDlssMode]} dynEnable={cfg[CfgDynEnable]} dynActive={cfg[CfgDynActive]} " +
-                          $"dynThreshold={cfg[CfgDynThreshold]} rezoScale={*(float*)(cfg + CfgRezoScale):0.00} radialBlur={cfg[CfgRadialBlur]} " +
-                          $"depthOfField={cfg[CfgDepthOfField]} | plugin: {this.DescribeSettings()}");
-        }
+        long now=Stopwatch.GetTimestamp();
+        long total=Interlocked.Read(ref frames);
+        long count=total-sampledFrames;
+        double elapsed=Stopwatch.GetElapsedTime(sampleTime,now).TotalSeconds;
+        sampleTime=now;
+        sampledFrames=total;
+        if(count==0 && status.EvalsPerSecond==0)return;
+        Volatile.Write(ref status,new DlssStatus{
+            EvalsPerSecond=count/Math.Max(.001,elapsed),
+            RenderW=curW,RenderH=curH,OutputW=outW,OutputH=outH,
+            NgxMode=PerfQualityName(ngxMode)
+        });
     }
 
     // ------------------------------------------------------------------ helpers
@@ -782,45 +603,6 @@ internal sealed unsafe class DlssController : IDisposable
         this.ApplyNow("settings changed");
     }
 
-    private void LogEnvironment()
-    {
-        try
-        {
-            this.log.Info($"pointers: GraphicsConfig=0x{(nint)GraphicsConfig.Instance():X} RenderTargetManager=0x{(nint)RenderTargetManager.Instance():X} " +
-                          $"Render.Manager=0x{(nint)RenderManager.Instance():X} Device=0x{(nint)Device.Instance():X}");
-            var rm = (byte*)RenderManager.Instance();
-            if (rm != null)
-                this.log.Info($"Render.Manager+0x4220 (DlssManager) = 0x{*(nint*)(rm + 0x4220):X}");
-        }
-        catch (Exception e)
-        {
-            this.log.Warn($"pointer probe failed: {e.Message}");
-        }
-
-        this.LogModules();
-    }
-
-    private void LogModules()
-    {
-        try
-        {
-            foreach (ProcessModule m in Process.GetCurrentProcess().Modules)
-            {
-                var name = m.ModuleName.ToLowerInvariant();
-                if (name is "nvngx_dlss.dll" or "nvngx_dlssnr.dll" or "_nvngx.dll" or "dxgi.dll" or "nvngx.dll" ||
-                    name.EndsWith(".addon64") || name.Contains("reshade"))
-                {
-                    var v = m.FileVersionInfo;
-                    this.log.Info($"module {m.ModuleName}: {v.FileVersion} {v.ProductName} @ {m.FileName}");
-                }
-            }
-        }
-        catch (Exception e)
-        {
-            this.log.Warn($"module probe failed: {e.Message}");
-        }
-    }
-
     private static string ReadGameVersion(string exePath)
     {
         try
@@ -856,28 +638,23 @@ internal sealed unsafe class DlssController : IDisposable
 
     public void Dispose()
     {
-        this.selectHook?.Dispose();
-        this.rangeHook?.Dispose();
-        this.createHook?.Dispose();
-        this.evalHook?.Dispose();
-
-#if FRAMEPERFECT_CN
-        if (!this.HooksOk) return;
-#endif
-        // let an in-flight render-thread evaluate finish before freeing the sharpening resources
-        Thread.Sleep(100);
-        this.sharpener.Dispose();
-        this.probe.Dispose();
-
-#if FRAMEPERFECT_CN
+        DisableHooks();
+        callbacks.Close(()=>{
+            selectHook?.Dispose();
+            rangeHook?.Dispose();
+            createHook?.Dispose();
+            evalHook?.Dispose();
+            sharpener.Dispose();
+        });
+        if(!HooksOk)return;
         if (KeepOnReload || (!this.config.Enabled && !this.originalModeByte.HasValue)) return;
-#endif
         try
         {
             var cfg = (byte*)GraphicsConfig.Instance();
             if (cfg != null && this.originalModeByte.HasValue)
                 cfg[CfgDlssMode] = this.originalModeByte.Value;
-            if (this.dlssManager != 0)
+            var manager=(byte*)RenderManager.Instance();
+            if (manager!=null && dlssManager!=0 && *(nint*)(manager+0x4220)==dlssManager)
                 *(byte*)(this.dlssManager + DlssUseRezoScale) = 0;
             this.RequestResolutionChange("plugin unloaded, restoring game behaviour");
         }
@@ -886,25 +663,16 @@ internal sealed unsafe class DlssController : IDisposable
             this.log.Warn($"restore on dispose failed: {e.Message}");
         }
 
-        this.log.Info("==== Frame Perfect stopped");
+        this.log.Info("==== SodiumXIV stopped");
     }
 }
 
 internal sealed class DlssStatus
 {
-    public bool HooksOk { get; init; }
     public double EvalsPerSecond { get; init; }
-    public long TotalEvals { get; init; }
     public uint RenderW { get; init; }
     public uint RenderH { get; init; }
     public uint OutputW { get; init; }
     public uint OutputH { get; init; }
-    public bool Stable { get; init; }
-    public byte UpscaleType { get; init; }
-    public byte ModeByte { get; init; }
     public string NgxMode { get; init; } = "?";
-    public ushort RangeMinH { get; init; }
-    public ushort RangeMaxH { get; init; }
-    public bool RadialBlur { get; init; }
-    public bool DepthOfField { get; init; }
 }

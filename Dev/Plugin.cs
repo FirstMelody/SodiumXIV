@@ -13,15 +13,15 @@ public sealed partial class Plugin : IDalamudPlugin
     private readonly IDalamudPluginInterface pi;
     private readonly Dalamud.Plugin.Services.ICommandManager commands;
     private readonly DllUpdater cache;
-    private readonly string log;
+    private readonly FileLog log;
     private readonly LocalRuntime runtime;
     private readonly Presentation presentation;
     private readonly FullscreenTrial trial;
     private readonly string devFile;
     private readonly DateTime loadedStamp;
+    private static readonly string BuildVersion=typeof(Plugin).Assembly.GetName().Version!.ToString(3);
     private const string FullscreenHandoff="SodiumXIV.FullscreenHandoff";
     private readonly Dalamud.Plugin.Services.IFramework framework;
-    private readonly object logGate = new();
     private string modules = "", original = "", saved = "", error = "";
     private volatile bool busy, changed;
     private volatile string message = "";
@@ -35,13 +35,16 @@ public sealed partial class Plugin : IDalamudPlugin
         {
             try { message = runtime.Swap(path,version); changed = true; }
             catch(Exception e) { message = "操作失败 · " + e.Message; }
-            finally { busy = false; }
+            finally { scanRequested=true; busy = false; }
             Write(message);
         });
     }
     private bool visible,legacyCommand;
     private long nextScan;
-    private int scans;
+    private sealed record LibrarySnapshot(string Installed,string Backup,string[] Versions,string? Modules);
+    private Task<LibrarySnapshot>? scan;
+    private volatile bool scanRequested;
+    private static readonly string[] DisplayOptions=["ScreenMode","FullScreenWidth","FullScreenHeight","Refreshrate","ScreenWidth","ScreenHeight"];
     private string chainInfo = "";
     private long nextChainRead;
     private string[] versions = [];
@@ -56,7 +59,7 @@ public sealed partial class Plugin : IDalamudPlugin
         var dir = pi.GetPluginConfigDirectory();
         cache = new(Path.Combine(dir, "DLSS"));
         Directory.CreateDirectory(cache.Root);
-        log = Path.Combine(dir, "startup.log");
+        log = new FileLog(dir);
         NativeAssets.Ensure(dir, Path.GetDirectoryName(pi.AssemblyLocation.FullName)!, Write);
         runtime = new LocalRuntime(AppContextGameDir(),Path.Combine(dir,"LocalBackup"));
         presentation = new Presentation(Path.Combine(dir,"Presentation"), Write);
@@ -74,7 +77,7 @@ public sealed partial class Plugin : IDalamudPlugin
             AppDomain.CurrentDomain.SetData(FullscreenHandoff+".mode",null);
             AppDomain.CurrentDomain.SetData(FullscreenHandoff+".owned",null);
         }
-        Write("Dev 0.11.0 · 本地运行库模式 · 禁用自动全屏切换");
+        Write($"SodiumXIV {BuildVersion} · 本地运行库模式 · 禁用自动全屏切换");
         InitQuality(dir);
         CheckLibraries();
         if(resume.HasValue)dlss?.Resume(resume.Value);
@@ -90,11 +93,7 @@ public sealed partial class Plugin : IDalamudPlugin
     }
 
     private static string AppContextGameDir() => Path.GetDirectoryName(Environment.ProcessPath!)!;
-    private void Write(string line)
-    {
-        try { lock (logGate) File.AppendAllText(log, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{Environment.ProcessId}] {line}\n"); }
-        catch (Exception e) { error = e.Message; }
-    }
+    private void Write(string line)=>log.Info(line);
     private static string Snapshot()
     {
         using var process = Process.GetCurrentProcess();
@@ -104,40 +103,52 @@ public sealed partial class Plugin : IDalamudPlugin
                 m.FileName.Contains(@"\NGX\models\dlss_override\",StringComparison.OrdinalIgnoreCase))
             .Select(m => $"{DllUpdater.FileVersion(m.FileName)}  {m.FileName}"));
     }
-    private void Refresh()
+    private void Refresh()=>scanRequested=true;
+
+    private void PollLibraries()
     {
-        try
-        {
-            original = runtime.Version;
-            saved = runtime.Saved;
-            versions = Directory.GetDirectories(cache.Root).Select(p => Path.GetFileName(p)!)
-                .Where(v => Version.TryParse(v, out var n) && n.ToString() == v && File.Exists(cache.PathFor(v)))
-                .OrderByDescending(v => Version.Parse(v)).ToArray();
-            if (changed || busy) return;
-            var now = Snapshot();
-            if (now != modules || scans == 0) Write("进程模块 " + now);
-            modules = now;
-            scans++;
+        if(scan is {IsCompleted:true} done){
+            scan=null;
+            if(done.IsCompletedSuccessfully){
+                var data=done.Result;
+                original=data.Installed;
+                saved=data.Backup;
+                var previous=versions.ElementAtOrDefault(selectedVersion);
+                versions=data.Versions;
+                selectedVersion=Math.Max(0,Array.IndexOf(versions,previous));
+                if(!changed&&!busy&&data.Modules is {} loaded&&modules!=loaded){
+                    modules=loaded;
+                    Write("进程模块 "+modules);
+                }
+                error="";
+            }else error=done.Exception?.GetBaseException().Message??"刷新失败";
         }
-        catch (Exception e) { error = e.Message; }
+        if(scan!=null||busy||presentation.Busy||(!scanRequested&&(!visible||page!=2)))return;
+        long now=Environment.TickCount64;
+        if(!scanRequested&&now<nextScan)return;
+        scanRequested=false;
+        nextScan=now+15000;
+        scan=Task.Run(()=>{
+            var local=Directory.GetDirectories(cache.Root).Select(p=>Path.GetFileName(p)!)
+                .Where(v=>Version.TryParse(v,out var n)&&n.ToString()==v&&File.Exists(cache.PathFor(v)))
+                .OrderByDescending(v=>Version.Parse(v)).ToArray();
+            return new LibrarySnapshot(runtime.Version,runtime.Saved,local,changed?null:Snapshot());
+        });
     }
-    private void Toggle() { visible = !visible; confirmRestore=false; if (visible) Refresh(); }
+
+    private void Toggle() { visible = !visible; confirmRestore=false; if (visible&&page==2) Refresh(); }
     private void UpdateTrial(Dalamud.Plugin.Services.IFramework _) { trial.Tick(); UpdateQuality(); }
     private void Draw()
     {
         fg?.Drawn();
         fg?.QueueOutput();
-        if (!busy && !presentation.Busy && Environment.TickCount64 >= nextScan && (visible || scans < 12))
+        PollLibraries();
+        if (visible && page==2 && Environment.TickCount64 >= nextChainRead && !presentation.Busy)
         {
-            Refresh();
-            nextScan = Environment.TickCount64 + 5000;
-        }
-        if (Environment.TickCount64 >= nextChainRead && !presentation.Busy)
-        {
-            nextChainRead = Environment.TickCount64 + (visible ? 2000 : 5000);
+            nextChainRead = Environment.TickCount64 + 5000;
             try
             {
-                var current = SwapChainStatus.Read()+"\n"+string.Join("  ", new[]{"ScreenMode","FullScreenWidth","FullScreenHeight","Refreshrate","ScreenWidth","ScreenHeight"}.Select(n=>n+"="+(config.System.TryGetUInt(n,out var val)?val.ToString():"?")));
+                var current = SwapChainStatus.Read()+"\n"+string.Join("  ", DisplayOptions.Select(n=>n+"="+(config.System.TryGetUInt(n,out var val)?val.ToString():"?")));
                 if (current != chainInfo) Write("DXGI " + current);
                 chainInfo = current;
             }
@@ -184,6 +195,7 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         if(ImGui.CollapsingHeader("DLSS 下载、安装与恢复"))DrawDlssLibrary();
         if(error.Length>0)ImGui.TextWrapped(error);
+        if(log.Failure is {} failure)ImGui.TextWrapped("日志写入失败 · "+failure);
         DrawRuntimeStatus();
     }
     private void CheckLibraries()
@@ -192,7 +204,7 @@ public sealed partial class Plugin : IDalamudPlugin
         fg?.Runtimes.Fsr.Check();
         fg?.Runtimes.Intel.Check();
     }
-    private void DrawBundle(RuntimeManager.Bundle bundle,string[] labels)
+    private void DrawBundle(RuntimeManager.Bundle bundle,ReadOnlySpan<string> labels)
     {
         ImGui.PushID(labels[0]);
         try{
@@ -261,12 +273,13 @@ public sealed partial class Plugin : IDalamudPlugin
         if(cache.State.Length>0)ImGui.TextWrapped(cache.State);
         if(message.Length>0)ImGui.TextWrapped(message);
         if(error.Length>0)ImGui.TextWrapped(error);
+        if(log.Failure is {} failure)ImGui.TextWrapped("日志写入失败 · "+failure);
         ImGui.TextColored(changed?Warn:Subtle,changed?"文件已更换，请重启游戏。":"安装或恢复将改写游戏 DLL，重启后生效。");
 
     }
     private void DrawRuntimeStatus()
     {
-        Section("工作状态    ·    v0.11.0");
+        Section($"工作状态    ·    v{BuildVersion}");
         if(fg==null)ImGui.TextWrapped("画面模块不可用  "+qualityInfo);
         else
         {
@@ -279,18 +292,19 @@ public sealed partial class Plugin : IDalamudPlugin
             if(fg.Combined)ImGui.TextWrapped(fg.ComboHud.Length>0?fg.ComboHud:fg.ComboStatus);
             else if(fg.Enabled)ImGui.TextWrapped(fg.Rate.Length>0?fg.Rate:"等待补帧输入");
             if(pacing?.HookOk!=true&&graphCount==0)ImGui.TextColored(Warn,"未接入游戏 Present");
-            if(fg.UseXe&&!fg.XeActive)ImGui.TextWrapped(fg.XeStatus);
+            if(fg.NeedsXeAttention)ImGui.TextWrapped(fg.XeStatus);
             Row("原始帧");
             ImGui.TextUnformatted(hudFps+"   ·   "+hudTiming);
             HudSettings();
             ImGui.SameLine();
         }
-        if (ImGui.Button("复制诊断")) ImGui.SetClipboardText($"SodiumXIV 0.11.0\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.AdapterName}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}");
+        if (ImGui.Button("复制诊断")) ImGui.SetClipboardText($"SodiumXIV {BuildVersion}\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.AdapterName}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}");
         if(ImGui.CollapsingHeader("详细诊断与呈现测试"))DrawDiagnostics();
     }
     public void Dispose()
     {
         framework.Update -= UpdateTrial;
+        pi.UiBuilder.Draw -= Draw;
         // DLSS state must also survive developer updates in borderless mode.
         if(pi.IsDev && File.Exists(devFile) && File.GetLastWriteTimeUtc(devFile)!=loadedStamp){
             AppDomain.CurrentDomain.SetData(FullscreenHandoff,Environment.TickCount64+15000);
@@ -303,10 +317,10 @@ public sealed partial class Plugin : IDalamudPlugin
         }else if(trial.Owned)trial.Restore();
         DisposeQuality();
         presentation.Dispose();
-        pi.UiBuilder.Draw -= Draw;
         pi.UiBuilder.OpenMainUi -= Toggle;
         pi.UiBuilder.OpenConfigUi -= Toggle;
         commands.RemoveHandler("/sodium");
         if(legacyCommand)commands.RemoveHandler("/fpcn");
+        log.Dispose();
     }
 }

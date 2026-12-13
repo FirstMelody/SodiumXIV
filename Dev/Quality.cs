@@ -11,7 +11,6 @@ public sealed partial class Plugin
     [PluginService] internal static IPluginLog PluginLog {get;private set;}=null!;
     [PluginService] internal static IDalamudPluginInterface PluginInterface {get;private set;}=null!;
     [PluginService] internal static IGameConfig GameConfig {get;private set;}=null!;
-    private FileLog? qualityLog;
     private DlssController? dlss;
     private FrameGeneration? fg;
     private FramePacing? pacing;
@@ -30,28 +29,30 @@ public sealed partial class Plugin
             if(pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName is "FramePerfect" or "FramePerfectCN" or "XivDlssFix"))
                 throw new InvalidOperationException("请先停用 FramePerfectCN、Frame Perfect 或 DLSS Fix");
             quality=pi.GetPluginConfig() as Configuration ?? new Configuration{Mode=DlssMode.GameDefault,Preset=PresetOverride.Game,Reflex=ReflexMode.On,Enabled=false};
-            quality.FlashDetector=quality.AutoGameSettings=quality.FixRefreshRate=quality.FrameCapAuto=quality.RefreshLock=false;
-            quality.FrameCapFps=0;
-            quality.StatsIntervalSeconds=3;
             mode=Math.Max(0,Array.IndexOf(Modes,quality.Mode));
             preset=Math.Max(0,Array.IndexOf(Presets,quality.Preset));
             reflexMode=Math.Clamp((int)quality.Reflex,0,2);
             superResolution=quality.ForceXeSS?1:0;
+            quality.Mode=Modes[mode];
+            quality.Preset=Presets[preset];
+            quality.Reflex=(ReflexMode)reflexMode;
+            quality.CustomScalePercent=float.IsFinite(quality.CustomScalePercent)?Math.Clamp(quality.CustomScalePercent,33,100):66.7f;
+            quality.Sharpness=float.IsFinite(quality.Sharpness)?Math.Clamp(quality.Sharpness,0,1):0;
             scale=quality.CustomScalePercent;sharp=quality.Sharpness*100;fixedScale=quality.LockResolution;
-            qualityLog=new FileLog(dir);
             quality.OriginalLimit=Math.Clamp(quality.OriginalLimit,30,360);
             quality.OutputTarget=Math.Clamp(quality.OutputTarget,60,480);
             fg=new FrameGeneration(dir,Write){SeparateHud=quality.ProtectHud};
             fg.InitHud();
-            pacing=new FramePacing(quality,qualityLog){Generation=fg};
-            dlss=new DlssController(quality,qualityLog){Pacing=pacing};
+            pacing=new FramePacing(quality,log){Generation=fg};
+            dlss=new DlssController(quality,log){Pacing=pacing};
             if(!dlss.HooksOk) quality.Enabled=false;
             Write($"画质模块 {dlss.HooksOk} · Present {pacing.HookOk}");
         }
-        catch(Exception e){qualityInfo=e.Message;Write("画质 "+e);}
+        catch(Exception e){qualityInfo=e.Message;Write("画质 "+e);DisposeQuality();}
     }
     private void UpdateQuality()
     {
+        if(fg==null)return;
         try
         {
             if(applyQuality)
@@ -72,41 +73,20 @@ public sealed partial class Plugin
                 if(dlss?.HooksOk==true) dlss.OnSettingsChanged(rebuild);
                 qualityInfo="已保存";
             }
-            fg?.UpdateXe(quality.ForceXeSS,trial.Owned,dlss?.HooksOk==true,quality.PreferGeneration&&quality.PreferFlip);
+            fg?.UpdateXe(quality.ForceXeSS,trial.Owned,dlss?.HooksOk==true,FrameGeneration.AllowsAutoFg(quality));
             fg?.OutputTick();
             fg?.LimitOriginalFrame(quality);
-            pacing?.FrameStart();pacing?.Update();
+            pacing?.FrameStart();
             dlss?.Update();
-            if(Environment.TickCount64>=nextInputs)
+            if(visible && page==2 && Environment.TickCount64>=nextInputs)
             {
-                nextInputs=Environment.TickCount64+3000;
-                var current=FrameInputs.Read();
-                var preview=Path.Combine(pi.GetPluginConfigDirectory(),"preview-test.once");
-                if(pi.IsDev && File.Exists(preview)&&File.ReadAllText(preview).Trim()==Environment.ProcessId.ToString()){
-                    File.Delete(preview);
-                    visible=true;
-                }
-                var comboTest=Path.Combine(pi.GetPluginConfigDirectory(),"combo-test.once");
-                if(pi.IsDev && File.Exists(comboTest)&&File.ReadAllText(comboTest).Trim()==Environment.ProcessId.ToString()){
-                    var fresh=DateTime.UtcNow-File.GetLastWriteTimeUtc(comboTest)<TimeSpan.FromSeconds(6);
-                    File.Delete(comboTest);
-                    if(fresh && fg is {Combined:false,Flip:false,Enabled:false})fg.SetCombined(true,true);
-                }
-                var flipTest=Path.Combine(pi.GetPluginConfigDirectory(),"flip-test.once");
-                if(File.Exists(flipTest)&&File.ReadAllText(flipTest).Trim()==Environment.ProcessId.ToString()){
-                    File.Delete(flipTest);fg?.ToggleOutput(true,true);
-                }
-                var test=Path.Combine(pi.GetPluginConfigDirectory(),"fg-test.once");
-                if(File.Exists(test)&&File.ReadAllText(test).Trim()==Environment.ProcessId.ToString()){
-                    File.Delete(test);fg?.Set(true,true);
-                }
-                if(current!=inputInfo) Write("FSR FG 输入检查 · "+current);
-                inputInfo=current;
+                nextInputs=Environment.TickCount64+5000;
+                inputInfo=FrameInputs.Read();
             }
         }
         catch(Exception e){qualityInfo=e.Message;Write("画质更新 "+e.Message);DisposeQuality();}
     }
-    private static void Choice(string name,string[] items,ref int index)
+    private static void Choice(string name,ReadOnlySpan<string> items,ref int index)
     {
         Row(name);
         ImGui.SetNextItemWidth(-1);
@@ -120,8 +100,8 @@ public sealed partial class Plugin
         var gen=fg!;
         Section("超分辨率");
         Row("引擎");
-        Segments("sr",[gen.Rtx?"自动  ·  DLSS":"自动  ·  XeSS","强制 XeSS"],ref superResolution);
-        if(gen.Rtx&&dlss?.HooksOk==true)
+        Segments("sr",[gen.AutoLabel,"强制 XeSS"],ref superResolution);
+        if(gen.AdapterReady&&gen.Rtx&&dlss?.HooksOk==true)
         {
             Choice("渲染模式",["跟随游戏","DLAA  ·  100%","质量  ·  67%","平衡  ·  58%","性能  ·  50%","超级性能  ·  33%","自定义"],ref mode);
             Row("渲染比例");
@@ -142,8 +122,8 @@ public sealed partial class Plugin
             ImGui.SetNextItemWidth(-1);
             ImGui.SliderFloat("##cas",ref sharp,0,100,"%.0f%%",ImGuiSliderFlags.AlwaysClamp);
         }
-        else ImGui.TextWrapped(!gen.Rtx?"自动模式使用 XeSS，渲染尺寸跟随游戏。":"此客户端无法调整 DLSS 参数。");
-        if(gen.UseXe&&!gen.XeActive){
+        else if(gen.AdapterReady)ImGui.TextWrapped(!gen.Rtx?"自动模式使用 XeSS，渲染尺寸跟随游戏。":"此客户端无法调整 DLSS 参数。");
+        if(gen.NeedsXeAttention){
             ImGui.TextWrapped(gen.XeStatus);
             if(ImGui.SmallButton("重新检测输入"))gen.RetryXe();
         }
@@ -175,7 +155,7 @@ public sealed partial class Plugin
     private void DrawRenderDetails()
     {
         ImGui.TextWrapped(inputInfo);
-        if(fg?.UseXe==true)ImGui.TextWrapped($"{fg.XeStatus} · 已接管 {fg.XeFrames} 帧");
+        if(fg is {UseXe:true} or {NeedsXeAttention:true})ImGui.TextWrapped($"{fg.XeStatus} · 已接管 {fg.XeFrames} 帧");
         else if(dlss!=null){
             var s=dlss.Status;
             ImGui.TextWrapped(s.EvalsPerSecond>0?$"DLSS   {s.RenderW} × {s.RenderH} → {s.OutputW} × {s.OutputH}    {s.NgxMode}    {s.EvalsPerSecond:F1} 帧/秒":"未检测到近期 DLSS 帧，请检查游戏图形设置。");
@@ -185,6 +165,6 @@ public sealed partial class Plugin
     }
     private void DisposeQuality()
     {
-        dlss?.Dispose();dlss=null;pacing?.Dispose();pacing=null;fg?.Dispose();fg=null;qualityLog?.Dispose();qualityLog=null;
+        dlss?.Dispose();dlss=null;pacing?.Dispose();pacing=null;fg?.Dispose();fg=null;
     }
 }

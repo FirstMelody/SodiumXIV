@@ -1,10 +1,11 @@
+param([switch]$PrepareOnly)
 $ErrorActionPreference="Stop"
-$proxy='http://127.0.0.1:10808'
+$proxyArgs=if($env:GITHUB_ACTIONS -eq 'true'){@()}else{@('-x','http://127.0.0.1:10808')}
 $work=Join-Path $PSScriptRoot '..\obj\FsrCheck'
 New-Item -Path $work -ItemType Directory -Force | Out-Null
 function Get-PinnedFsrResource($file,$url,$hash) {
     if(!(Test-Path -LiteralPath $file)){
-        curl.exe -x $proxy --retry 2 --max-time 120 -fsSL $url -o "$file.part"
+        curl.exe @proxyArgs --retry 2 --max-time 120 -fsSL $url -o "$file.part"
         if($LASTEXITCODE -ne 0 -or (Get-FileHash "$file.part").Hash -ne $hash){ throw "下载校验失败 $file" }
         Move-Item -LiteralPath "$file.part" -Destination $file
     }
@@ -21,6 +22,7 @@ $file='amd_fidelityfx_framegeneration_dx12.dll'
 $runtime=Join-Path $work $file
 Get-PinnedFsrResource $runtime "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/$file" 'E6843252F58B0341A0D80F6A20BC0D840643EE95BC48C22CAC08745344577BB6'
 if((Get-AuthenticodeSignature $runtime).Status -ne 'Valid'){throw 'AMD 数字签名验证失败'}
+if($PrepareOnly){return}
 & "$PSScriptRoot\build.cmd" "$work\FFXIVRender-$rev\external\fsr"
 if($LASTEXITCODE -ne 0){throw '编译失败'}
 & "$work\Probe.exe" | Tee-Object "$work\midpoints.log"

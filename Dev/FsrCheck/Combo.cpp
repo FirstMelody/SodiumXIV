@@ -31,6 +31,33 @@ int main(int argc,char** argv){
             }
         }
     }).detach();
+    if(argc>1 && std::string_view(argv[1])=="focus"){
+        UnifiedSession s;
+        UINT info[4]{};
+        const auto start=GetTickCount64();
+        auto* original=s.e.get();
+        s.e->displayCount=28;
+        if(progressStatus(s,info,start)!=1)return 61;
+        for(UINT n=1;n<=100;n++){
+            auto now=start+60000ull*n;
+            s.e->ready=true;
+            pauseUnified(s);
+            pauseUnified(s);
+            if(!s.paused||s.e->ready||!s.e->skipped||s.e.get()!=original)return 62;
+            s.e->displayCount+=2; // a queued frame can finish while hidden
+            if(progressStatus(s,info,now)!=0||s.paused)return 63;
+            s.e->displayCount+=1;
+            if(progressStatus(s,info,now+10)!=0)return 64;
+            s.e->displayCount+=1;
+            if(progressStatus(s,info,now+18)!=0)return 67;
+            s.e->realCount=UINT(++s.e->frame);
+            if(progressStatus(s,info,now+20)!=1)return 65;
+        }
+        s.shown=true;
+        if(progressStatus(s,info,start+6000000+621)!=-1001)return 66;
+        printf("PASS: 100 focus cycles, stale frame suppression and foreground timeout\n");
+        return 0;
+    }
     const UINT W=1920,H=1080;
     HWND window=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"Test",WS_POPUP,0,0,W,H,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     DXGI_SWAP_CHAIN_DESC d{};d.BufferDesc.Width=W;d.BufferDesc.Height=H;d.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.SampleDesc.Count=1;d.BufferCount=2;d.Flags=DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;d.OutputWindow=window;d.Windowed=TRUE;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -123,13 +150,16 @@ int main(int argc,char** argv){
             CHECK(a->CreateShaderResourceView(low.Get(),nullptr,&scene));
             CHECK(a->CreateRenderTargetView(low.Get(),nullptr,&sceneTarget));
         }
-        bool bench=std::string_view(argv[1])=="bench";
+        const std::string_view mode(argv[1]);
+        bool bench=mode=="bench";
+        bool focus=mode=="focus-fsr"||mode=="focus-intel";
         for(int cycle=0;cycle<(bench?4:3);cycle++){
             serialTest=bench&&(cycle==0||cycle==3);
             for(auto& t:timings)t=0;
             peakPending=0;
-            auto e=new Engine();
-            e->useIntel=std::string_view(argv[1])=="intel";
+            UnifiedSession session;
+            auto e=session.e.get();
+            e->useIntel=mode=="intel"||mode=="focus-intel";
             if(e->useIntel){
                 GetFullPathNameW(L"..\\XeSS\\bin\\libxess_fg.dll",MAX_PATH,path,nullptr);
                 for(int j=0;j<32;j+=5)if(j<16)e->camera[j]=e->camera[16+j]=1;
@@ -141,8 +171,21 @@ int main(int argc,char** argv){
             while(!e->initialized&&!e->fault)Sleep(1);
             benchStart=steady_clock::now();
             auto timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+            bool recovering=false;
+            int resumed=0;
             for(int i=0;i<260;i++){
                 heartbeat=GetTickCount64();tick=i;stage=e->phase.load();
+                if(focus){
+                    if(i==80||i==180){
+                        pauseUnified(session);
+                        Sleep(750); // longer than the normal 600 ms foreground watchdog
+                        recovering=true;
+                    }
+                    UINT info[4]{};
+                    int state=progressStatus(session,info,GetTickCount64());
+                    if(state<0||((i==80||i==180)&&state!=0)){resumed=-1;break;}
+                    if(recovering&&state==1){resumed++;recovering=false;}
+                }
                 MSG m{};
                 while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
                 ctx->ClearRenderTargetView(color.Get(),bg);
@@ -204,7 +247,11 @@ int main(int argc,char** argv){
             printf("\n");
             printf("unified %d accepted %d real %u generated %u presents %u backpressure %d fault %d\n",cycle,accepted,e->realCount.load(),e->generatedCount.load(),e->displayCount.load(),backpressure,e->fault.load());
             bool ok=accepted>70&&e->realCount==accepted&&e->generatedCount>accepted*0.8&&e->displayCount>accepted*1.8&&!e->fault;
-            stage=10;release(e);DestroyWindow(out);
+            if(focus){
+                printf("resumed %d/2 with same worker\n",resumed);
+                ok&=resumed==2;
+            }
+            stage=10;release(session.e.release());DestroyWindow(out);
             if(!ok)return 19;
         }
         closeXe(sr);

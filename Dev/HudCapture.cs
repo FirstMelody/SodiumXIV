@@ -7,6 +7,7 @@ internal sealed unsafe partial class FrameGeneration
 {
     private Hook<ImmediateContext.Delegates.DoSetTargetCommand>? targetHook;
     private delegate* unmanaged<nint,void*,int> saveScene;
+    private readonly CallbackLifetime targetCallbacks=new();
     private bool afterEval,sceneBound,gotHud;
     private int hudFrames;
     internal volatile bool SeparateHud=true;
@@ -22,6 +23,7 @@ internal sealed unsafe partial class FrameGeneration
     }
     private void OnTarget(ImmediateContext* ctx,RenderCommandSetTarget* cmd)
     {
+        using var lease=targetCallbacks.Enter();
         if(UseXe && cmd!=null && cmd->RenderTargetCount==1){
             try{TrackScene(cmd);}catch(Exception e){XeError(e.Message);}
         }
