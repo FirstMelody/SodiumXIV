@@ -1,0 +1,77 @@
+#pragma once
+#include "../obj/XeSS/inc/xess_fg/xefg_swapchain_d3d12.h"
+#include "../obj/XeSS/inc/xell/xell_d3d12.h"
+#define INTEL_OK(expr) do{int status_=(expr);if(status_<0)return -2000+status_;}while(0)
+struct IntelFG{
+    HMODULE ll{},fg{};
+    xefg_swapchain_handle_t handle{};
+    xell_context_handle_t latency{};
+    bool enabled{};
+    decltype(&::xefgSwapChainD3D12CreateContext) xefgSwapChainD3D12CreateContext{};
+    decltype(&::xefgSwapChainSetLatencyReduction) xefgSwapChainSetLatencyReduction{};
+    decltype(&::xefgSwapChainD3D12InitFromSwapChainDesc) xefgSwapChainD3D12InitFromSwapChainDesc{};
+    decltype(&::xefgSwapChainD3D12GetSwapChainPtr) xefgSwapChainD3D12GetSwapChainPtr{};
+    decltype(&::xefgSwapChainSetEnabled) xefgSwapChainSetEnabled{};
+    decltype(&::xefgSwapChainDestroy) xefgSwapChainDestroy{};
+    decltype(&::xefgSwapChainTagFrameConstants) xefgSwapChainTagFrameConstants{};
+    decltype(&::xefgSwapChainD3D12TagFrameResource) xefgSwapChainD3D12TagFrameResource{};
+    decltype(&::xefgSwapChainSetPresentId) xefgSwapChainSetPresentId{};
+    decltype(&::xefgSwapChainGetLastPresentStatus) xefgSwapChainGetLastPresentStatus{};
+    decltype(&::xellD3D12CreateContext) xellD3D12CreateContext{};
+    decltype(&::xellSetSleepMode) xellSetSleepMode{};
+    decltype(&::xellAddMarkerData) xellAddMarkerData{};
+    decltype(&::xellSleep) xellSleep{};
+    decltype(&::xellDestroyContext) xellDestroyContext{};
+
+    int init(std::wstring file,ID3D12Device* device,ID3D12CommandQueue* queue,IDXGIFactory4* factory,
+        HWND win,UINT w,UINT h,Microsoft::WRL::ComPtr<IDXGISwapChain4>& chain){
+        auto dir=file.substr(0,file.find_last_of(L"\\/")+1);
+        auto load=[&](const wchar_t* name){return LoadLibraryExW((dir+name).c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);};
+        ll=load(L"libxell.dll");fg=load(L"libxess_fg.dll");
+        if(!ll||!fg)return -2100;
+#define RESOLVE(m,f) f=reinterpret_cast<decltype(f)>(GetProcAddress(m,#f));if(!f)return -2101
+        RESOLVE(fg,xefgSwapChainD3D12CreateContext);
+        RESOLVE(fg,xefgSwapChainSetLatencyReduction);
+        RESOLVE(fg,xefgSwapChainD3D12InitFromSwapChainDesc);
+        RESOLVE(fg,xefgSwapChainD3D12GetSwapChainPtr);
+        RESOLVE(fg,xefgSwapChainSetEnabled);
+        RESOLVE(fg,xefgSwapChainDestroy);
+        RESOLVE(fg,xefgSwapChainTagFrameConstants);
+        RESOLVE(fg,xefgSwapChainD3D12TagFrameResource);
+        RESOLVE(fg,xefgSwapChainSetPresentId);
+        RESOLVE(fg,xefgSwapChainGetLastPresentStatus);
+        RESOLVE(ll,xellD3D12CreateContext);
+        RESOLVE(ll,xellSetSleepMode);
+        RESOLVE(ll,xellAddMarkerData);
+        RESOLVE(ll,xellSleep);
+        RESOLVE(ll,xellDestroyContext);
+
+#undef RESOLVE
+        INTEL_OK(xefgSwapChainD3D12CreateContext(device,&handle));
+        INTEL_OK(xellD3D12CreateContext(device,&latency));
+        INTEL_OK(xefgSwapChainSetLatencyReduction(handle,latency));
+        DXGI_SWAP_CHAIN_DESC1 d{};d.Width=w;d.Height=h;d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.SampleDesc.Count=1;d.BufferCount=3;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        d.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;d.Flags=DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+        xefg_swapchain_d3d12_init_params_t p{};p.maxInterpolatedFrames=1;
+        p.initFlags=XEFG_SWAPCHAIN_INIT_FLAG_INVERTED_DEPTH;p.uiMode=XEFG_SWAPCHAIN_UI_MODE_AUTO;
+        INTEL_OK(xefgSwapChainD3D12InitFromSwapChainDesc(handle,win,&d,nullptr,queue,factory,&p));
+        INTEL_OK(xefgSwapChainD3D12GetSwapChainPtr(handle,IID_PPV_ARGS(&chain)));
+        xell_sleep_params_t params{};params.bLowLatencyMode=1;
+        INTEL_OK(xellSetSleepMode(latency,&params));
+        INTEL_OK(xefgSwapChainSetEnabled(handle,1));enabled=true;return 0;
+    }
+    int tag(ID3D12GraphicsCommandList* cmd,UINT id,ID3D12Resource* tex,xefg_swapchain_resource_type_t type,UINT w,UINT h){
+        xefg_swapchain_d3d12_resource_data_t r{};r.type=type;r.pResource=tex;r.resourceSize={w,h};
+        r.validity=XEFG_SWAPCHAIN_RV_ONLY_NOW;r.incomingState=D3D12_RESOURCE_STATE_COMMON;
+        return xefgSwapChainD3D12TagFrameResource(handle,cmd,id,&r);
+    }
+    void mark(UINT id,xell_latency_marker_type_t type){xellAddMarkerData(latency,id,type);}
+    void close(){
+        if(enabled)xefgSwapChainSetEnabled(handle,0);
+        if(handle)xefgSwapChainDestroy(handle);
+        if(latency)xellDestroyContext(latency);
+        if(fg)FreeLibrary(fg);
+        if(ll)FreeLibrary(ll);
+    }
+};

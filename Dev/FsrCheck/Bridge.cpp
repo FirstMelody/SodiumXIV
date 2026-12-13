@@ -1,0 +1,691 @@
+#include <windows.h>
+#include "../FlipTest/Borderless.h"
+#include <d3d11_1.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+#include <cstdio>
+#include <atomic>
+#include <string_view>
+#include <cmath>
+#include <stdexcept>
+#include <vector>
+#include <api/include/ffx_api_loader.h>
+#include <api/include/dx12/ffx_api_dx12.h>
+#include <framegeneration/include/ffx_framegeneration.h>
+#include <framegeneration/include/dx12/ffx_api_framegeneration_dx12.h>
+using Microsoft::WRL::ComPtr;
+#include <d3d11_4.h>
+#include <d3dcompiler.h>
+#include <algorithm>
+#include <chrono>
+#include <thread>
+#include <string>
+using namespace std::chrono;
+#define CHECK(x) do { auto rc_=(x); if(rc_!=0){error=(unsigned)rc_;return -__LINE__;} }while(0)
+struct Surface {
+    ComPtr<ID3D11Texture2D> image;
+    ComPtr<ID3D11UnorderedAccessView> uav;
+    ComPtr<ID3D12Resource> shared;
+    ComPtr<ID3D11CommandList> overlay;
+};
+#ifdef FPCN_COMBO_TEST
+static void simulateUiPresent();
+static bool simulateStall=false,serialTest=false;
+static double timings[5];
+static steady_clock::time_point enqueued[512];
+static double gpuLatency[512];
+static UINT peakPending;
+static steady_clock::time_point benchStart,stamp;
+static void markTime(int i){
+    auto now=steady_clock::now();
+    timings[i]+=duration<double,std::milli>(now-stamp).count();stamp=now;
+}
+#endif
+#include "IntelFG.h"
+struct Engine {
+    bool useIntel{};
+    IntelFG intel;
+    float camera[32]{},workCamera[32]{};
+    std::atomic<unsigned> error{};
+    unsigned W{},H{};
+    std::thread worker;
+    HANDLE wake=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    std::atomic<bool> stopping{},initialized{},busy{};
+    std::atomic<int> fault{};
+    bool skipped{};
+    float dt{};
+    bool pendingReal{};
+    DWORD workerId{};
+    HMODULE lib{};
+    HWND window{};
+    ffxFunctions f{};
+    ffxContext swap{},model{};
+    ComPtr<IDXGISwapChain4> chain;
+    ComPtr<ID3D11Device> a;
+    ComPtr<ID3D11DeviceContext4> ctx;
+    ComPtr<ID3D11DeviceContext> deferred;
+    ComPtr<ID3D11ComputeShader> cs;
+    ComPtr<ID3D11CommandList> convert;
+    ComPtr<ID3D11Texture2D> depth;
+    ComPtr<ID3D11ShaderResourceView> view;
+    ComPtr<ID3D12Device> b;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12Fence> fence;
+    ComPtr<ID3D11Fence> sharedFence,displayGate;
+    ComPtr<ID3D12Fence> displayFence;
+    HANDLE completed=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+    ComPtr<ID3D12CommandAllocator> allocators[3];
+    ComPtr<ID3D12GraphicsCommandList> cmd;
+    Surface input[6]; // 0/4 real images, 1 depth, 2 motion, 3 midpoint, 5 pre-HUD scene
+    bool gotScene{},isolated{};
+    UINT64 frame{},submitted{};
+    steady_clock::time_point last{};
+    bool ready{},reset=true;
+    UINT rw{},rh{};
+    float jx{},jy{},mx{},my{};
+    bool wait(UINT64 value){
+        if(!value || (unified?displayFence:fence)->GetCompletedValue()>=value)return true;
+        auto start=GetTickCount64();
+        while((unified?displayFence:fence)->GetCompletedValue()<value){
+            if(GetTickCount64()-start>1500)return false;
+            Sleep(1);
+        }
+        return true;
+    }
+    ~Engine(){
+        for(auto h:{wake,completed,timer})if(h)CloseHandle(h);
+    }
+    void cleanup(){
+        if(model){
+            ffxConfigureDescFrameGeneration stop{};
+            stop.header.type=FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
+            stop.swapChain=chain.Get(); f.Configure(&model,&stop.header);
+            f.DestroyContext(&model,nullptr);
+        }
+        chain.Reset();
+        if(useIntel)intel.close();
+        if(swap)f.DestroyContext(&swap,nullptr);
+        if(window&&!unified)DestroyWindow(window);
+        if(lib)FreeLibrary(lib);
+    }
+    int init(ID3D11Device* dev,const wchar_t* path,UINT width,UINT height){
+#ifdef FPCN_COMBO_TEST
+        auto startTime=steady_clock::now();
+#endif
+        W=width;H=height;a=dev;
+        ComPtr<ID3D11DeviceContext> immediate;
+        a->GetImmediateContext(&immediate);
+        CHECK(immediate.As(&ctx));
+        CHECK(a->CreateDeferredContext(0,&deferred));
+        ComPtr<IDXGIDevice> dxDevice;CHECK(a.As(&dxDevice));
+        ComPtr<IDXGIAdapter> adapter;CHECK(dxDevice->GetAdapter(&adapter));
+        ComPtr<IDXGIFactory4> fac;CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&fac)));
+        CHECK(D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&b)));
+#ifdef FPCN_COMBO_TEST
+        printf(" device %.1f",duration<double,std::milli>(steady_clock::now()-startTime).count());
+#endif
+        D3D12_COMMAND_QUEUE_DESC qd{};
+        CHECK(b->CreateCommandQueue(&qd,IID_PPV_ARGS(&queue)));
+        DXGI_FORMAT formats[]={DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R16G16_FLOAT,DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R8G8B8A8_UNORM};
+        auto prepareInputs=[&]() -> int {
+            CHECK(b->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&fence)));
+            ComPtr<ID3D11Device5> device5;CHECK(a.As(&device5));
+            HANDLE handle{};
+            CHECK(b->CreateSharedHandle(fence.Get(),nullptr,GENERIC_ALL,nullptr,&handle));
+            auto opened=device5->OpenSharedFence(handle,IID_PPV_ARGS(&sharedFence)); CloseHandle(handle);CHECK(opened);
+            CHECK(b->CreateFence(0,unified?D3D12_FENCE_FLAG_NONE:D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&displayFence)));
+            if(!unified){
+            CHECK(b->CreateSharedHandle(displayFence.Get(),nullptr,GENERIC_ALL,nullptr,&handle));
+            opened=device5->OpenSharedFence(handle,IID_PPV_ARGS(&displayGate)); CloseHandle(handle);CHECK(opened);
+            }
+            for(auto& alloc:allocators)CHECK(b->CreateCommandAllocator(qd.Type,IID_PPV_ARGS(&alloc)));
+            CHECK(b->CreateCommandList(0,qd.Type,allocators[0].Get(),nullptr,IID_PPV_ARGS(&cmd)));
+            CHECK(cmd->Close());
+            for(int slot=0;slot<(unified?2:1);slot++)for(int i=0;i<6;i++){
+                if(unified&&i==4)continue;
+                auto& v=slot?work[i]:input[i];
+                D3D11_TEXTURE2D_DESC td{};td.Width=W;td.Height=H;td.MipLevels=td.ArraySize=td.SampleDesc.Count=1;
+                td.Format=formats[i];td.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+                td.MiscFlags=D3D11_RESOURCE_MISC_SHARED_NTHANDLE|D3D11_RESOURCE_MISC_SHARED;
+                CHECK(a->CreateTexture2D(&td,nullptr,&v.image));
+                CHECK(a->CreateUnorderedAccessView(v.image.Get(),nullptr,&v.uav));
+                ComPtr<IDXGIResource1> dx;CHECK(v.image.As(&dx));HANDLE share{};
+                CHECK(dx->CreateSharedHandle(nullptr,DXGI_SHARED_RESOURCE_READ|DXGI_SHARED_RESOURCE_WRITE,nullptr,&share));
+                auto result=b->OpenSharedHandle(share,IID_PPV_ARGS(&v.shared));CloseHandle(share);CHECK(result);
+            }
+            D3D11_TEXTURE2D_DESC td{};input[1].image->GetDesc(&td);
+            td.MiscFlags=0;td.Format=DXGI_FORMAT_R24G8_TYPELESS;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            CHECK(a->CreateTexture2D(&td,nullptr,&depth));
+            D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+            srv.Format=DXGI_FORMAT_R24_UNORM_X8_TYPELESS;srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;srv.Texture2D.MipLevels=1;
+            CHECK(a->CreateShaderResourceView(depth.Get(),&srv,&view));
+            const char shader[]=R"(Texture2D<float> src : register(t0);
+                RWTexture2D<float> dst : register(u0);
+                [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){dst[p.xy]=src.Load(int3(p.xy,0));})";
+            ComPtr<ID3DBlob> code;
+            CHECK(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&code,nullptr));
+            CHECK(a->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs));
+            // Pre-record once on the worker. Never retain client textures across frames.
+            for(int slot=0;slot<(unified?2:1);slot++){
+            deferred->CSSetShader(cs.Get(),nullptr,0);
+            deferred->CSSetShaderResources(0,1,view.GetAddressOf());
+            deferred->CSSetUnorderedAccessViews(0,1,(slot?work:input)[1].uav.GetAddressOf(),nullptr);
+            deferred->Dispatch((W+7)/8,(H+7)/8,1);
+            CHECK(deferred->FinishCommandList(FALSE,(slot?workConvert:convert).GetAddressOf()));
+            }
+            // The combined swap chain handles UI extraction internally.
+            if(unified){
+                // Extract changed pixels before interpolation, including translucent panels.
+                // Store the final composited colour exactly; unchanged pixels stay transparent.
+                const char mask[]=R"(
+                    Texture2D<float4> scene:register(t0);
+                    Texture2D<float4> finalColor:register(t1);
+                    RWTexture2D<unorm float4> ui:register(u0);
+                    [numthreads(8,8,1)] void main(uint3 id:SV_DispatchThreadID){
+                        float3 a=scene[id.xy].rgb,b=finalColor[id.xy].rgb;
+                        ui[id.xy]=any(abs(a-b)>0.5/255.0)?float4(b,1):float4(0,0,0,0);
+                    })";
+                ComPtr<ID3DBlob> codeMask;ComPtr<ID3D11ComputeShader> extract;
+                CHECK(D3DCompile(mask,sizeof(mask)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&codeMask,nullptr));
+                CHECK(a->CreateComputeShader(codeMask->GetBufferPointer(),codeMask->GetBufferSize(),nullptr,&extract));
+                for(auto surfaces:{input,work}){
+                    ComPtr<ID3D11ShaderResourceView> scene,finalColor;
+                    CHECK(a->CreateShaderResourceView(surfaces[5].image.Get(),nullptr,&scene));
+                    CHECK(a->CreateShaderResourceView(surfaces[0].image.Get(),nullptr,&finalColor));
+                    ID3D11ShaderResourceView* views[]={scene.Get(),finalColor.Get()};
+                    deferred->CSSetShader(extract.Get(),nullptr,0);
+                    deferred->CSSetShaderResources(0,2,views);
+                    deferred->CSSetUnorderedAccessViews(0,1,surfaces[3].uav.GetAddressOf(),nullptr);
+                    deferred->Dispatch((W+7)/8,(H+7)/8,1);
+                    CHECK(deferred->FinishCommandList(FALSE,&surfaces[0].overlay));
+                }
+                return 0;
+            }
+            // Keep the interpolated scene wherever the game did not draw the HUD.
+            // Preserve exact final RGB for all changed pixels, including font fringes.
+            const char hudShader[]=R"(
+                Texture2D<float4> scene : register(t0);
+                Texture2D<float4> finalColor : register(t1);
+                RWTexture2D<unorm float4> midpoint : register(u0);
+                [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID) {
+                    float4 color=finalColor.Load(int3(p.xy,0));
+                    float3 base=scene.Load(int3(p.xy,0)).rgb;
+                    if(any(abs(color.rgb-base)>0.5/255.0)) midpoint[p.xy]=color;
+                })";
+            ComPtr<ID3DBlob> hudCode;
+            CHECK(D3DCompile(hudShader,sizeof(hudShader)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&hudCode,nullptr));
+            ComPtr<ID3D11ComputeShader> composite;
+            CHECK(a->CreateComputeShader(hudCode->GetBufferPointer(),hudCode->GetBufferSize(),nullptr,&composite));
+            ComPtr<ID3D11ShaderResourceView> scene;
+            CHECK(a->CreateShaderResourceView(input[5].image.Get(),nullptr,&scene));
+            for(int i:{0,4}){
+                ComPtr<ID3D11ShaderResourceView> finalColor;
+                CHECK(a->CreateShaderResourceView(input[i].image.Get(),nullptr,&finalColor));
+                ID3D11ShaderResourceView* sources[]={scene.Get(),finalColor.Get()};
+                deferred->CSSetShader(composite.Get(),nullptr,0);
+                deferred->CSSetShaderResources(0,2,sources);
+                deferred->CSSetUnorderedAccessViews(0,1,input[3].uav.GetAddressOf(),nullptr);
+                deferred->Dispatch((W+7)/8,(H+7)/8,1);
+                CHECK(deferred->FinishCommandList(FALSE,&input[i].overlay));
+            }
+            return 0;
+        };
+        int inputResult=0;
+        // RAII joins on every early return, before device/context teardown.
+        std::jthread inputs;
+        if(unified){
+            inputs=std::jthread([&]{
+                try{inputResult=prepareInputs();}catch(...){inputResult=-__LINE__;}
+            });
+        }else if(int rc=prepareInputs())return rc;
+        if(useIntel){
+            int rc=intel.init(path,b.Get(),queue.Get(),fac.Get(),window,W,H,chain);
+            if(inputs.joinable())inputs.join();
+            return rc?rc:inputResult;
+        }
+        lib=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if(!lib){error=GetLastError();return -__LINE__;}
+        ffxLoadFunctions(&f,lib);
+        if(!f.CreateContext||!f.Dispatch||!f.Configure||!f.DestroyContext)return -__LINE__;
+#ifdef FPCN_COMBO_TEST
+        printf(" dll %.1f",duration<double,std::milli>(steady_clock::now()-startTime).count());
+#endif
+    if(!unified)window=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"FPCN DX12",WS_POPUP,0,0,W,H,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    if(!window)return -__LINE__;
+    DXGI_SWAP_CHAIN_DESC1 sc{};sc.Width=W;sc.Height=H;sc.Format=formats[0];sc.SampleDesc.Count=1;
+    sc.BufferCount=3;sc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;sc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;sc.Flags=DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    ffxCreateContextDescFrameGenerationSwapChainVersionDX12 sv{};
+    sv.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_VERSION_DX12;sv.version=FFX_FRAMEGENERATION_SWAPCHAIN_DX12_VERSION;
+    ffxCreateContextDescFrameGenerationSwapChainForHwndDX12 sd{};
+    sd.header={FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_FOR_HWND_DX12,&sv.header};
+    sd.swapchain=chain.GetAddressOf();sd.hwnd=window;sd.desc=&sc;sd.dxgiFactory=fac.Get();sd.gameQueue=queue.Get();
+    CHECK(f.CreateContext(&swap,&sd.header,nullptr));
+#ifdef FPCN_COMBO_TEST
+        printf(" swap %.1f",duration<double,std::milli>(steady_clock::now()-startTime).count());
+#endif
+    ffxCreateBackendDX12Desc device{};device.header.type=FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;device.device=b.Get();
+    ffxCreateContextDescFrameGenerationVersion ver{};ver.header={FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION,&device.header};ver.version=FFX_FRAMEGENERATION_VERSION;
+    ffxCreateContextDescFrameGeneration settings{};settings.header={FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION,&ver.header};settings.displaySize=settings.maxRenderSize={W,H};settings.backBufferFormat=ffxApiGetSurfaceFormatDX12(formats[0]);
+    settings.flags=FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED;
+    CHECK(f.CreateContext(&model,&settings.header,nullptr));
+    if(inputs.joinable())inputs.join();
+    if(inputResult)return inputResult;
+#ifdef FPCN_COMBO_TEST
+        printf(" ready %.1f ms\n",duration<double,std::milli>(steady_clock::now()-startTime).count());
+#endif
+
+        return 0;
+    }
+    int capture(ID3D11Texture2D* z,ID3D11Texture2D* v,UINT w,UINT h,float x,float y,float sx,float sy,bool cut){
+        if(int rc=fault.load())return rc;
+        if(!initialized)return 1;
+        if(busy){skipped=true;return 2;}
+        if(int rc=fault.load())return rc;
+        reset=skipped;skipped=false;
+        D3D11_TEXTURE2D_DESC zd{},vd{};
+        z->GetDesc(&zd);v->GetDesc(&vd);
+        error=(zd.Format<<16)|vd.Format;
+        if((zd.Format!=DXGI_FORMAT_R24G8_TYPELESS && zd.Format!=DXGI_FORMAT_D24_UNORM_S8_UINT)
+            || vd.Format!=DXGI_FORMAT_R16G16_FLOAT)return -__LINE__;
+        for(auto& d:{zd,vd})
+            if(d.Width<w||d.Height<h||d.SampleDesc.Count!=1||d.ArraySize!=1||d.MipLevels!=1)return -__LINE__;
+        if(!w||!h||w>W||h>H)return -__LINE__;
+        ComPtr<ID3D11Device> device;v->GetDevice(&device);
+        if(device.Get()!=a.Get())return -__LINE__;
+        reset|=cut||rw!=w||rh!=h;rw=w;rh=h;jx=x;jy=y;mx=sx;my=sy;
+        D3D11_BOX area{0,0,0,w,h,1};
+        if(zd.Width==W&&zd.Height==H)ctx->CopyResource(depth.Get(),z);
+        else ctx->CopySubresourceRegion(depth.Get(),0,0,0,0,z,0,zd.Width==w&&zd.Height==h?nullptr:&area);
+        if(vd.Width==W&&vd.Height==H)ctx->CopyResource(input[2].image.Get(),v);
+        else ctx->CopySubresourceRegion(input[2].image.Get(),0,0,0,0,v,0,&area);
+        ctx->ExecuteCommandList(convert.Get(),TRUE);
+        gotScene=false;
+        ready=true;return 0;
+    }
+    int saveScene(IDXGISwapChain* sc){
+        if(!ready||gotScene||!sc)return 0;
+        ComPtr<ID3D11Texture2D> color;
+        if(FAILED(sc->GetBuffer(0,IID_PPV_ARGS(&color))))return 0;
+        D3D11_TEXTURE2D_DESC desc{};color->GetDesc(&desc);
+        if(desc.Width!=W||desc.Height!=H||desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||desc.SampleDesc.Count!=1)return 0;
+        ComPtr<ID3D11Device> dev;color->GetDevice(&dev);
+        if(dev.Get()!=a.Get())return 0;
+        ctx->CopyResource(input[5].image.Get(),color.Get());
+        gotScene=true;
+        return 1;
+    }
+    int present(IDXGISwapChain* sc,bool test){
+        if(!ready){skipped=true;return 0;}
+        ready=false;
+        DXGI_SWAP_CHAIN_DESC desc{};CHECK(sc->GetDesc(&desc));
+        if(!test && (GetForegroundWindow()!=desc.OutputWindow||IsIconic(desc.OutputWindow))){skipped=true;return 0;}
+        if(desc.SwapEffect!=DXGI_SWAP_EFFECT_DISCARD||desc.SampleDesc.Count!=1)return -__LINE__;
+        ComPtr<ID3D11Texture2D> back;
+        CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&back)));
+        D3D11_TEXTURE2D_DESC bd{};back->GetDesc(&bd);
+        error=bd.Format;
+        if(bd.Width!=W||bd.Height!=H||bd.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)return -__LINE__;
+        ComPtr<ID3D11Device> device;back->GetDevice(&device);if(device.Get()!=a.Get())return -__LINE__;
+        auto now=steady_clock::now();
+        dt=duration<float,std::milli>(now-last).count();last=now;
+        reset|=dt>100||isolated!=gotScene;
+        isolated=gotScene;
+        // Capture accepted this frame only after the worker finished recording.
+        // The previously queued D3D11 fence wait protects reuse of both surfaces.
+        const bool showReal=pendingReal&&!reset;
+        pendingReal=false;
+        std::swap(input[0],input[4]);
+        ctx->CopyResource(input[0].image.Get(),back.Get());
+        if(showReal){
+            // Real N-1 first, then the game's normal Present displays midpoint N-1/2.
+            // Do not resubmit the real image already shown during a reset.
+            ctx->CopyResource(back.Get(),input[4].image.Get());
+#ifdef FPCN_COMBO_TEST
+            if(test)simulateUiPresent();
+#endif
+            auto hr=sc->Present(0,0);
+            if(hr!=S_OK){
+                ctx->CopyResource(back.Get(),input[0].image.Get());
+                skipped=true;
+                if(hr==DXGI_STATUS_OCCLUDED)return 0;
+                CHECK(hr);
+            }
+        }
+        ++frame;
+        auto result=submit(back.Get());
+        if(result<0){
+            ctx->CopyResource(back.Get(),input[0].image.Get());
+            return result;
+        }
+        return showReal?2:1;
+    }
+    int submit(ID3D11Texture2D* back){
+        CHECK(ctx->Signal(sharedFence.Get(),frame*2-1));
+        // The game's following Present submits Signal and Wait in order.
+        // Avoid a separate immediate-context submission for every real frame.
+        const bool warmup=reset;
+        const UINT64 target=frame*2;
+        busy=true;
+        SetEvent(wake);
+        CHECK(ctx->Wait(sharedFence.Get(),target));
+        if(!warmup){
+            CHECK(ctx->Wait(displayGate.Get(),target));
+            if(isolated)ctx->ExecuteCommandList(input[0].overlay.Get(),TRUE);
+            ctx->CopyResource(back,input[3].image.Get());
+            pendingReal=true;
+        }
+        return 0;
+    }
+    // The combined path has a single DX12 output. The game never waits on a
+    // worker fence. A busy worker owns its slot until the GPU retires the pair.
+    bool unified{};
+    // Producer publishes one immutable frame. Only the worker swaps slots,
+    // after the previous pair retires and before releasing the producer.
+    Surface work[6];
+    ComPtr<ID3D11CommandList> workConvert;
+    struct Snapshot {
+        UINT64 id;
+        UINT width,height;
+        float x,y,sx,sy,delta;
+        bool cut,hud;
+    };
+    std::atomic<bool> rendering{};
+    Snapshot takeFrame(){
+        Snapshot data{frame,rw,rh,jx,jy,mx,my,dt,reset,isolated};
+        for(int i:{0,1,2,3,5})std::swap(work[i],input[i]);
+        workConvert.Swap(convert);
+        if(useIntel)memcpy(workCamera,camera,sizeof(camera));
+        rendering=true;
+        busy=false;
+        return data;
+    }
+    std::atomic<UINT> realCount{},generatedCount{},displayCount{};
+    std::atomic<int> phase{};
+    static ffxReturnCode_t interpolate(ffxDispatchDescFrameGeneration* args,void* opaque){
+        auto& self=*static_cast<Engine*>(opaque);
+        auto rc=self.f.Dispatch(&self.model,&args->header);
+        if(rc==FFX_API_RETURN_OK)self.generatedCount+=args->numGeneratedFrames;
+        else self.fault=-__LINE__;
+        return rc;
+    }
+    int enqueue(IDXGISwapChain* sc){
+        if(!ready)return 0;
+        ready=false;
+        if(busy||!unified||!sc)return -__LINE__;
+        ComPtr<ID3D11Texture2D> image;
+        CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&image)));
+        D3D11_TEXTURE2D_DESC desc{};image->GetDesc(&desc);
+        if(desc.Width!=W||desc.Height!=H||desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||desc.SampleDesc.Count!=1)return -__LINE__;
+        ComPtr<ID3D11Device> dev;image->GetDevice(&dev);
+        if(dev.Get()!=a.Get())return -__LINE__;
+        auto now=steady_clock::now();
+        dt=duration<float,std::milli>(now-last).count();last=now;
+        reset|=dt>100||isolated!=gotScene;
+        isolated=gotScene;
+        ctx->CopyResource(input[0].image.Get(),image.Get());
+        if(isolated)ctx->ExecuteCommandList(input[0].overlay.Get(),TRUE);
+#ifdef FPCN_COMBO_TEST
+        enqueued[(frame+1)%512]=steady_clock::now();
+#endif
+        CHECK(ctx->Signal(sharedFence.Get(),++frame*2-1));
+        ctx->Flush();
+        busy=true;
+        SetEvent(wake);
+        return 1;
+    }
+    UINT expectedPresents{};
+    int drainPresents(){
+        ffxDispatchDescFrameGenerationSwapChainWaitForPresentsDX12 waitPresents{};
+        waitPresents.header.type=FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_WAIT_FOR_PRESENTS_DX12;
+        CHECK(f.Dispatch(&swap,&waitPresents.header));
+        UINT count{};
+        CHECK(chain->GetLastPresentCount(&count));
+        displayCount=expectedPresents=count;
+        return 0;
+    }
+    steady_clock::time_point previousSubmit{};
+    float period{};
+    void smoothBurst(float delta,bool cut){
+        // Limit catch-up bursts on the worker only. Never delay a queued input.
+        auto now=steady_clock::now();
+        if(cut||delta<2||delta>50){period=0;previousSubmit=now;return;}
+        if(period>0&&timer&&!busy&&!stopping){
+            float gap=duration<float,std::milli>(now-previousSubmit).count();
+            float delay=std::min(1.25f,period*.78f-gap);
+            if(delay>.25f){
+                LARGE_INTEGER due{};due.QuadPart=-LONGLONG(delay*10000);
+                if(SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE)){
+                    HANDLE events[]={wake,timer};
+                    WaitForMultipleObjects(2,events,FALSE,2);
+                }
+            }
+        }
+        period=period>0?period*.8f+std::clamp(delta,period*.65f,period*1.35f)*.2f:delta;
+        previousSubmit=steady_clock::now();
+    }
+    bool registeredUi{};
+    int presentUnified(UINT64 frame,bool cleanBack,float delta,bool cut){
+        ComPtr<ID3D12Resource> back;
+        CHECK(chain->GetBuffer(chain->GetCurrentBackBufferIndex(),IID_PPV_ARGS(&back)));
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Transition={back.Get(),0,D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_COPY_DEST};
+        cmd->ResourceBarrier(1,&barrier);
+        cmd->CopyResource(back.Get(),this->work[cleanBack?5:0].shared.Get());
+        std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
+        cmd->ResourceBarrier(1,&barrier);
+        CHECK(cmd->Close());
+        phase=3;
+#ifdef FPCN_COMBO_TEST
+        if(simulateStall && frame==6)Sleep(1100);
+        markTime(0);
+#endif
+        CHECK(fence->SetEventOnCompletion(frame*2-1,completed));
+        if(WaitForSingleObject(completed,500)!=WAIT_OBJECT_0)return -__LINE__;
+#ifdef FPCN_COMBO_TEST
+        markTime(1);
+#endif
+        ID3D12CommandList* work[]={cmd.Get()};
+        queue->ExecuteCommandLists(1,work);
+        phase=4;
+        smoothBurst(delta,cut);
+        if(useIntel){intel.mark(UINT(frame),XELL_RENDERSUBMIT_END);intel.mark(UINT(frame),XELL_PRESENT_START);}
+        auto hr=chain->Present(0,DXGI_PRESENT_ALLOW_TEARING);
+        if(useIntel)intel.mark(UINT(frame),XELL_PRESENT_END);
+        CHECK(queue->Signal(displayFence.Get(),frame*2));
+        submitted=frame*2;
+        if(FAILED(hr)){error=hr;return -__LINE__;}
+        phase=5;
+#ifdef FPCN_COMBO_TEST
+        markTime(2);
+#endif
+        CHECK(displayFence->SetEventOnCompletion(submitted,completed));
+        if(WaitForSingleObject(completed,500)!=WAIT_OBJECT_0)return -__LINE__;
+        // FG uses the game queue (async compute disabled). Its fence protects
+        // the shared inputs. Let the swap chain pace the copied output separately.
+#ifdef FPCN_COMBO_TEST
+        markTime(3);
+        gpuLatency[(frame-1)%512]=duration<double,std::milli>(stamp-enqueued[frame%512]).count();
+#endif
+        if(useIntel){
+            xefg_swapchain_present_status_t s{};
+            int result=intel.xefgSwapChainGetLastPresentStatus(intel.handle,&s);
+            if(result<0)return -2000+result;
+            if(result==0){
+                displayCount+=s.framesPresented;
+                if(s.framesPresented>1)generatedCount+=s.framesPresented-1;
+            }
+            ++realCount;phase=2;return 0;
+        }
+        UINT shown=0;
+        CHECK(chain->GetLastPresentCount(&shown));
+        displayCount=shown;
+        expectedPresents+=2;
+        UINT pending=expectedPresents>shown?expectedPresents-shown:0;
+        bool drain=pending>=4;
+#ifdef FPCN_COMBO_TEST
+        peakPending=std::max(peakPending,pending);
+        drain|=serialTest;
+#endif
+        if(drain)if(int rc=drainPresents())return rc;
+#ifdef FPCN_COMBO_TEST
+        markTime(4);
+#endif
+        ++realCount;
+        phase=2;
+        return 0;
+    }
+    // Only this thread touches the AMD contexts, command allocators or D3D12 queue.
+    int generate(){
+#ifdef FPCN_COMBO_TEST
+        stamp=steady_clock::now();
+#endif
+        Snapshot data=unified?takeFrame():Snapshot{frame,rw,rh,jx,jy,mx,my,dt,reset,isolated};
+        return recordPair(data,unified?work:input);
+    }
+    int recordPair(Snapshot data,Surface* input){
+        auto [frame,rw,rh,jx,jy,mx,my,dt,reset,isolated]=data;
+        if(frame>3&&!wait((frame-3)*2))return -__LINE__;
+        CHECK(b->GetDeviceRemovedReason());
+        auto& alloc=allocators[frame%3];
+        CHECK(alloc->Reset());CHECK(cmd->Reset(alloc.Get(),nullptr));
+        if(useIntel){
+            UINT id=UINT(frame);
+            INTEL_OK(intel.xellSleep(intel.latency,id));
+            intel.mark(id,XELL_SIMULATION_START);
+            xefg_swapchain_frame_constant_data_t c{};
+            memcpy(c.viewMatrix,workCamera,64);memcpy(c.projectionMatrix,workCamera+16,64);
+            c.motionVectorScaleX=mx;c.motionVectorScaleY=my;c.jitterOffsetX=jx;c.jitterOffsetY=jy;
+            c.resetHistory=reset;c.frameRenderTime=reset?16.67f:dt;
+            intel.mark(id,XELL_SIMULATION_END);
+            intel.mark(id,XELL_RENDERSUBMIT_START);
+            INTEL_OK(intel.xefgSwapChainTagFrameConstants(intel.handle,id,&c));
+            INTEL_OK(intel.tag(cmd.Get(),id,input[1].shared.Get(),XEFG_SWAPCHAIN_RES_DEPTH,rw,rh));
+            INTEL_OK(intel.tag(cmd.Get(),id,input[2].shared.Get(),XEFG_SWAPCHAIN_RES_MOTION_VECTOR,rw,rh));
+            if(isolated){
+                INTEL_OK(intel.tag(cmd.Get(),id,input[5].shared.Get(),XEFG_SWAPCHAIN_RES_HUDLESS_COLOR,W,H));
+                INTEL_OK(intel.tag(cmd.Get(),id,input[3].shared.Get(),XEFG_SWAPCHAIN_RES_UI,W,H));
+            }
+            INTEL_OK(intel.xefgSwapChainSetPresentId(intel.handle,id));
+            return presentUnified(frame,false,dt,reset);
+        }
+        ffxConfigureDescFrameGeneration cfg{};cfg.header.type=FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;cfg.frameGenerationEnabled=true;cfg.frameID=frame;cfg.generationRect={0,0,(int)W,(int)H};
+        cfg.swapChain=chain.Get();
+        if(unified){
+            cfg.frameGenerationCallback=interpolate;
+            cfg.frameGenerationCallbackUserContext=this;
+            if(isolated||registeredUi){
+                ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12 ui{};
+                ui.header.type=FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_REGISTERUIRESOURCE_DX12;
+                if(isolated){
+                    ui.uiResource=ffxApiGetResourceDX12(input[3].shared.Get(),FFX_API_RESOURCE_STATE_COMMON);
+                    ui.flags=FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_ENABLE_INTERNAL_UI_DOUBLE_BUFFERING;
+                }
+                CHECK(f.Configure(&swap,&ui.header));
+                registeredUi=isolated;
+            }
+        }
+        CHECK(f.Configure(&model,&cfg.header));
+        ffxDispatchDescFrameGenerationPrepareV2 pre{};pre.header.type=FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_V2;pre.commandList=cmd.Get();pre.frameID=frame;pre.renderSize={rw,rh};pre.motionVectorScale={mx,my};pre.jitterOffset={jx,jy};pre.frameTimeDelta=reset?16.67f:dt;pre.cameraNear=.1f;pre.cameraFar=1000;pre.cameraFovAngleVertical=1;pre.viewSpaceToMetersFactor=1;pre.reset=reset;
+        pre.cameraUp[1]=pre.cameraRight[0]=pre.cameraForward[2]=1;
+        pre.depth=ffxApiGetResourceDX12(input[1].shared.Get(),FFX_API_RESOURCE_STATE_COMMON);
+        pre.motionVectors=ffxApiGetResourceDX12(input[2].shared.Get(),FFX_API_RESOURCE_STATE_COMMON);
+        CHECK(f.Dispatch(&model,&pre.header));
+        if(unified)return presentUnified(frame,isolated,dt,reset);
+        ffxDispatchDescFrameGeneration gen{};gen.header.type=FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION;gen.commandList=cmd.Get();gen.frameID=frame;gen.reset=reset;gen.generationRect=cfg.generationRect;
+        gen.presentColor=ffxApiGetResourceDX12(input[isolated?5:0].shared.Get(),FFX_API_RESOURCE_STATE_COMMON);gen.outputs[0]=ffxApiGetResourceDX12(input[3].shared.Get(),FFX_API_RESOURCE_STATE_COMMON);
+        gen.numGeneratedFrames=1;gen.backbufferTransferFunction=FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;gen.minMaxLuminance[1]=80;
+        CHECK(f.Dispatch(&model,&gen.header));
+        CHECK(cmd->Close());
+        CHECK(queue->Wait(fence.Get(),frame*2-1));
+        ID3D12CommandList* lists[]={cmd.Get()};queue->ExecuteCommandLists(1,lists);
+        submitted=frame*2;
+        CHECK(queue->Signal(fence.Get(),submitted));
+        return 0;
+    }
+    void pace(float interval,bool warmup){
+        if(warmup||!completed||!timer)return;
+        // Start timing when the GPU has actually generated the intermediate image.
+        if(FAILED(fence->SetEventOnCompletion(submitted,completed)))return;
+        if(WaitForSingleObject(completed,50)!=WAIT_OBJECT_0)return;
+        LARGE_INTEGER due{};
+        due.QuadPart=-static_cast<LONGLONG>(std::clamp(interval*0.35f,1.0f,4.0f)*10000);
+        if(SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))
+            WaitForSingleObject(timer,12);
+    }
+    void run(ID3D11Device* dev,const wchar_t* path,UINT width,UINT height){
+        workerId=GetCurrentThreadId();
+        SetThreadDescription(GetCurrentThread(),L"SodiumXIV FSR FG");
+        int rc;
+        phase=1;
+        try{rc=init(dev,path,width,height);}catch(...){rc=-__LINE__;}
+        if(rc)fault=rc;
+        else {phase=2;initialized=true;}
+        while(true){
+            if(busy){
+                try{rc=generate();}catch(...){rc=-__LINE__;}
+                if(unified){
+                    if(rc)fault=rc;
+                    rendering=false;
+                    if(rc||stopping)break;
+                    continue;
+                }
+                if(rc){
+                    fault=rc;
+                    // Release the GPU even if recording fails. Disable FG on next capture.
+                    if(FAILED(queue->Signal(fence.Get(),frame*2)))fence->Signal(frame*2);
+                }
+                // Recording is done. Accept the next frame while the GPU paces this one.
+                // Use local copies after publishing the free slot.
+                const auto value=frame*2;
+                const auto interval=std::max(1.f,dt-6.5f);
+                const bool warmup=reset;
+                busy=false;
+                if(!rc)pace(interval,warmup);
+                displayFence->Signal(value);
+            }
+            if(stopping&&!busy)break;
+            MsgWaitForMultipleObjects(1,&wake,FALSE,unified?20:INFINITE,QS_ALLINPUT);
+            MSG msg;
+            while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
+                TranslateMessage(&msg);DispatchMessageW(&msg);
+            }
+        }
+        wait(submitted);
+        if(unified&&submitted&&swap&&chain)drainPresents();
+        cleanup();phase=6;
+    }
+};
+#define API extern "C" __declspec(dllexport)
+API int capture(Engine** ptr,const wchar_t* path,ID3D11Texture2D* z,ID3D11Texture2D* v,UINT w,UINT h,float x,float y,float mx,float my,int cut){
+    try {
+        if(!*ptr){
+            D3D11_TEXTURE2D_DESC d{};z->GetDesc(&d);
+            if(d.Width<640||d.Width>3840||d.Height<360||d.Height>2160)return -__LINE__;
+            ComPtr<ID3D11Device> dev;z->GetDevice(&dev);
+            *ptr=new Engine();
+            auto e=*ptr;
+            if(!e->wake||(dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED))return -__LINE__;
+            e->worker=std::thread([e,dev,file=std::wstring(path),d]{
+                e->run(dev.Get(),file.c_str(),d.Width,d.Height);
+            });
+            return 1;
+        }
+        return (*ptr)->capture(z,v,w,h,x,y,mx,my,cut!=0);
+    } catch(...){return -__LINE__;}
+}
+API int saveScene(Engine* e,IDXGISwapChain* sc){
+    try{return e?e->saveScene(sc):0;}catch(...){return 0;}
+}
+API int presentPair(Engine* e,IDXGISwapChain* sc){
+    try {return e->present(sc,false);} catch(...){return -__LINE__;}
+}
+API unsigned detail(Engine* e){return e?e->error.load():0;}
+API void release(Engine* e){
+    if(!e)return;
+    e->stopping=true;
+    if(e->worker.joinable()){SetEvent(e->wake);e->worker.join();}
+    delete e;
+}
+#include "Unified.h"

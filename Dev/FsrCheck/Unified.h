@@ -1,0 +1,132 @@
+#pragma once
+#include <memory>
+// A session is stopped asynchronously. The worker never calls managed code.
+// A module reference keeps the native worker alive across Dalamud hot reload.
+struct UnifiedSession {
+    std::unique_ptr<Engine> e{new Engine};
+    HWND owner{};
+    HWND popup{};
+    RECT bounds{};
+    bool shown{};
+    ULONGLONG progress=GetTickCount64();
+    UINT lastCount{};
+    ~UnifiedSession(){
+        if(popup && IsWindow(popup)){
+            if(GetWindowThreadProcessId(popup,nullptr)==GetCurrentThreadId())DestroyWindow(popup);
+            else PostMessageW(popup,WM_CLOSE,0,0);
+        }
+    }
+};
+using UnifiedRef=std::shared_ptr<UnifiedSession>;
+struct UnifiedWorker {
+    UnifiedRef ref;
+    std::wstring path;
+    ComPtr<ID3D11Device> device;
+    HMODULE library;
+    UINT width,height;
+    static DWORD WINAPI start(void* raw){
+        auto data=static_cast<UnifiedWorker*>(raw);
+        auto library=data->library;
+        data->ref->e->run(data->device.Get(),data->path.c_str(),data->width,data->height);
+        delete data;
+        if(library)FreeLibraryAndExitThread(library,0);
+        return 0;
+    }
+};
+static HRESULT launchUnified(UnifiedRef& ref,ID3D11Device* device,UINT w,UINT h,const wchar_t* path){
+    auto& e=*ref->e;
+    if(!e.wake||!e.completed||(device->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED))return E_FAIL;
+    e.window=ref->popup;
+    e.unified=true;
+    auto data=std::make_unique<UnifiedWorker>(UnifiedWorker{ref,path,device,nullptr,w,h});
+#ifndef FPCN_COMBO_TEST
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        reinterpret_cast<LPCWSTR>(&UnifiedWorker::start),&data->library))return E_FAIL;
+#endif
+    auto raw=data.release();
+    HANDLE thread=CreateThread(nullptr,0,UnifiedWorker::start,raw,0,nullptr);
+    if(!thread){
+        if(raw->library)FreeLibrary(raw->library);
+        delete raw;
+        return E_FAIL;
+    }
+    CloseHandle(thread);
+    return S_OK;
+}
+static HWND makeComboWindow(HWND owner,RECT bounds){
+    HWND out=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TRANSPARENT|WS_EX_LAYERED,
+        L"STATIC",L"",WS_POPUP,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,
+        owner,nullptr,GetModuleHandleW(nullptr),nullptr);
+    if(out&&!SetLayeredWindowAttributes(out,0,255,LWA_ALPHA)){
+        DestroyWindow(out);
+        return nullptr;
+    }
+    return out;
+}
+static bool mousePasses(HWND owner,HWND popup,POINT p){
+    auto target=WindowFromPoint(p);
+    return target && target!=popup && GetAncestor(target,GA_ROOT)==owner;
+}
+API HRESULT unifiedOpen(UnifiedRef** out,Engine** engine,IDXGISwapChain* source,const wchar_t* file){
+    try{
+        DXGI_SWAP_CHAIN_DESC d{};
+        if(!source||FAILED(source->GetDesc(&d))||!d.Windowed||d.SwapEffect!=DXGI_SWAP_EFFECT_DISCARD||
+           d.SampleDesc.Count!=1||d.BufferDesc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)return DXGI_ERROR_UNSUPPORTED;
+        auto handle=std::make_unique<UnifiedRef>(std::make_shared<UnifiedSession>());
+        auto& s=**handle;
+        s.owner=d.OutputWindow;
+        if(!Borderless::active(s.owner,s.bounds)||GetWindowThreadProcessId(s.owner,nullptr)!=GetCurrentThreadId())return E_ACCESSDENIED;
+        UINT w=s.bounds.right-s.bounds.left,h=s.bounds.bottom-s.bounds.top;
+        if(d.BufferDesc.Width!=w||d.BufferDesc.Height!=h||w>3840||h>2160)return E_INVALIDARG;
+        ComPtr<ID3D11Device> dev;
+        if(FAILED(source->GetDevice(IID_PPV_ARGS(&dev))))return E_NOINTERFACE;
+        s.popup=makeComboWindow(s.owner,s.bounds);
+        if(!s.popup||SendMessageW(s.popup,WM_NCHITTEST,0,MAKELPARAM(s.bounds.left+4,s.bounds.top+4))!=HTTRANSPARENT)return E_FAIL;
+        s.e->useIntel=std::wstring_view(file).ends_with(L"libxess_fg.dll");
+        HRESULT result=launchUnified(*handle,dev.Get(),w,h,file);
+        if(FAILED(result))return result;
+        *engine=s.e.get();
+        *out=handle.release();
+        return S_OK;
+    }catch(...){return E_FAIL;}
+}
+API int intelSubmit(Engine* e,IDXGISwapChain* sc,const float* camera){
+    if(!e||!e->useIntel||!camera)return -1;
+    if(!e->ready)return 0;
+    memcpy(e->camera,camera,sizeof(e->camera));
+    try{return e->enqueue(sc);}catch(...){return -__LINE__;}
+}
+API int unifiedSubmit(Engine* e,IDXGISwapChain* sc){
+    try{return e&&e->unified?e->enqueue(sc):-1;}catch(...){return -__LINE__;}
+}
+static int progressStatus(UnifiedSession& s,UINT* info,ULONGLONG now){
+    auto& e=*s.e;
+    info[0]=e.realCount;info[1]=e.generatedCount;info[2]=e.displayCount;info[3]=e.phase;
+    if(int rc=e.fault.load())return rc;
+    if(info[2]!=s.lastCount){s.progress=now;s.lastCount=info[2];}
+    if(now-s.progress>(s.shown?600u:(e.useIntel?10000u:4000u)))return -1001;
+    return info[2]>=2?1:0;
+}
+API int unifiedPoll(UnifiedRef* ref,UINT* info){
+    auto& s=**ref;
+    auto rc=progressStatus(s,info,GetTickCount64());
+    RECT r{};
+    if(!Borderless::active(s.owner,r)||!EqualRect(&r,&s.bounds)||!IsWindow(s.popup))return -1002;
+    if(rc>0&&!s.shown){
+        if(!SetWindowPos(s.popup,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_NOOWNERZORDER))return -1003;
+        s.shown=true;
+        POINT center{r.left+(r.right-r.left)/2,r.top+(r.bottom-r.top)/2};
+        if(!mousePasses(s.owner,s.popup,center))return -1004;
+    }
+    POINT p{};
+    if(s.shown && GetCursorPos(&p) && PtInRect(&r,p) && WindowFromPoint(p)==s.popup)return -1004;
+    return rc;
+}
+API void unifiedClose(UnifiedRef* ref){
+    if(!ref)return;
+    auto& s=**ref;
+    if(s.shown)ShowWindowAsync(s.popup,SW_HIDE);
+    s.e->stopping=true;
+    delete ref;
+}
+

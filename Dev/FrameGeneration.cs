@@ -1,0 +1,146 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Render;
+namespace FramePerfect;
+
+internal sealed unsafe partial class FrameGeneration(string dir,Action<string> log): IDisposable
+{
+    internal RuntimeManager Runtimes=new(dir);
+    private readonly string xeDir=Path.Combine(dir,"XeSS");
+    private readonly string root=Path.Combine(dir,"FSR");
+    private readonly object gate=new();
+    private nint module,engine;
+    private delegate* unmanaged<nint*,char*,void*,void*,uint,uint,float,float,float,float,int,int> capture;
+    private delegate* unmanaged<nint,void*,int> present;
+    private delegate* unmanaged<nint,uint> detail;
+    private delegate* unmanaged<nint,void> release;
+    private string runtime="";
+    private bool disposed,inside;
+    private long sample,trialEnd;
+    private int extra,total,inputs,misses;
+    private long captureTicks,presentTicks,sleepTicks,originalTicks;
+    private int draws;
+    internal void Drawn(){if(inside)draws++;}
+    internal void Timings(long sleep,long original){sleepTicks+=sleep;originalTicks+=original;}
+    internal volatile bool Enabled;
+    internal volatile string Status="关闭";
+    internal volatile string Rate="";
+    private void Note(string value){Status=value;log("FSR FG · "+value);}
+    internal void Set(bool on,bool trial=false)
+    {
+        if(Combined||session!=0){
+            if(!on)SetCombined(false);
+            else Note("联合输出正在使用插帧。");
+            return;
+        }
+        if(on && (Flip||output!=0)){
+            Note("请先停止当前输出，再从补帧与 Flip 页同时启用。");return;
+        }
+        Limiter.ResetSample();
+        Enabled=on;
+        trialEnd=trial?Environment.TickCount64+15000:0;
+        Rate="";sample=0;total=extra=inputs=0;
+        Note(on?"等待前台超分输入": "关闭");
+    }
+    private void Load()
+    {
+        var bridge=Path.Combine(root,"bridge.sha256");
+        if(!File.Exists(bridge))throw new IOException("缺少 FSR 桥接文件 · 请把 FSR 文件夹放到 "+root);
+        string hash=File.ReadAllText(bridge).Trim();
+        if(hash.Length!=64||!hash.All(Uri.IsHexDigit))throw new IOException("桥接版本无效");
+        string library=Path.Combine(root,hash+".dll");
+        runtime=Path.Combine(Runtimes.Fsr.Current,RuntimeManager.Amd);
+        foreach(var pair in new[]{(library,hash),(runtime,Runtimes.Fsr.Expected(runtime,RuntimeManager.NewHash))}){
+            if(!File.Exists(pair.Item1))throw new IOException("缺少 "+Path.GetFileName(pair.Item1)+" · 请重新安装插件");
+            using var stream=File.OpenRead(pair.Item1);
+            if(Convert.ToHexString(SHA256.HashData(stream))!=pair.Item2)throw new IOException("文件校验失败");
+        }
+        module=NativeLibrary.Load(library);
+        capture=(delegate* unmanaged<nint*,char*,void*,void*,uint,uint,float,float,float,float,int,int>)NativeLibrary.GetExport(module,"capture");
+        saveScene=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"saveScene");
+        present=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"presentPair");
+        detail=(delegate* unmanaged<nint,uint>)NativeLibrary.GetExport(module,"detail");
+        drawFlip=(delegate* unmanaged<nint*,void*,nuint*,int>)NativeLibrary.GetExport(module,"flipDraw");
+        closeFlip=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(module,"flipClose");
+        LoadUnified();
+        release=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(module,"release");
+    }
+    private void Fail(string text){if(session!=0){ComboFail(text);return;} Enabled=false;Rate="";Note("已停用 · "+text);}
+    private void Stop()
+    {
+        if(engine!=0){release(engine);engine=0;}
+    }
+    internal void Capture(uint w,uint h,float x,float y,float mx,float my,byte reset)
+    {
+        if(!Enabled&&!Combined)return;
+        lock(gate)try{
+            if(disposed||inside||Flip||output!=0)return;
+            if(Combined ? (session==0||engine==0) : (!Enabled||session!=0))return;
+            var rt=RenderTargetManager.Instance();
+            if(rt==null||rt->DepthStencil==null||rt->Velocity==null||w==0||h==0)return;
+            void* z=rt->DepthStencil->D3D11Texture2D;
+            void* v=rt->Velocity->D3D11Texture2D;
+            if(z==null||v==null)return;
+            if(module==0)Load();
+            bool first=engine==0;
+            int rc;
+            var start=System.Diagnostics.Stopwatch.GetTimestamp();
+            fixed(nint* p=&engine)fixed(char* path=runtime)
+                rc=capture(p,path,z,v,w,h,x,y,MathF.CopySign(w,mx),MathF.CopySign(h,my),reset);
+            afterEval=rc==0 && SeparateHud && targetHook?.IsEnabled==true;
+            sceneBound=gotHud=false;
+            if(!first&&!Combined)captureTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
+            if(rc<0)Fail($"输入 {rc} / 0x{detail(engine):X8}");
+            else if(first)Note("后台初始化中");
+            else if(!Combined&&rc==0&&total==0&&Status=="后台初始化中")Note($"已取得深度和运动矢量 · {w}×{h}");
+        }catch(Exception e){Fail(e.Message);}
+    }
+    internal void Present(nint swapChain)
+    {
+        lock(gate)try{
+            ResetScene();
+            afterEval=false;
+            if(disposed||inside||session!=0||Combined)return;
+            if(!Enabled){Stop();return;}
+            long now=Environment.TickCount64;
+            if(trialEnd!=0&&now>=trialEnd){Enabled=false;Rate="";Note($"限时测试结束 · 额外提交 {total} 帧");Stop();return;}
+            if(engine==0)return;
+            var sc=(SwapChain*)swapChain;
+            if(sc==null||sc->DXGISwapChain==null)return;
+            inside=true;
+            int rc;
+            var start=System.Diagnostics.Stopwatch.GetTimestamp();
+            try{rc=present(engine,sc->DXGISwapChain);}finally{inside=false;}
+            presentTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
+            if(!Enabled)return; // UI can disable FG inside the extra DXGI Present.
+            if(rc<0){Fail($"呈现 {rc} / 0x{detail(engine):X8}");return;}
+            if(rc==0 && ++misses>=5){Limiter.ResetSample();Rate="";Status="暂停 · 等待前台超分输入";sample=0;return;}
+            if(rc!=0)misses=0;
+            if(sample==0){hudFrames=0;sample=now;extra=inputs=0;captureTicks=presentTicks=sleepTicks=originalTicks=0;draws=0;}
+            inputs++;
+            if(gotHud&&rc!=0)hudFrames++;
+            gotHud=false;
+            if(rc==2){extra++;if(++total==1)Note(hudFrames>0?"插帧中 · UI 已分离":"插帧中 · UI 未分离");}
+            if(now-sample>=1000){
+                Limiter.Observe(inputs,inputs+extra);
+                Rate=$"FG +{extra*1000.0/(now-sample):F0}/s";
+                Status=$"原生 {inputs} 帧 · 额外提交 {extra} 帧 / {now-sample} ms · 累计 {total}";
+                if(SeparateHud)Status+=$" · UI 分离 {hudFrames}/{inputs}";
+                double scale=1000.0/System.Diagnostics.Stopwatch.Frequency/Math.Max(1,inputs-1);
+                Status+=$" · 取帧 {captureTicks*scale:F2} ms · 提交 {presentTicks*scale:F2} ms";
+                if(trialEnd!=0||total==extra)log($"FSR FG · {Status} · 原提交 {originalTicks*scale:F2} · Reflex {sleepTicks*scale:F2} · UI {draws}");
+                sample=0;
+            }
+        }catch(Exception e){Fail(e.Message);}
+    }
+    public void Dispose(){
+        Limiter.Dispose();
+        targetHook?.Dispose();
+        lock(gate){
+            disposed=true;Enabled=Flip=false;CloseCombined();CloseOutput();Stop();
+            DisposeXe();
+            if(module!=0)NativeLibrary.Free(module);
+        }
+    }
+}

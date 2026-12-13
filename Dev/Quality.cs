@@ -1,0 +1,190 @@
+using Dalamud.Bindings.ImGui;
+using Dalamud.IoC;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
+namespace FramePerfect;
+
+public sealed partial class Plugin
+{
+    [PluginService] internal static IGameInteropProvider GameInterop {get;private set;}=null!;
+    [PluginService] internal static ISigScanner SigScanner {get;private set;}=null!;
+    [PluginService] internal static IPluginLog PluginLog {get;private set;}=null!;
+    [PluginService] internal static IDalamudPluginInterface PluginInterface {get;private set;}=null!;
+    [PluginService] internal static IGameConfig GameConfig {get;private set;}=null!;
+    private FileLog? qualityLog;
+    private DlssController? dlss;
+    private FrameGeneration? fg;
+    private FramePacing? pacing;
+    private Configuration quality = new();
+    private bool fixedScale=true,applyQuality;
+    private int mode,preset,reflexMode,superResolution;
+    private float scale=66.7f,sharp;
+    private string qualityInfo="", inputInfo="";
+    private long nextInputs;
+    private static readonly DlssMode[] Modes=[DlssMode.GameDefault,DlssMode.Dlaa,DlssMode.Quality,DlssMode.Balanced,DlssMode.Performance,DlssMode.UltraPerformance,DlssMode.Custom];
+    private static readonly PresetOverride[] Presets=[PresetOverride.Game,PresetOverride.NvidiaDefault,PresetOverride.F,PresetOverride.J,PresetOverride.K,PresetOverride.L,PresetOverride.M];
+    private void InitQuality(string dir)
+    {
+        try
+        {
+            if(pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName is "FramePerfect" or "FramePerfectCN" or "XivDlssFix"))
+                throw new InvalidOperationException("请先停用 FramePerfectCN、Frame Perfect 或 DLSS Fix");
+            quality=pi.GetPluginConfig() as Configuration ?? new Configuration{Mode=DlssMode.GameDefault,Preset=PresetOverride.Game,Reflex=ReflexMode.On,Enabled=false};
+            quality.FlashDetector=quality.AutoGameSettings=quality.FixRefreshRate=quality.FrameCapAuto=quality.RefreshLock=false;
+            quality.FrameCapFps=0;
+            quality.StatsIntervalSeconds=3;
+            mode=Math.Max(0,Array.IndexOf(Modes,quality.Mode));
+            preset=Math.Max(0,Array.IndexOf(Presets,quality.Preset));
+            reflexMode=Math.Clamp((int)quality.Reflex,0,2);
+            superResolution=quality.ForceXeSS?1:0;
+            scale=quality.CustomScalePercent;sharp=quality.Sharpness*100;fixedScale=quality.LockResolution;
+            qualityLog=new FileLog(dir);
+            quality.OriginalLimit=Math.Clamp(quality.OriginalLimit,30,360);
+            quality.OutputTarget=Math.Clamp(quality.OutputTarget,60,480);
+            fg=new FrameGeneration(dir,Write){SeparateHud=quality.ProtectHud};
+            fg.InitHud();
+            pacing=new FramePacing(quality,qualityLog){Generation=fg};
+            dlss=new DlssController(quality,qualityLog){Pacing=pacing};
+            if(!dlss.HooksOk) quality.Enabled=false;
+            Write($"画质模块 {dlss.HooksOk} · Present {pacing.HookOk}");
+        }
+        catch(Exception e){qualityInfo=e.Message;Write("画质 "+e);}
+    }
+    private void UpdateQuality()
+    {
+        try
+        {
+            if(applyQuality)
+            {
+                applyQuality=false;
+                var rebuild=quality.Mode!=Modes[mode] || quality.Preset!=Presets[preset] ||
+                    quality.LockResolution!=fixedScale || (Modes[mode]==DlssMode.Custom && quality.CustomScalePercent!=scale);
+                quality.Mode=Modes[mode];quality.Preset=Presets[preset];quality.LockResolution=fixedScale;
+                quality.CustomScalePercent=scale;quality.Sharpness=sharp/100f;
+                quality.Reflex=(ReflexMode)reflexMode;
+                if(quality.ForceXeSS!=(superResolution==1)){
+                    quality.ForceXeSS=superResolution==1;
+                    fg?.RetryXe();
+                    dlss?.RequestHistoryReset("super resolution switch");
+                }
+                quality.Enabled=dlss?.HooksOk==true && (mode!=0 || preset!=0 || sharp>0);
+                quality.Save();
+                if(dlss?.HooksOk==true) dlss.OnSettingsChanged(rebuild);
+                qualityInfo="已保存";
+            }
+            fg?.UpdateXe(quality.ForceXeSS,trial.Owned,dlss?.HooksOk==true,quality.PreferGeneration&&quality.PreferFlip);
+            fg?.OutputTick();
+            fg?.LimitOriginalFrame(quality);
+            pacing?.FrameStart();pacing?.Update();
+            dlss?.Update();
+            if(Environment.TickCount64>=nextInputs)
+            {
+                nextInputs=Environment.TickCount64+3000;
+                var current=FrameInputs.Read();
+                var preview=Path.Combine(pi.GetPluginConfigDirectory(),"preview-test.once");
+                if(pi.IsDev && File.Exists(preview)&&File.ReadAllText(preview).Trim()==Environment.ProcessId.ToString()){
+                    File.Delete(preview);
+                    visible=true;
+                }
+                var comboTest=Path.Combine(pi.GetPluginConfigDirectory(),"combo-test.once");
+                if(pi.IsDev && File.Exists(comboTest)&&File.ReadAllText(comboTest).Trim()==Environment.ProcessId.ToString()){
+                    var fresh=DateTime.UtcNow-File.GetLastWriteTimeUtc(comboTest)<TimeSpan.FromSeconds(6);
+                    File.Delete(comboTest);
+                    if(fresh && fg is {Combined:false,Flip:false,Enabled:false})fg.SetCombined(true,true);
+                }
+                var flipTest=Path.Combine(pi.GetPluginConfigDirectory(),"flip-test.once");
+                if(File.Exists(flipTest)&&File.ReadAllText(flipTest).Trim()==Environment.ProcessId.ToString()){
+                    File.Delete(flipTest);fg?.ToggleOutput(true,true);
+                }
+                var test=Path.Combine(pi.GetPluginConfigDirectory(),"fg-test.once");
+                if(File.Exists(test)&&File.ReadAllText(test).Trim()==Environment.ProcessId.ToString()){
+                    File.Delete(test);fg?.Set(true,true);
+                }
+                if(current!=inputInfo) Write("FSR FG 输入检查 · "+current);
+                inputInfo=current;
+            }
+        }
+        catch(Exception e){qualityInfo=e.Message;Write("画质更新 "+e.Message);DisposeQuality();}
+    }
+    private static void Choice(string name,string[] items,ref int index)
+    {
+        Row(name);
+        ImGui.SetNextItemWidth(-1);
+        if(!ImGui.BeginCombo("##"+name,items[index]))return;
+        try{for(var i=0;i<items.Length;i++)if(ImGui.Selectable(items[i],index==i))index=i;}
+        finally{ImGui.EndCombo();}
+    }
+
+    private void DrawQuality()
+    {
+        var gen=fg!;
+        Section("超分辨率");
+        Row("引擎");
+        Segments("sr",[gen.Rtx?"自动  ·  DLSS":"自动  ·  XeSS","强制 XeSS"],ref superResolution);
+        if(gen.Rtx&&dlss?.HooksOk==true)
+        {
+            Choice("渲染模式",["跟随游戏","DLAA  ·  100%","质量  ·  67%","平衡  ·  58%","性能  ·  50%","超级性能  ·  33%","自定义"],ref mode);
+            Row("渲染比例");
+            float percent=mode switch{1=>100f,2=>66.7f,3=>58f,4=>50f,5=>33.3f,_=>scale};
+            ImGui.SetNextItemWidth(-1);
+            if(ImGui.SliderFloat("##scale",ref percent,33,100,mode==0?"跟随游戏":"%.1f%%",ImGuiSliderFlags.AlwaysClamp)){
+                scale=Math.Clamp(percent,33,100);
+                if(mode!=6)fixedScale=true;
+                mode=6;
+            }
+            if(ImGui.IsItemHovered())ImGui.SetTooltip("拖动即切换到自定义。Ctrl + 点击可直接输入百分比。");
+            if(mode!=0){
+                Row("动态分辨率");
+                Switch("锁定比例",ref fixedScale);
+            }
+            if(superResolution==0)Choice("DLSS 预设",["跟随游戏","NVIDIA 推荐","F","J","K","L","M"],ref preset);
+            Row("CAS 锐化");
+            ImGui.SetNextItemWidth(-1);
+            ImGui.SliderFloat("##cas",ref sharp,0,100,"%.0f%%",ImGuiSliderFlags.AlwaysClamp);
+        }
+        else ImGui.TextWrapped(!gen.Rtx?"自动模式使用 XeSS，渲染尺寸跟随游戏。":"此客户端无法调整 DLSS 参数。");
+        if(gen.UseXe&&!gen.XeActive){
+            ImGui.TextWrapped(gen.XeStatus);
+            if(ImGui.SmallButton("重新检测输入"))gen.RetryXe();
+        }
+        if(pacing!=null&&gen.Rtx){
+            Section("低延迟");
+            Row("NVIDIA Reflex");
+            if(gen.IntelActive)ImGui.TextColored(Mint,"XeLL 接管中");
+            else Segments("latency",["关闭","开启","Boost"],ref reflexMode);
+        }
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+        if(Primary("应用设置"))applyQuality=true;
+        ImGui.SameLine();
+        if(ImGui.Button("恢复默认",new System.Numerics.Vector2(Em*7,Em*1.95f))){
+            superResolution=mode=preset=reflexMode=0;fixedScale=true;sharp=0;scale=66.7f;applyQuality=true;
+        }
+        bool dirty=quality.Mode!=Modes[mode]||quality.Preset!=Presets[preset]||quality.LockResolution!=fixedScale||
+            quality.ForceXeSS!=(superResolution==1)||quality.Reflex!=(ReflexMode)reflexMode||
+            Math.Abs(quality.Sharpness*100-sharp)>.01f||Math.Abs(quality.CustomScalePercent-scale)>.01f;
+        if(dirty||qualityInfo=="已保存"){
+            ImGui.SameLine();
+            ImGui.TextColored(dirty?Warn:Mint,dirty?"待应用":"已保存");
+        }
+        if(qualityInfo.Length>0&&qualityInfo!="已保存")ImGui.TextWrapped(qualityInfo);
+        ImGui.Spacing();
+        ImGui.TextColored(Subtle,"当前    "+hudScale+"    ·    "+hudReflex);
+    }
+    private void DrawRenderDetails()
+    {
+        ImGui.TextWrapped(inputInfo);
+        if(fg?.UseXe==true)ImGui.TextWrapped($"{fg.XeStatus} · 已接管 {fg.XeFrames} 帧");
+        else if(dlss!=null){
+            var s=dlss.Status;
+            ImGui.TextWrapped(s.EvalsPerSecond>0?$"DLSS   {s.RenderW} × {s.RenderH} → {s.OutputW} × {s.OutputH}    {s.NgxMode}    {s.EvalsPerSecond:F1} 帧/秒":"未检测到近期 DLSS 帧，请检查游戏图形设置。");
+            ImGui.TextWrapped("CAS  "+dlss.SharpenState);
+        }
+        if(pacing!=null) ImGui.TextWrapped($"Reflex  {pacing.ReflexState}  {pacing.ReflexLatency}");
+    }
+    private void DisposeQuality()
+    {
+        dlss?.Dispose();dlss=null;pacing?.Dispose();pacing=null;fg?.Dispose();fg=null;qualityLog?.Dispose();qualityLog=null;
+    }
+}

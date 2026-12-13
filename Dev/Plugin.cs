@@ -1,0 +1,312 @@
+using System.Diagnostics;
+using System.Numerics;
+
+using Dalamud.Bindings.ImGui;
+using Dalamud.Game.Command;
+using Dalamud.Plugin;
+
+namespace FramePerfect;
+
+public sealed partial class Plugin : IDalamudPlugin
+{
+    private readonly Dalamud.Plugin.Services.IGameConfig config;
+    private readonly IDalamudPluginInterface pi;
+    private readonly Dalamud.Plugin.Services.ICommandManager commands;
+    private readonly DllUpdater cache;
+    private readonly string log;
+    private readonly LocalRuntime runtime;
+    private readonly Presentation presentation;
+    private readonly FullscreenTrial trial;
+    private readonly string devFile;
+    private readonly DateTime loadedStamp;
+    private const string FullscreenHandoff="SodiumXIV.FullscreenHandoff";
+    private readonly Dalamud.Plugin.Services.IFramework framework;
+    private readonly object logGate = new();
+    private string modules = "", original = "", saved = "", error = "";
+    private volatile bool busy, changed;
+    private volatile string message = "";
+    private void Install(string path, string version)
+    {
+        if (busy || cache.Busy) return;
+        confirmRestore=false;
+        busy = true;
+        message = "正在验证签名并备份游戏文件…";
+        _ = Task.Run(() =>
+        {
+            try { message = runtime.Swap(path,version); changed = true; }
+            catch(Exception e) { message = "操作失败 · " + e.Message; }
+            finally { busy = false; }
+            Write(message);
+        });
+    }
+    private bool visible,legacyCommand;
+    private long nextScan;
+    private int scans;
+    private string chainInfo = "";
+    private long nextChainRead;
+    private string[] versions = [];
+    private bool wasBusy;
+
+    public Plugin(IDalamudPluginInterface pi, Dalamud.Plugin.Services.ICommandManager commands, Dalamud.Plugin.Services.IGameConfig config, Dalamud.Plugin.Services.IFramework framework)
+    {
+        this.framework=framework;
+        this.config = config;
+        this.pi = pi;
+        this.commands = commands;
+        var dir = pi.GetPluginConfigDirectory();
+        cache = new(Path.Combine(dir, "DLSS"));
+        Directory.CreateDirectory(cache.Root);
+        log = Path.Combine(dir, "startup.log");
+        NativeAssets.Ensure(dir, Path.GetDirectoryName(pi.AssemblyLocation.FullName)!, Write);
+        runtime = new LocalRuntime(AppContextGameDir(),Path.Combine(dir,"LocalBackup"));
+        presentation = new Presentation(Path.Combine(dir,"Presentation"), Write);
+        trial = new FullscreenTrial(config,presentation,Write);
+        int? resume=null;
+        devFile=pi.AssemblyLocation.FullName;
+        loadedStamp=File.GetLastWriteTimeUtc(devFile);
+        if(AppDomain.CurrentDomain.GetData(FullscreenHandoff) is long until){
+            AppDomain.CurrentDomain.SetData(FullscreenHandoff,null);
+            if(pi.IsDev && Environment.TickCount64<until){
+                if(AppDomain.CurrentDomain.GetData(FullscreenHandoff+".owned") is not false)
+                    trial.Adopt(AppDomain.CurrentDomain.GetData(FullscreenHandoff+".owned") is true);
+                resume=AppDomain.CurrentDomain.GetData(FullscreenHandoff+".mode") as int?;
+            }
+            AppDomain.CurrentDomain.SetData(FullscreenHandoff+".mode",null);
+            AppDomain.CurrentDomain.SetData(FullscreenHandoff+".owned",null);
+        }
+        Write("Dev 0.11.0 · 本地运行库模式 · 禁用自动全屏切换");
+        InitQuality(dir);
+        CheckLibraries();
+        if(resume.HasValue)dlss?.Resume(resume.Value);
+        Refresh();
+        commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
+            HelpMessage="打开设置。xefg 试用 Intel 插帧，xefg on 持续开启，on 开启联合输出，off 停止，combo 试用 15 秒，flip 单独翻转，fg 单独插帧，hud 性能浮窗。"
+        });
+        legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
+        pi.UiBuilder.OpenMainUi += Toggle;
+        pi.UiBuilder.OpenConfigUi += Toggle;
+        framework.Update += UpdateTrial;
+        pi.UiBuilder.Draw += Draw;
+    }
+
+    private static string AppContextGameDir() => Path.GetDirectoryName(Environment.ProcessPath!)!;
+    private void Write(string line)
+    {
+        try { lock (logGate) File.AppendAllText(log, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{Environment.ProcessId}] {line}\n"); }
+        catch (Exception e) { error = e.Message; }
+    }
+    private static string Snapshot()
+    {
+        using var process = Process.GetCurrentProcess();
+        return string.Join("\n", process.Modules.Cast<ProcessModule>()
+            .Where(m => m.ModuleName.Equals(DllUpdater.DllName, StringComparison.OrdinalIgnoreCase) ||
+                m.FileName.Contains(@"\NGX\models\dlss\",StringComparison.OrdinalIgnoreCase) ||
+                m.FileName.Contains(@"\NGX\models\dlss_override\",StringComparison.OrdinalIgnoreCase))
+            .Select(m => $"{DllUpdater.FileVersion(m.FileName)}  {m.FileName}"));
+    }
+    private void Refresh()
+    {
+        try
+        {
+            original = runtime.Version;
+            saved = runtime.Saved;
+            versions = Directory.GetDirectories(cache.Root).Select(p => Path.GetFileName(p)!)
+                .Where(v => Version.TryParse(v, out var n) && n.ToString() == v && File.Exists(cache.PathFor(v)))
+                .OrderByDescending(v => Version.Parse(v)).ToArray();
+            if (changed || busy) return;
+            var now = Snapshot();
+            if (now != modules || scans == 0) Write("进程模块 " + now);
+            modules = now;
+            scans++;
+        }
+        catch (Exception e) { error = e.Message; }
+    }
+    private void Toggle() { visible = !visible; confirmRestore=false; if (visible) Refresh(); }
+    private void UpdateTrial(Dalamud.Plugin.Services.IFramework _) { trial.Tick(); UpdateQuality(); }
+    private void Draw()
+    {
+        fg?.Drawn();
+        fg?.QueueOutput();
+        if (!busy && !presentation.Busy && Environment.TickCount64 >= nextScan && (visible || scans < 12))
+        {
+            Refresh();
+            nextScan = Environment.TickCount64 + 5000;
+        }
+        if (Environment.TickCount64 >= nextChainRead && !presentation.Busy)
+        {
+            nextChainRead = Environment.TickCount64 + (visible ? 2000 : 5000);
+            try
+            {
+                var current = SwapChainStatus.Read()+"\n"+string.Join("  ", new[]{"ScreenMode","FullScreenWidth","FullScreenHeight","Refreshrate","ScreenWidth","ScreenHeight"}.Select(n=>n+"="+(config.System.TryGetUInt(n,out var val)?val.ToString():"?")));
+                if (current != chainInfo) Write("DXGI " + current);
+                chainInfo = current;
+            }
+            catch (Exception e) { chainInfo = "DXGI 查询失败 · " + e.Message; }
+        }
+        DrawHud();
+        if (!visible) return;
+        DrawWindow();
+    }
+    private void DrawDiagnostics()
+    {
+        if(fg?.Combined==true)ImGui.TextWrapped("请停止联合输出后再采样主交换链。");
+        else if(!presentation.Busy&&ImGui.Button("PresentMon 采样 12 秒"))presentation.Start(Environment.ProcessId,fg?.OutputAddress??0);
+        if(fg?.Enabled!=true&&fg?.Flip!=true&&fg?.Combined!=true&&!presentation.Busy){
+            ImGui.SameLine();
+            if(ImGui.Button(trial.Owned?"恢复无边框":"独占全屏试验（会闪屏）"))trial.Request();
+        }
+        ImGui.TextWrapped(trial.Status);
+        ImGui.TextWrapped(presentation.Support);
+        ImGui.TextWrapped(presentation.Report);
+        ImGui.TextWrapped(chainInfo);
+        DrawRenderDetails();
+        if(fg!=null)ImGui.TextWrapped(fg.Combined?fg.ComboStatus:fg.Flip?fg.FlipStatus:fg.Status);
+        ImGui.TextWrapped(modules==""?"未发现 DLSS 模块":modules);
+    }
+
+    private int selectedVersion;
+    private bool confirmRestore;
+    private void DrawLibrary()
+    {
+        Section("运行库");
+        var manager=fg?.Runtimes;
+        if(!busy&&!cache.Busy&&manager?.Fsr.Busy!=true&&manager?.Intel.Busy!=true){
+            if(Primary("检查全部"))CheckLibraries();
+        }else ImGui.TextColored(Subtle,"正在处理运行库…");
+        Row("DLSS");
+        ImGui.TextUnformatted(original==""?"未安装":original);
+        ImGui.SameLine(Em*18);
+        ImGui.TextColored(Subtle,changed?"待重启":cache.Busy?"检查中":cache.LatestVersion==original&&original!=""?"最新":
+            cache.LatestVersion!=""?"官方 "+cache.LatestVersion:"查看详情");
+        if(manager!=null){
+            DrawBundle(manager.Fsr,["FSR FG"]);
+            DrawBundle(manager.Intel,["XeSS","XeFG","XeLL"]);
+        }
+        if(ImGui.CollapsingHeader("DLSS 下载、安装与恢复"))DrawDlssLibrary();
+        if(error.Length>0)ImGui.TextWrapped(error);
+        DrawRuntimeStatus();
+    }
+    private void CheckLibraries()
+    {
+        cache.Fetch(false);
+        fg?.Runtimes.Fsr.Check();
+        fg?.Runtimes.Intel.Check();
+    }
+    private void DrawBundle(RuntimeManager.Bundle bundle,string[] labels)
+    {
+        ImGui.PushID(labels[0]);
+        try{
+            for(int i=0;i<labels.Length;i++){
+                Row(labels[i]);
+                ImGui.TextUnformatted(bundle.Versions[i]);
+                ImGui.SameLine(Em*18);
+                ImGui.TextColored(bundle.Status=="最新"?Mint:Subtle,bundle.Pending!=""?"待重启":
+                    bundle.Status.StartsWith("失败")?"检查失败":bundle.Status);
+            }
+            if(bundle.Status.StartsWith("失败"))ImGui.TextWrapped(bundle.Status);
+            if(ImGui.TreeNode(labels.Length==1?"管理 FSR FG":"管理 Intel 运行库")){
+                try{
+                    if(bundle.Busy)return;
+                    if(bundle.Pending!=""){
+                        ImGui.TextWrapped("已选择 "+Path.GetFileName(bundle.Pending)+"，重启游戏后生效。");
+                        if(ImGui.Button("取消切换"))bundle.Select(bundle.Current);
+                        return;
+                    }
+                    if(bundle.Available){
+                        ImGui.TextWrapped("官方新版尚未完成本插件的兼容性测试。安装后需重启游戏。");
+                        if(ImGui.Button("下载并安装新版"))bundle.Install();
+                    }
+                    if(bundle.Current!=bundle.Default){
+                        if(ImGui.Button("恢复内置兼容版"))bundle.Select(bundle.Default);
+                    }else ImGui.TextColored(Subtle,"当前使用内置兼容版");
+                    if(labels.Length==1&&bundle.Current!=bundle.Previous&&Directory.Exists(bundle.Previous)&&ImGui.Button("回退至 4.0.1.2740"))
+                        bundle.Select(bundle.Previous);
+                    if(labels.Length>1)ImGui.TextWrapped("XeSS、XeFG 和 XeLL 随同一个 SDK 更新。");
+                }finally{ImGui.TreePop();}
+            }
+        }finally{ImGui.PopID();}
+    }
+    private void DrawDlssLibrary()
+    {
+        Row("游戏目录");
+        ImGui.TextUnformatted(original==""?"未安装":original);
+        ImGui.SameLine();
+        ImGui.TextColored(Subtle,"   首次备份  "+(saved==""?"无":saved));
+        if(!busy&&!cache.Busy){
+            if(wasBusy){Refresh();wasBusy=false;selectedVersion=0;}
+            if(Primary("检查更新"))cache.Fetch(false);
+            ImGui.SameLine();
+            if(ImGui.Button("下载最新版")){cache.Fetch(true);wasBusy=true;}
+            ImGui.SameLine();
+            if(ImGui.Button("刷新本地"))Refresh();
+            if(versions.Length>1 || versions.Length==1&&versions[0]!=original){
+                selectedVersion=Math.Clamp(selectedVersion,0,versions.Length-1);
+                Choice("本地缓存",versions,ref selectedVersion);
+                var selected=versions[selectedVersion];
+                if(selected!=original&&ImGui.Button("备份并安装  "+selected))Install(cache.PathFor(selected),selected);
+            }
+            if(saved!=""&&saved!=original){
+                if(versions.Length==1&&versions[0]==original)ImGui.SameLine();
+                if(ImGui.Button("恢复备份"))confirmRestore=!confirmRestore;
+                if(confirmRestore){
+                    if(ImGui.Button("确认恢复  "+saved)){
+                        confirmRestore=false;
+                        Install(runtime.Original,saved);
+                    }
+                    ImGui.SameLine();
+                    if(ImGui.Button("取消"))confirmRestore=false;
+                }
+            }
+        }
+        if(cache.State.Length>0)ImGui.TextWrapped(cache.State);
+        if(message.Length>0)ImGui.TextWrapped(message);
+        if(error.Length>0)ImGui.TextWrapped(error);
+        ImGui.TextColored(changed?Warn:Subtle,changed?"文件已更换，请重启游戏。":"安装或恢复将改写游戏 DLL，重启后生效。");
+
+    }
+    private void DrawRuntimeStatus()
+    {
+        Section("工作状态    ·    v0.11.0");
+        if(fg==null)ImGui.TextWrapped("画面模块不可用  "+qualityInfo);
+        else
+        {
+            ImGui.TextColored(Subtle,fg.AdapterName);
+            Row("超分与延迟");
+            ImGui.TextUnformatted(hudScale+"   ·   "+hudReflex);
+            Row("输出");
+            ImGui.TextUnformatted(fg.Combined?(fg.IntelActive?"XeFG ×2 + Flip":"FSR FG ×2 + Flip"):
+                fg.Flip?"无边框 Flip":fg.Enabled?"FSR FG ×2":"游戏原生");
+            if(fg.Combined)ImGui.TextWrapped(fg.ComboHud.Length>0?fg.ComboHud:fg.ComboStatus);
+            else if(fg.Enabled)ImGui.TextWrapped(fg.Rate.Length>0?fg.Rate:"等待补帧输入");
+            if(pacing?.HookOk!=true&&graphCount==0)ImGui.TextColored(Warn,"未接入游戏 Present");
+            if(fg.UseXe&&!fg.XeActive)ImGui.TextWrapped(fg.XeStatus);
+            Row("原始帧");
+            ImGui.TextUnformatted(hudFps+"   ·   "+hudTiming);
+            HudSettings();
+            ImGui.SameLine();
+        }
+        if (ImGui.Button("复制诊断")) ImGui.SetClipboardText($"SodiumXIV 0.11.0\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.AdapterName}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}");
+        if(ImGui.CollapsingHeader("详细诊断与呈现测试"))DrawDiagnostics();
+    }
+    public void Dispose()
+    {
+        framework.Update -= UpdateTrial;
+        // DLSS state must also survive developer updates in borderless mode.
+        if(pi.IsDev && File.Exists(devFile) && File.GetLastWriteTimeUtc(devFile)!=loadedStamp){
+            AppDomain.CurrentDomain.SetData(FullscreenHandoff,Environment.TickCount64+15000);
+            AppDomain.CurrentDomain.SetData(FullscreenHandoff+".owned",trial.Owned);
+            if(dlss?.HooksOk==true){
+                dlss.KeepOnReload=true;
+                AppDomain.CurrentDomain.SetData(FullscreenHandoff+".mode",dlss.SavedMode);
+            }
+            Write("DXGI 开发版更新，保留当前显示模式");
+        }else if(trial.Owned)trial.Restore();
+        DisposeQuality();
+        presentation.Dispose();
+        pi.UiBuilder.Draw -= Draw;
+        pi.UiBuilder.OpenMainUi -= Toggle;
+        pi.UiBuilder.OpenConfigUi -= Toggle;
+        commands.RemoveHandler("/sodium");
+        if(legacyCommand)commands.RemoveHandler("/fpcn");
+    }
+}

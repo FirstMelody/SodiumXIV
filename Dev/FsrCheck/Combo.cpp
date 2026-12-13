@@ -1,0 +1,251 @@
+#define FPCN_COMBO_TEST
+#include "Bridge.cpp"
+#define XE_TEST
+#undef API
+#include "../Xe/Xe.cpp"
+static std::atomic<int> stage{},tick{};
+static std::atomic<ULONGLONG> heartbeat{};
+static Borderless* output;
+static ID3D11Texture2D* buffer;
+static UINT presents;
+static void simulateUiPresent(){
+    if(!output)return;
+    stage=5;
+    output->context->CopyResource(output->destination.Get(),buffer);
+    DXGI_PRESENT_PARAMETERS params{};
+    stage=6;
+    auto hr=output->flip->Present1(0,output->flags,&params);
+    if(FAILED(hr)){printf("flip error %08x\n",hr);exit(14);}
+    ++presents;
+    stage=7;
+}
+int main(int argc,char** argv){
+    setvbuf(stdout,nullptr,_IONBF,0);
+    heartbeat=GetTickCount64();
+    std::thread([]{
+        for(;;){
+            Sleep(500);
+            if(GetTickCount64()-heartbeat.load()>6000){
+                printf("timeout at frame %d stage %d\n",tick.load(),stage.load());
+                std::_Exit(42);
+            }
+        }
+    }).detach();
+    const UINT W=1920,H=1080;
+    HWND window=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"Test",WS_POPUP,0,0,W,H,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    DXGI_SWAP_CHAIN_DESC d{};d.BufferDesc.Width=W;d.BufferDesc.Height=H;d.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.SampleDesc.Count=1;d.BufferCount=2;d.Flags=DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;d.OutputWindow=window;d.Windowed=TRUE;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    ComPtr<IDXGISwapChain> sc;ComPtr<ID3D11Device> a;ComPtr<ID3D11DeviceContext> ctx;
+    unsigned error{};
+    CHECK(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d,&sc,&a,nullptr,&ctx));
+    ComPtr<ID3D11Texture2D> z,v,back;
+    CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&back)));
+    D3D11_TEXTURE2D_DESC td{};back->GetDesc(&td);td.Format=DXGI_FORMAT_R24G8_TYPELESS;td.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+    bool xe=argc>1&&std::string_view(argv[1])=="xe";
+    if(xe){td.Width=1280;td.Height=720;}
+    CHECK(a->CreateTexture2D(&td,nullptr,&z));
+    td.Format=DXGI_FORMAT_R16G16_FLOAT;td.BindFlags=D3D11_BIND_RENDER_TARGET;
+    CHECK(a->CreateTexture2D(&td,nullptr,&v));
+    wchar_t path[MAX_PATH];GetFullPathNameW(L"amd_fidelityfx_framegeneration_dx12.dll",MAX_PATH,path,nullptr);
+    ComPtr<ID3D11DeviceContext1> ctx1;CHECK(ctx.As(&ctx1));
+    ComPtr<ID3D11RenderTargetView> color,motion;
+    CHECK(a->CreateRenderTargetView(back.Get(),nullptr,&color));
+    CHECK(a->CreateRenderTargetView(v.Get(),nullptr,&motion));
+    buffer=back.Get();
+    float bg[4]={.1f,.2f,.3f,1.f};
+    if(argc>1 && std::string_view(argv[1])=="mouse"){
+        RECT rect{20,20,84,84};
+        auto owner=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,L"BUTTON",L"",WS_POPUP,
+            20,20,64,64,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if(!owner)return 31;
+        SetWindowPos(owner,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        auto popup=makeComboWindow(owner,rect);
+        if(!popup)return 32;
+        ComPtr<IDXGIFactory2> factory;
+        CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width=desc.Height=64;desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count=1;desc.BufferCount=3;
+        desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        ComPtr<IDXGISwapChain1> test;
+        CHECK(factory->CreateSwapChainForHwnd(a.Get(),popup,&desc,nullptr,nullptr,&test));
+        ShowWindow(popup,SW_SHOWNOACTIVATE);
+        CHECK(test->Present(0,0));
+        int passed=0;
+        for(int y=24;y<84;y+=8)for(int x=24;x<84;x+=8)
+            passed+=mousePasses(owner,popup,{x,y});
+        printf("mouse targets %d/64, enabled %d, hit %lld\n",passed,IsWindowEnabled(popup),
+            (long long)SendMessageW(popup,WM_NCHITTEST,0,MAKELPARAM(32,32)));
+        test.Reset();DestroyWindow(popup);DestroyWindow(owner);
+        return passed==64?0:33;
+    }
+    if(argc>1 && std::string_view(argv[1])=="stall"){
+        simulateStall=true;
+        auto ref=new UnifiedRef(std::make_shared<UnifiedSession>());
+        auto& s=**ref;
+        s.popup=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"FG",WS_POPUP,0,0,W,H,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        CHECK(launchUnified(*ref,a.Get(),W,H,path));
+        auto e=s.e.get();
+        UINT info[4]{};
+        int skipped=0;
+        std::weak_ptr<UnifiedSession> weak=*ref;
+        for(int i=0;i<600;i++){
+            heartbeat=GetTickCount64();tick=i;
+            int poll=progressStatus(s,info,GetTickCount64());
+            if(poll==1)s.shown=true;
+            if(poll==-1001){
+                auto start=steady_clock::now();
+                unifiedClose(ref);
+                double ms=duration<double,std::milli>(steady_clock::now()-start).count();
+                printf("watchdog: skipped=%d phase=%u close=%.3f ms\n",skipped,info[3],ms);
+                for(int j=0;j<300&&!weak.expired();j++)Sleep(5);
+                printf("async cleanup: %d\n",int(weak.expired()));
+                return weak.expired()&&skipped>30&&ms<100?0:26;
+            }
+            if(poll<0)return 21;
+            ctx->ClearRenderTargetView(color.Get(),bg);
+            auto rc=e->capture(z.Get(),v.Get(),W,H,0,0,W,H,false);
+            if(rc==2)skipped++;
+            if(!rc&&unifiedSubmit(e,sc.Get())!=1)return 22;
+            CHECK(sc->Present(0,0));
+            Sleep(8);
+        }
+        return 25;
+    }
+    if(argc>1){
+        Session* sr=nullptr;
+        wchar_t intel[MAX_PATH];GetFullPathNameW(L"..\\XeSS\\bin\\libxess.dll",MAX_PATH,intel,nullptr);
+        ComPtr<ID3D11Texture2D> low;
+        ComPtr<ID3D11ShaderResourceView> scene;
+        ComPtr<ID3D11RenderTargetView> sceneTarget;
+        if(xe){
+            td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;td.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+            CHECK(a->CreateTexture2D(&td,nullptr,&low));
+            CHECK(a->CreateShaderResourceView(low.Get(),nullptr,&scene));
+            CHECK(a->CreateRenderTargetView(low.Get(),nullptr,&sceneTarget));
+        }
+        bool bench=std::string_view(argv[1])=="bench";
+        for(int cycle=0;cycle<(bench?4:3);cycle++){
+            serialTest=bench&&(cycle==0||cycle==3);
+            for(auto& t:timings)t=0;
+            peakPending=0;
+            auto e=new Engine();
+            e->useIntel=std::string_view(argv[1])=="intel";
+            if(e->useIntel){
+                GetFullPathNameW(L"..\\XeSS\\bin\\libxess_fg.dll",MAX_PATH,path,nullptr);
+                for(int j=0;j<32;j+=5)if(j<16)e->camera[j]=e->camera[16+j]=1;
+            }
+            e->unified=true;e->window=makeComboWindow(window,RECT{0,0,W,H});
+            HWND out=e->window;
+            e->worker=std::thread([=]{e->run(a.Get(),path,W,H);});
+            int accepted=0,backpressure=0,lastBadge=-1;
+            while(!e->initialized&&!e->fault)Sleep(1);
+            benchStart=steady_clock::now();
+            auto timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+            for(int i=0;i<260;i++){
+                heartbeat=GetTickCount64();tick=i;stage=e->phase.load();
+                MSG m{};
+                while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
+                ctx->ClearRenderTargetView(color.Get(),bg);
+                ctx->ClearRenderTargetView(motion.Get(),bg);
+                if(xe){
+                    ctx->ClearRenderTargetView(sceneTarget.Get(),bg);
+                    ctx->OMSetRenderTargets(1,color.GetAddressOf(),nullptr);
+                    ctx->PSSetShaderResources(0,1,scene.GetAddressOf());
+                    int status=replaceSpatial(&sr,intel,z.Get(),v.Get(),back.Get(),1280,720,i==0);
+                    if(status==1){Sleep(10);--i;continue;}
+                    if(status==2){Sleep(3);continue;}
+                    if(status){printf("spatial failed %d\n",status);return 51;}
+                }
+                auto rc=e->capture(z.Get(),v.Get(),xe?1280:W,xe?720:H,0,0,W,H,i==180);
+                if(rc<0){printf("failed %d %x phase %d\n",rc,detail(e),stage.load());return 16;}
+                if(rc==0){
+                    if((bench||cycle!=1)&&e->saveScene(sc.Get())!=1)return 17;
+                    if(cycle!=1){
+                        lastBadge=i;
+                        D3D11_RECT badge{64+i,32,100+i,56};
+                        float panel[]={.6f,.4f,.2f,1};
+                        ctx1->ClearView(color.Get(),panel,&badge,1);
+                    }
+                    if(e->enqueue(sc.Get())!=1)return 18;
+                    accepted++;
+                }else if(rc==2)backpressure++;
+                CHECK(sc->Present(0,0));
+                if(!bench)Sleep(i%7==0?1:10);
+                else {
+                    auto goal=benchStart+milliseconds((i+1)*10-(i%4==0?5:0));
+                    LARGE_INTEGER due{};
+                    due.QuadPart=duration_cast<nanoseconds>(steady_clock::now()-goal).count()/100;
+                    if(due.QuadPart<0&&SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))WaitForSingleObject(timer,30);
+                }
+            }
+            while((e->busy||e->rendering)&&!e->fault)Sleep(1);
+            CloseHandle(timer);
+            if(!accepted)return 38;
+            if(lastBadge>=0){
+                D3D11_TEXTURE2D_DESC rd{};e->work[3].image->GetDesc(&rd);
+                rd.BindFlags=rd.MiscFlags=0;rd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;rd.Usage=D3D11_USAGE_STAGING;
+                ComPtr<ID3D11Texture2D> read;CHECK(a->CreateTexture2D(&rd,nullptr,&read));
+                ctx->CopyResource(read.Get(),e->work[3].image.Get());
+                D3D11_MAPPED_SUBRESOURCE mapped{};CHECK(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&mapped));
+                int errors=0;
+                for(int y=0;y<80;y++)for(int x=0;x<500;x++){
+                    auto p=(unsigned char*)mapped.pData+y*mapped.RowPitch+x*4;
+                    bool inside=x>=64+lastBadge&&x<100+lastBadge&&y>=32&&y<56;
+                    if(inside?(p[0]!=153||p[1]!=102||p[2]!=51||p[3]!=255):p[3]!=0)errors++;
+                }
+                ctx->Unmap(read.Get(),0);
+                printf("UI mask %d/40000 incorrect\n",errors);
+                if(errors)return 39;
+            }
+            std::sort(gpuLatency,gpuLatency+accepted);
+            printf("enqueue-to-GPU P50 %.2f P95 %.2f ms, peak pending estimate %u\n",gpuLatency[accepted/2],gpuLatency[accepted*95/100],peakPending);
+            printf("%s record/input/present/gpu/drain ms",serialTest?"serial":"pipeline");
+            for(double t:timings)printf(" %.3f",t/accepted);
+            printf("\n");
+            printf("unified %d accepted %d real %u generated %u presents %u backpressure %d fault %d\n",cycle,accepted,e->realCount.load(),e->generatedCount.load(),e->displayCount.load(),backpressure,e->fault.load());
+            bool ok=accepted>70&&e->realCount==accepted&&e->generatedCount>accepted*0.8&&e->displayCount>accepted*1.8&&!e->fault;
+            stage=10;release(e);DestroyWindow(out);
+            if(!ok)return 19;
+        }
+        closeXe(sr);
+        return 0;
+    }
+    int passes=0;
+    for(int round=0;round<4;++round){
+        Engine* e=nullptr;
+        Borderless b;
+        presents=0;
+        int count=0;
+        for(int i=0;i<180;i++){
+            heartbeat=GetTickCount64();tick=i;stage=1;
+            MSG m{};
+            while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
+            if(i==(round%2==0?0:70)){
+                stage=2;
+                CHECK(b.init(sc.Get(),d,{0,0,1920,1080}));
+                output=&b;
+            }
+            ctx->ClearRenderTargetView(color.Get(),bg);
+            ctx->ClearRenderTargetView(motion.Get(),bg);
+            stage=3;
+            auto rc=capture(&e,path,z.Get(),v.Get(),W,H,0,0,W,H,i==115);
+            if(rc<0){printf("capture %d %x\n",rc,detail(e));return 3;}
+            if(!rc&&saveScene(e,sc.Get())!=1)return 4;
+            stage=4;
+            rc=e->present(sc.Get(),true);
+            if(rc<0){printf("present %d %x\n",rc,detail(e));return 5;}
+            if(rc==2)count++;
+            simulateUiPresent();
+            stage=8;
+            CHECK(sc->Present(0,0));
+            stage=9;
+            Sleep(7);
+        }
+        stage=10;
+        printf("round %d pairs %d flip presents %u\n",round,count,presents);
+        if(count>=60&&presents>130)passes++;
+        output=nullptr;release(e);stage=11;
+    }
+    printf("completed %d/4\n",passes);
+    return passes==4?0:12;
+}

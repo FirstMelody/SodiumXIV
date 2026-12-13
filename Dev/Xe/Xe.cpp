@@ -1,0 +1,258 @@
+#include <windows.h>
+#include <d3d11_4.h>
+#include <d3d12.h>
+#include <d3dcompiler.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <atomic>
+#include <memory>
+#include <cmath>
+#include <string>
+#include <thread>
+#include "../obj/XeSS/inc/xess/xess_d3d12.h"
+using Microsoft::WRL::ComPtr;
+#define API extern "C" __declspec(dllexport)
+#define HR(call) do{auto code=(call);if(FAILED(code))return -__LINE__;}while(0)
+#define XE(call) do{auto code=(call);if(code<0)return -1000+int(code);}while(0)
+API int adapterInfo(IDXGISwapChain* chain,DXGI_ADAPTER_DESC* info){
+    ComPtr<IDXGIDevice> dev;ComPtr<IDXGIAdapter> gpu;
+    if(!chain||!info)return -1;
+    HR(chain->GetDevice(IID_PPV_ARGS(&dev)));HR(dev->GetAdapter(&gpu));HR(gpu->GetDesc(info));return 0;
+}
+struct SharedImage {
+    ComPtr<ID3D11Texture2D> tex;
+    ComPtr<ID3D12Resource> res;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    ComPtr<ID3D11UnorderedAccessView> uav;
+};
+struct Layout{
+    UINT W,H,w,h;
+    DXGI_FORMAT color,out;
+    xess_quality_settings_t quality;
+    bool operator==(const Layout&)const=default;
+};
+struct Xe{
+    Layout size{};
+    ComPtr<ID3D11Device5> dev;
+    ComPtr<ID3D11DeviceContext4> ctx;
+    ComPtr<ID3D12Device> gpu;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12GraphicsCommandList> cmd;
+    ComPtr<ID3D12CommandAllocator> slot[3];
+    ComPtr<ID3D12Fence> timeline;
+    ComPtr<ID3D11Fence> sync;
+    SharedImage image[4];
+    ComPtr<ID3D11Texture2D> src,z,dest;
+    ComPtr<ID3D11CommandList> prepare,finish;
+    HMODULE dll{};
+    xess_context_handle_t model{};
+    decltype(&xessD3D12Execute) execute{};
+    decltype(&xessDestroyContext) destroy{};
+    decltype(&xessSetVelocityScale) setScale{};
+    UINT64 frame{};
+    UINT prevW{},prevH{};
+    float vx{},vy{};
+    bool discontinuity=true;
+    std::atomic<int> status{1};
+    std::wstring path;
+    ~Xe(){
+        if(frame&&timeline&&timeline->GetCompletedValue()<frame*2){
+            HANDLE ev=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+            if(ev&&SUCCEEDED(timeline->SetEventOnCompletion(frame*2,ev)))WaitForSingleObject(ev,INFINITE);
+            if(ev)CloseHandle(ev);
+        }
+        if(model&&destroy)destroy(model);
+        if(dll)FreeLibrary(dll);
+    }
+    int init(){
+        dll=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if(!dll)return -__LINE__;
+        decltype(&xessD3D12CreateContext) create{};
+        decltype(&xessD3D12Init) setup{};
+#define FN(v,f) v=reinterpret_cast<decltype(v)>(GetProcAddress(dll,#f));if(!v)return -__LINE__
+        FN(create,xessD3D12CreateContext);FN(setup,xessD3D12Init);FN(execute,xessD3D12Execute);
+        FN(destroy,xessDestroyContext);FN(setScale,xessSetVelocityScale);
+        ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> adapter;
+        HR(dev.As(&dx));HR(dx->GetAdapter(&adapter));
+        HR(D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&gpu)));
+        D3D12_COMMAND_QUEUE_DESC q{};HR(gpu->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)));
+        HR(gpu->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&timeline)));
+        HANDLE handle{};
+        HR(gpu->CreateSharedHandle(timeline.Get(),nullptr,GENERIC_ALL,nullptr,&handle));
+        auto hr=dev->OpenSharedFence(handle,IID_PPV_ARGS(&sync));CloseHandle(handle);HR(hr);
+        for(auto& a:slot)HR(gpu->CreateCommandAllocator(q.Type,IID_PPV_ARGS(&a)));
+        HR(gpu->CreateCommandList(0,q.Type,slot[0].Get(),nullptr,IID_PPV_ARGS(&cmd)));HR(cmd->Close());
+        XE(create(gpu.Get(),&model));
+        auto [W,H,w,h,color,out,quality]=size;
+        xess_d3d12_init_params_t settings{};
+        settings.outputResolution={W,H};
+        settings.qualitySetting=quality;
+        settings.initFlags=XESS_INIT_FLAG_INVERTED_DEPTH;
+        if(color==DXGI_FORMAT_R8G8B8A8_UNORM||color==DXGI_FORMAT_B8G8R8A8_UNORM)settings.initFlags|=XESS_INIT_FLAG_LDR_INPUT_COLOR;
+        XE(setup(model,&settings));
+        DXGI_FORMAT formats[]={DXGI_FORMAT_R16G16B16A16_FLOAT,DXGI_FORMAT_R16G16_FLOAT,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R16G16B16A16_FLOAT};
+        D3D11_TEXTURE2D_DESC d{};d.Width=w;d.Height=h;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+        d.MiscFlags=D3D11_RESOURCE_MISC_SHARED_NTHANDLE|D3D11_RESOURCE_MISC_SHARED;
+        for(int i=0;i<4;i++){
+            auto& a=image[i];d.Format=formats[i];if(i==3){d.Width=W;d.Height=H;}
+            HR(dev->CreateTexture2D(&d,nullptr,&a.tex));
+            HR(dev->CreateShaderResourceView(a.tex.Get(),nullptr,&a.srv));
+            HR(dev->CreateUnorderedAccessView(a.tex.Get(),nullptr,&a.uav));
+            ComPtr<IDXGIResource1> dxgi;HR(a.tex.As(&dxgi));
+            HR(dxgi->CreateSharedHandle(nullptr,DXGI_SHARED_RESOURCE_READ|DXGI_SHARED_RESOURCE_WRITE,nullptr,&handle));
+            hr=gpu->OpenSharedHandle(handle,IID_PPV_ARGS(&a.res));CloseHandle(handle);HR(hr);
+        }
+        d.MiscFlags=0;d.Format=out;HR(dev->CreateTexture2D(&d,nullptr,&dest));
+        d.Width=w;d.Height=h;d.Format=color;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        HR(dev->CreateTexture2D(&d,nullptr,&src));d.Format=DXGI_FORMAT_R24G8_TYPELESS;
+        HR(dev->CreateTexture2D(&d,nullptr,&z));
+        ComPtr<ID3D11ShaderResourceView> colorView,zView;
+        HR(dev->CreateShaderResourceView(src.Get(),nullptr,&colorView));
+        D3D11_SHADER_RESOURCE_VIEW_DESC vd{};vd.Format=DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+        vd.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;vd.Texture2D.MipLevels=1;
+        HR(dev->CreateShaderResourceView(z.Get(),&vd,&zView));
+        ComPtr<ID3D11UnorderedAccessView> result;HR(dev->CreateUnorderedAccessView(dest.Get(),nullptr,&result));
+        ComPtr<ID3D11DeviceContext> deferred;HR(dev->CreateDeferredContext(0,&deferred));
+        const char* shaders[]={
+            "Texture2D<float4> c:register(t0);Texture2D<float> z:register(t1);RWTexture2D<float4> o:register(u0);RWTexture2D<float> d:register(u1);[numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){o[p.xy]=c[p.xy];d[p.xy]=z[p.xy];}",
+            "Texture2D<float4> c:register(t0);RWTexture2D<float4> o:register(u0);[numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){o[p.xy]=float4(c[p.xy].rgb,1);}"};
+        for(int i=0;i<2;i++){
+            ComPtr<ID3DBlob> blob;ComPtr<ID3D11ComputeShader> shader;
+            HR(D3DCompile(shaders[i],strlen(shaders[i]),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&blob,nullptr));
+            HR(dev->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&shader));
+            deferred->CSSetShader(shader.Get(),nullptr,0);
+            ID3D11ShaderResourceView* in[]={i?image[3].srv.Get():colorView.Get(),zView.Get()};
+            ID3D11UnorderedAccessView* target[]={i?result.Get():image[0].uav.Get(),image[2].uav.Get()};
+            deferred->CSSetShaderResources(0,i?1:2,in);deferred->CSSetUnorderedAccessViews(0,i?1:2,target,nullptr);
+            deferred->Dispatch(((i?W:w)+7)/8,((i?H:h)+7)/8,1);
+            HR(deferred->FinishCommandList(FALSE,(i?finish:prepare).GetAddressOf()));
+        }
+        return 0;
+    }
+    int run(ID3D11Texture2D* color,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,ID3D11Texture2D* target,
+            UINT w,UINT h,float jx,float jy,float mx,float my,bool reset){
+        if(frame>=3&&timeline->GetCompletedValue()<(frame-2)*2){discontinuity=true;return 2;}
+        auto& a=slot[frame%3];HR(a->Reset());HR(cmd->Reset(a.Get(),nullptr));
+        if(mx!=vx||my!=vy){XE(setScale(model,mx,my));vx=mx;vy=my;}
+        D3D12_RESOURCE_BARRIER barriers[4]{};
+        for(int i=0;i<4;i++){
+            barriers[i].Transition={image[i].res.Get(),0,D3D12_RESOURCE_STATE_COMMON,
+                i==3?D3D12_RESOURCE_STATE_UNORDERED_ACCESS:D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+        }
+        cmd->ResourceBarrier(4,barriers);
+        xess_d3d12_execute_params_t p{};
+        p.pColorTexture=image[0].res.Get();p.pVelocityTexture=image[1].res.Get();
+        p.pDepthTexture=image[2].res.Get();p.pOutputTexture=image[3].res.Get();
+        p.inputWidth=w;p.inputHeight=h;p.jitterOffsetX=jx;p.jitterOffsetY=jy;
+        p.exposureScale=1.f;p.resetHistory=reset||discontinuity||prevW!=w||prevH!=h;
+        XE(execute(model,cmd.Get(),&p));
+        for(auto& b:barriers)std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
+        cmd->ResourceBarrier(4,barriers);HR(cmd->Close());
+        D3D11_BOX box{0,0,0,w,h,1};
+        ctx->CopySubresourceRegion(src.Get(),0,0,0,0,color,0,&box);
+        D3D11_TEXTURE2D_DESC zd{};depth->GetDesc(&zd);
+        if(zd.Width==size.w&&zd.Height==size.h&&zd.MipLevels==1)ctx->CopyResource(z.Get(),depth);
+        else ctx->CopySubresourceRegion(z.Get(),0,0,0,0,depth,0,zd.Width==w&&zd.Height==h?nullptr:&box);
+        ctx->CopySubresourceRegion(image[1].tex.Get(),0,0,0,0,velocity,0,&box);
+        ctx->ExecuteCommandList(prepare.Get(),TRUE);
+        const auto value=(frame+1)*2;
+        HR(ctx->Signal(sync.Get(),value-1));ctx->Flush();
+        HR(queue->Wait(timeline.Get(),value-1));
+        ID3D12CommandList* list[]={cmd.Get()};queue->ExecuteCommandLists(1,list);
+        HR(queue->Signal(timeline.Get(),value));++frame;
+        HR(ctx->Wait(sync.Get(),value));
+        ctx->ExecuteCommandList(finish.Get(),TRUE);
+        ctx->CopyResource(target,dest.Get());
+        prevW=w;prevH=h;discontinuity=false;
+        return 0;
+    }
+};
+
+struct Session:Xe{
+    HMODULE owner{};
+    HANDLE stop=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    ~Session(){if(stop)CloseHandle(stop);}
+    static DWORD WINAPI worker(void* raw){
+        auto s=static_cast<Session*>(raw);
+        auto dll=s->owner;
+        try{s->status=s->init();}catch(...){s->status=-900;}
+        WaitForSingleObject(s->stop,INFINITE);
+        delete s;
+        if(dll)FreeLibraryAndExitThread(dll,0);
+        return 0;
+    }
+};
+API void closeXe(Session* s){if(s)SetEvent(s->stop);}
+static bool allowed(DXGI_FORMAT f){
+    return f==DXGI_FORMAT_R16G16B16A16_FLOAT||f==DXGI_FORMAT_R11G11B10_FLOAT||f==DXGI_FORMAT_R8G8B8A8_UNORM||f==DXGI_FORMAT_R10G10B10A2_UNORM;
+}
+API int applyXe(Session** ref,const wchar_t* path,ID3D11Texture2D* color,ID3D11Texture2D* z,ID3D11Texture2D* motion,ID3D11Texture2D* dst,
+    UINT w,UINT h,float jx,float jy,float mx,float my,int cut){
+    try{
+        if(!ref||!path||!color||!z||!motion||!dst||!std::isfinite(mx)||!std::isfinite(my)||!std::isfinite(jx)||!std::isfinite(jy))return -2;
+        D3D11_TEXTURE2D_DESC c{},d{},v{},o{};
+        color->GetDesc(&c);z->GetDesc(&d);motion->GetDesc(&v);dst->GetDesc(&o);
+        if(!allowed(c.Format)||!allowed(o.Format)||o.MipLevels!=1||v.Format!=DXGI_FORMAT_R16G16_FLOAT||
+           (d.Format!=DXGI_FORMAT_R24G8_TYPELESS&&d.Format!=DXGI_FORMAT_D24_UNORM_S8_UINT))return -3;
+        if(w<128||h<72||o.Width>7680||o.Height>4320||std::abs(jx)>.501f||std::abs(jy)>.501f)return -4;
+        for(auto& desc:{c,d,v,o})if(desc.SampleDesc.Count!=1||desc.ArraySize!=1||desc.Width<w||desc.Height<h)return -5;
+        ComPtr<ID3D11Device> dev;dst->GetDevice(&dev);
+        for(auto* t:{color,z,motion}){ComPtr<ID3D11Device> a;t->GetDevice(&a);if(a.Get()!=dev.Get())return -6;}
+        // Dynamic subrect changes must not recreate the temporal history every frame.
+        auto quality=(*ref)?(*ref)->size.quality:
+            (w==o.Width&&h==o.Height?XESS_QUALITY_SETTING_AA:
+             w*100>=o.Width*63?XESS_QUALITY_SETTING_ULTRA_QUALITY:
+             w*100>=o.Width*55?XESS_QUALITY_SETTING_QUALITY:
+             w*100>=o.Width*43?XESS_QUALITY_SETTING_PERFORMANCE:XESS_QUALITY_SETTING_ULTRA_PERFORMANCE);
+        Layout layout{o.Width,o.Height,o.Width,o.Height,c.Format,o.Format,quality};
+        ComPtr<ID3D11Device5> current;HR(dev.As(&current));
+        if(*ref&&((*ref)->size!=layout||(*ref)->dev.Get()!=current.Get())){closeXe(*ref);*ref=nullptr;}
+        if(!*ref){
+            if(dev->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED)return -7;
+            auto s=std::make_unique<Session>();
+            s->path=path;s->size=layout;s->dev=current;
+            ComPtr<ID3D11DeviceContext> ctx;dev->GetImmediateContext(&ctx);HR(ctx.As(&s->ctx));
+            if(!s->stop)return -8;
+#ifndef XE_TEST
+            if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,reinterpret_cast<LPCWSTR>(&Session::worker),&s->owner))return -9;
+#endif
+            auto thread=CreateThread(nullptr,0,Session::worker,s.get(),0,nullptr);
+            if(!thread){if(s->owner)FreeLibrary(s->owner);return -10;}
+            CloseHandle(thread);*ref=s.release();return 1;
+        }
+        auto& s=**ref;
+        if(int code=s.status.load())return code;
+        int code=s.run(color,z,motion,dst,w,h,jx,jy,mx,my,cut!=0);
+        if(code<0)s.status=code;
+        return code;
+    }catch(...){return -900;}
+}
+
+// Called before the next render-target bind. Accept only a full-size colour
+// output fed by an actual render-size scene, never upscale a scaled backbuffer.
+API int replaceSpatial(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
+    ID3D11Texture2D* expected,UINT w,UINT h,int cut){
+    if(!depth||!velocity||!expected)return 3;
+    ComPtr<ID3D11Device> dev;expected->GetDevice(&dev);
+    ComPtr<ID3D11DeviceContext> ctx;dev->GetImmediateContext(&ctx);
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ctx->OMGetRenderTargets(1,&rtv,nullptr);if(!rtv)return 3;
+    ComPtr<ID3D11Resource> target;rtv->GetResource(&target);
+    if(target.Get()!=expected)return 3;
+    D3D11_TEXTURE2D_DESC out{};expected->GetDesc(&out);
+    if(w>out.Width||h>out.Height||!h||!w)return 3;
+    ComPtr<ID3D11ShaderResourceView> view;ctx->PSGetShaderResources(0,1,&view);
+    ComPtr<ID3D11Texture2D> color;
+    if(view){
+        ComPtr<ID3D11Resource> r;view->GetResource(&r);r.As(&color);
+        if(color){
+            D3D11_TEXTURE2D_DESC d{};color->GetDesc(&d);
+            if(d.Width!=w||d.Height!=h||!allowed(d.Format)||color.Get()==velocity)color.Reset();
+        }
+    }
+    if(w==out.Width&&h==out.Height)color=expected;
+    if(!color)return 3;
+    return applyXe(s,path,color.Get(),depth,velocity,expected,w,h,0,0,float(w),float(h),cut);
+}
