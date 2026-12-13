@@ -11,7 +11,15 @@ internal sealed class RuntimeManager
     internal const string NewHash="E6843252F58B0341A0D80F6A20BC0D840643EE95BC48C22CAC08745344577BB6";
     internal const string OldHash="02297BEEDD285E822D3A64F314CF00FAF378DCEC0EDC47FF0C4DD71B3A8C2F18";
     private static readonly HttpClient Http=DllUpdater.CreateClient();
+    internal const string XeHash="251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7";
+    internal const string XeFgHash="EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27";
+    internal const string XeLlHash="D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7";
     internal readonly Bundle Fsr,Intel;
+    internal Bundle? Missing(OutputMode mode)=>mode switch{
+        OutputMode.IntelFlip when !Intel.Installed=>Intel,
+        OutputMode.Flip or OutputMode.Fsr or OutputMode.FsrFlip when !Fsr.Installed=>Fsr,
+        _=>null
+    };
     internal RuntimeManager(string dir)
     {
         Fsr=new(Path.Combine(dir,"FSR"),"GPUOpen-LibrariesAndSDKs/FidelityFX-SDK","Kits/FidelityFX/signedbin/",[Amd]);
@@ -22,7 +30,9 @@ internal sealed class RuntimeManager
         private readonly string root,repo,prefix,pointer;
         private readonly string[] files;
         internal readonly string Current;
-        internal readonly string[] Versions;
+        internal volatile string[] Versions;
+        internal volatile bool Installed;
+        internal string Description=>IsIntel?"Intel · XeSS / XeFG / XeLL（约 96 MB）":"AMD · Flip / FSR FG（约 28 MB）";
         internal volatile string Status="待检查";
         internal volatile string Pending="";
         internal volatile bool Available,Busy;
@@ -42,12 +52,15 @@ internal sealed class RuntimeManager
                     Validate(candidate);
                     Current=candidate;
                 }
-            }catch(Exception ex){Status="回退内置版 · "+ex.Message;}
-            Versions=files.Select(f=>{
+            }catch(Exception ex){Status="回退本地兼容版 · "+ex.Message;}
+            Versions=ReadVersions();
+            Installed=!Versions.Contains("缺失");
+            if(!Installed)Status="未安装";
+        }
+        private string[] ReadVersions()=>files.Select(f=>{
                 string file=Path.Combine(Current,f);
                 return File.Exists(file)?FileVersionInfo.GetVersionInfo(file).FileVersion??"未知":"缺失";
             }).ToArray();
-        }
         private static string Hash(string file){
             using var s=File.OpenRead(file);
             return Convert.ToHexString(SHA256.HashData(s));
@@ -91,20 +104,20 @@ internal sealed class RuntimeManager
         }
         internal void Check()=>Run(async()=>{
             Status="检查中";Available=false;
-            var api="https://api.github.com/repos/"+repo;
-            using var release=JsonDocument.Parse(await Http.GetStringAsync(api+"/releases/latest"));
-            tag=release.RootElement.GetProperty("tag_name").GetString()!;
-            _=Version.Parse(tag.TrimStart('v'));
-            using var tree=JsonDocument.Parse(await Http.GetStringAsync(api+"/git/trees/"+tag+"?recursive=1"));
-            var entries=tree.RootElement.GetProperty("tree").EnumerateArray().ToArray();
-            blobs=files.Select(f=>entries.Single(e=>e.GetProperty("path").GetString()==prefix+f).GetProperty("sha").GetString()!).ToArray();
-            Available=files.Where((f,i)=>!File.Exists(Path.Combine(Current,f))||Blob(Path.Combine(Current,f))!=blobs[i]).Any();
-            Status=Available?"有更新 "+tag:"最新";
+            var (release,offline)=await GitHubMetadata.Get(Http,root,repo,CancellationToken.None);
+            tag=release.Tag;
+            blobs=files.Select(f=>release.Files[f].Sha).ToArray();
+            if(offline){Status="离线清单";return;}
+            Available=Installed&&files.Where((f,i)=>!File.Exists(Path.Combine(Current,f))||Blob(Path.Combine(Current,f))!=blobs[i]).Any();
+            Status=!Installed?"未安装":Available?"有更新 "+tag:"最新";
         });
         internal void Select(string folder)=>Run(()=>{Activate(folder);return Task.CompletedTask;});
         private void Activate(string folder)
         {
-            if(folder==root)File.Delete(pointer);
+            if(folder==root){
+                if(!files.All(f=>File.Exists(Path.Combine(root,f))))throw new IOException("请先下载兼容版");
+                File.Delete(pointer);
+            }
             else{
                 Validate(folder);
                 Directory.CreateDirectory(root);
@@ -114,6 +127,49 @@ internal sealed class RuntimeManager
             }
             Pending=folder==Current?"":folder;
             Status=Pending==""?"待检查":"重启游戏后生效";
+        }
+        // First install uses fixed vendor URLs and locally pinned hashes.
+        // It remains available even when github.com API requests are throttled.
+        internal void InstallCompatible()=>Run(()=>InstallPinned(Http));
+        private async Task InstallPinned(HttpClient client){
+            string revision=IsIntel?"de0fb9c1c510661c571164e1418ceca8101dab69":"v2.4.0";
+            string[] hashes=IsIntel?[XeHash,XeFgHash,XeLlHash]:[NewHash];
+            var temp=Path.Combine(root,"install-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            try{
+                for(int i=0;i<files.Length;i++){
+                    string name=files[i],target=Path.Combine(root,name);
+                    if(File.Exists(target)&&Hash(target)==hashes[i])continue;
+                    string path=Path.Combine(temp,name);
+                    Status=$"下载 {i+1}/{files.Length} · {name}";
+                    using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(5));
+                    using var response=await client.GetAsync($"https://raw.githubusercontent.com/{repo}/{revision}/{prefix}{name}",HttpCompletionOption.ResponseHeadersRead,timeout.Token);
+                    response.EnsureSuccessStatusCode();
+                    await using(var input=await response.Content.ReadAsStreamAsync(timeout.Token))
+                    await using(var output=File.Create(path)){
+                        var buffer=new byte[65536];
+                        for(int n;(n=await input.ReadAsync(buffer,timeout.Token))>0;){
+                            if(output.Length+n>100*1024*1024)throw new IOException("文件大小异常");
+                            await output.WriteAsync(buffer.AsMemory(0,n),timeout.Token);
+                            Status=$"下载 {i+1}/{files.Length} · {output.Length/1048576.0:F1} MB";
+                        }
+                    }
+                    Status="正在校验 "+name;
+                    if(Hash(path)!=hashes[i])throw new IOException(name+" SHA-256 校验失败");
+                    DllUpdater.VerifySignature(path,!IsIntel,IsIntel);
+                }
+                foreach(var name in files){
+                    string path=Path.Combine(temp,name);
+                    if(File.Exists(path))File.Move(path,Path.Combine(root,name),true);
+                }
+                Activate(root);
+                if(Current==root){
+                    Versions=ReadVersions();
+                    Installed=true;
+                    Available=false;
+                    Status="已安装兼容版";
+                }
+            }finally{if(Directory.Exists(temp))Directory.Delete(temp,true);}
         }
         internal void Install()=>Run(async()=>{
             if(!Available)return;

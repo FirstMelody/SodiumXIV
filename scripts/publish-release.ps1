@@ -21,6 +21,9 @@ if ($entries.Count -ne 1 -or $entries[0].InternalName -ne 'SodiumXIV' -or
 }
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try {
+    if($archive.Entries | Where-Object Name -In @('amd_fidelityfx_framegeneration_dx12.dll','nvngx_dlss.dll','libxess.dll','libxess_fg.dll','libxell.dll')){
+        throw 'Vendor runtimes must be installed separately.'
+    }
     $reader = [IO.StreamReader]::new($archive.GetEntry('SodiumXIV.json').Open())
     try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
     if ($manifest.InternalName -cne 'SodiumXIV' -or $manifest.AssemblyVersion -cne $version.ToString() -or

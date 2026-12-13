@@ -49,9 +49,9 @@ internal sealed unsafe partial class FrameGeneration
         if(Combined||Flip||Enabled||session!=0||engine!=0)return;
         intelCheck=Task.Run(()=>{
             var file=Path.Combine(Runtimes.Intel.Current,"libxess_fg.dll");
-            VerifyXe(file,Runtimes.Intel.Expected(file,"EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27"));
+            VerifyXe(file,Runtimes.Intel.Expected(file,RuntimeManager.XeFgHash));
             var ll=Path.Combine(Runtimes.Intel.Current,"libxell.dll");
-            VerifyXe(ll,Runtimes.Intel.Expected(ll,"D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7"));
+            VerifyXe(ll,Runtimes.Intel.Expected(ll,RuntimeManager.XeLlHash));
             return file;
         });
         IntelActive=true;

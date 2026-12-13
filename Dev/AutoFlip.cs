@@ -71,11 +71,14 @@ internal sealed unsafe partial class FrameGeneration
     private bool CanAutoFlip(Configuration config)=>!autoFlipDone&&config.PreferFlip&&!Changing&&ActiveMode==OutputMode.Native;
     internal void AutoFlip(Configuration config,bool exclusive){
         if(!autoFlipDone&&!config.UseAutomaticOutput&&!config.PreferFlip){
+            if(config.PreferGeneration&&!Runtimes.Fsr.Installed)return;
             autoFlipDone=true;
             if(config.PreferGeneration&&!CaptureConflict)RequestMode(OutputMode.Fsr);
             return;
         }
         if(!CanAutoFlip(config))return;
+        var desired=config.UseAutomaticOutput||CaptureConflict?OutputMode.Flip:OutputSettings.SavedMode(config);
+        if(Runtimes.Missing(desired)!=null)return;
         long now=Environment.TickCount64;
         if(now<nextFlipProbe)return;
         nextFlipProbe=now+250;

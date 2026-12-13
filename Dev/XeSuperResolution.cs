@@ -7,7 +7,7 @@ namespace FramePerfect;
 
 internal sealed unsafe partial class FrameGeneration
 {
-    private const string IntelHash="251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7";
+    private const string IntelHash=RuntimeManager.XeHash;
     private delegate* unmanaged<void*,DXGI_ADAPTER_DESC*,int> adapterInfo;
     private delegate* unmanaged<nint*,char*,void*,void*,void*,void*,uint,uint,float,float,float,float,int,int> applyXe;
     private delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int> spatial;
@@ -157,10 +157,14 @@ internal sealed unsafe partial class FrameGeneration
             if(!Rtx&&routedDlss)RestoreRoute();
             currentChannel=graphics->GraphicsRezoUpscaleType;
             bool want=ChooseXe(manual,Rtx,currentChannel);
+            if(want&&!Runtimes.Intel.Installed){
+                XeStatus="需要安装 Intel 运行库，请前往「运行库与状态」";
+                return;
+            }
             if(want&&xePath.Length==0){
                 if(verifiedRuntime==null){
                     var file=Path.Combine(Runtimes.Intel.Current,"libxess.dll");
-                    if(!File.Exists(file))throw new IOException("缺少 XeSS 运行库 libxess.dll · 请重新安装插件");
+                    if(!File.Exists(file))throw new IOException("缺少 libxess.dll · 请在运行库页安装 Intel 组件");
                     verifiedRuntime=Task.Run(()=>{VerifyXe(file,Runtimes.Intel.Expected(file,IntelHash));return file;});
                 }
                 if(!verifiedRuntime.IsCompleted){XeStatus="正在校验 Intel XeSS";return;}

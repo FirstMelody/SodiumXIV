@@ -36,6 +36,9 @@ public sealed partial class Plugin
         }
         outputDraft=null;
         bool test=action is "combo" or "xefg";
+        if(fg.Runtimes.Missing(mode.Value)!=null){
+            visible=true;page=2;Refresh();return;
+        }
         fg.RequestMode(mode.Value,test);
         if(!test&&fg.SelectedMode==mode.Value){
             OutputSettings.Read(quality,mode.Value).Write(quality);
@@ -250,6 +253,12 @@ public sealed partial class Plugin
             if(ImGui.Button("恢复无边框"))trial.Request();
             ImGui.SameLine();
             ImGui.TextColored(Warn,"启用 Flip 前请先退出独占全屏");
+            return;
+        }
+        if(gen.Runtimes.Missing(draft.Mode) is {} missing){
+            if(Primary("安装运行库",7)){page=2;Refresh();}
+            ImGui.SameLine();
+            ImGui.TextColored(Warn,missing.Description);
             return;
         }
         if(gen.CaptureConflict&&draft.Generation){

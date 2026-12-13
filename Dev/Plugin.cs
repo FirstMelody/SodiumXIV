@@ -25,16 +25,31 @@ public sealed partial class Plugin : IDalamudPlugin
     private string modules = "", original = "", saved = "", error = "";
     private volatile bool busy, changed;
     private volatile string message = "";
-    private void Install(string path, string version)
+    private const string RestartKey="SodiumXIV.DlssRestart";
+    private volatile bool restartNotice;
+    private void Install(string? path, string version)
     {
         if (busy || cache.Busy) return;
         confirmRestore=false;
         busy = true;
-        message = "正在验证签名并备份游戏文件…";
-        _ = Task.Run(() =>
+        message = "正在准备 DLSS…";
+        _ = Task.Run(async () =>
         {
-            try { message = runtime.Swap(path,version); changed = true; }
-            catch(Exception e) { message = "操作失败 · " + e.Message; }
+            try {
+                var source=path??await cache.Download(version);
+                message="正在验证签名并备份游戏文件…";
+                var result=runtime.Swap(source,version,path==null);
+                message=result.Message;
+                if(result.Replaced){
+                    AppDomain.CurrentDomain.SetData(RestartKey,version);
+                    changed=true;
+                    restartNotice=true;
+                }
+            }
+            catch(Exception e) {
+                if(path==null)cache.State="";
+                message = "操作失败 · " + e.Message;
+            }
             finally { scanRequested=true; busy = false; }
             Write(message);
         });
@@ -48,7 +63,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private string chainInfo = "";
     private long nextChainRead;
     private string[] versions = [];
-    private bool wasBusy;
+
 
     public Plugin(IDalamudPluginInterface pi, Dalamud.Plugin.Services.ICommandManager commands, Dalamud.Plugin.Services.IGameConfig config, Dalamud.Plugin.Services.IFramework framework)
     {
@@ -79,7 +94,7 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         Write($"SodiumXIV {BuildVersion} · 本地运行库模式 · 禁用自动全屏切换");
         InitQuality(dir);
-        CheckLibraries();
+        changed=AppDomain.CurrentDomain.GetData(RestartKey) is string;
         if(resume.HasValue)dlss?.Resume(resume.Value);
         Refresh();
         commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
@@ -113,6 +128,7 @@ public sealed partial class Plugin : IDalamudPlugin
             if(done.IsCompletedSuccessfully){
                 var data=done.Result;
                 original=data.Installed;
+                librariesScanned=true;
                 saved=data.Backup;
                 var previous=versions.ElementAtOrDefault(selectedVersion);
                 versions=data.Versions;
@@ -156,6 +172,14 @@ public sealed partial class Plugin : IDalamudPlugin
             catch (Exception e) { chainInfo = "DXGI 查询失败 · " + e.Message; }
         }
         DrawHud();
+        if(!promptChecked&&librariesScanned&&fg is {AdapterReady:true}){
+            promptChecked=true;
+            offerDlss=wantDlss=!quality.DlssPromptSeen&&fg.Rtx&&DllUpdater.NeedsUpgrade(original,DllUpdater.Compatible);
+            wantIntel=!fg.Rtx;
+            offerRuntimes=offerDlss||(!quality.RuntimePromptSeen&&(!fg.Runtimes.Fsr.Installed||!fg.Runtimes.Intel.Installed));
+        }
+        if(restartNotice)DrawRestartNotice();
+        if(offerRuntimes&&fg!=null)DrawRuntimePrompt(fg.Runtimes);
         if (!visible) return;
         DrawWindow();
     }
@@ -176,20 +200,85 @@ public sealed partial class Plugin : IDalamudPlugin
         ImGui.TextWrapped(modules==""?"未发现 DLSS 模块":modules);
     }
 
+    private void DrawRestartNotice(){
+        bool open=true;
+        ImGui.SetNextWindowSize(new System.Numerics.Vector2(26*Em,0),ImGuiCond.Always);
+        bool draw=ImGui.Begin("SodiumXIV · 请重启游戏###SodiumXIV.DlssRestart",ref open,
+            ImGuiWindowFlags.AlwaysAutoResize|ImGuiWindowFlags.NoCollapse);
+        try{
+            if(draw){
+                ImGui.TextWrapped("DLSS 文件已更换。请完全退出《最终幻想 XIV》并重新启动游戏，新的版本才会生效。仅重载插件无效。");
+                if(Primary("我知道了"))open=false;
+            }
+        }finally{ImGui.End();}
+        if(!open)restartNotice=false;
+    }
+
+    private bool offerRuntimes,checkedLibraries,librariesScanned,promptChecked,offerDlss;
+    private bool wantDlss,wantFsr=true,wantIntel;
+    private void DrawRuntimePrompt(RuntimeManager manager){
+        ImGui.SetNextWindowSize(new System.Numerics.Vector2(30*Em,0),ImGuiCond.Always);
+        bool open=true;
+        bool draw=ImGui.Begin("SodiumXIV · 安装运行库###SodiumXIV.RuntimePrompt",ref open,
+            ImGuiWindowFlags.AlwaysAutoResize|ImGuiWindowFlags.NoCollapse|ImGuiWindowFlags.NoFocusOnAppearing);
+        try{
+            if(draw){
+                ImGui.TextWrapped("已按显卡推荐组件。下载后会校验文件哈希和厂商签名。");
+                if(offerDlss){
+                    Switch($"DLSS · {original} → {DllUpdater.Compatible}（约 56 MB）",ref wantDlss);
+                    if(wantDlss){
+                        ImGui.TextWrapped("将备份并覆盖游戏目录中的 nvngx_dlss.dll。");
+                        ImGui.TextColored(Warn,"安装后请完全退出并重启游戏。");
+                    }
+                }
+                var amd=manager.Fsr;
+                var intel=manager.Intel;
+                if(!amd.Installed)Switch(amd.Description,ref wantFsr);
+                if(!intel.Installed)Switch(intel.Description,ref wantIntel);
+                ImGui.Separator();
+                bool installAmd=wantFsr&&!amd.Installed,installIntel=wantIntel&&!intel.Installed;
+                if((wantDlss||installAmd||installIntel)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy){
+                    if(Primary("下载并安装")){
+                        if(wantDlss)Install(null,DllUpdater.Compatible);
+                        if(installAmd)amd.InstallCompatible();
+                        if(installIntel)intel.InstallCompatible();
+                        visible=true;page=2;Refresh();
+                        open=false;
+                    }
+                    ImGui.SameLine();
+                }
+                if(ImGui.Button("稍后再说"))open=false;
+                ImGui.TextWrapped("稍后可在「运行库与状态」中安装或更新。");
+            }
+        }finally{ImGui.End();}
+        if(!open){
+            offerRuntimes=false;
+            quality.RuntimePromptSeen=true;
+            if(offerDlss)quality.DlssPromptSeen=true;
+            quality.Save();
+        }
+    }
+
     private int selectedVersion;
     private bool confirmRestore;
     private void DrawLibrary()
     {
         Section("运行库");
+        if(changed)ImGui.TextColored(Warn,"DLSS 已更换，请完全退出并重启游戏。");
         var manager=fg?.Runtimes;
         if(!busy&&!cache.Busy&&manager?.Fsr.Busy!=true&&manager?.Intel.Busy!=true){
+            if(!checkedLibraries&&!offerRuntimes){checkedLibraries=true;CheckLibraries(false);}
             if(Primary("检查全部"))CheckLibraries();
         }else ImGui.TextColored(Subtle,"正在处理运行库…");
+        ImGui.TextColored(Subtle,"运行库版本清单缓存 6 小时");
         Row("DLSS");
         ImGui.TextUnformatted(original==""?"未安装":original);
         ImGui.SameLine(Em*18);
-        ImGui.TextColored(Subtle,changed?"待重启":cache.Busy?"检查中":cache.LatestVersion==original&&original!=""?"最新":
+        ImGui.TextColored(Subtle,changed?"待重启":cache.Busy?"检查中":cache.State.StartsWith("操作失败")?"检查失败":cache.Offline?"离线清单":cache.LatestVersion==original&&original!=""?"最新":
             cache.LatestVersion!=""?"官方 "+cache.LatestVersion:"查看详情");
+        if(busy)ImGui.TextWrapped(cache.State.StartsWith("正在")?cache.State:message);
+        else if(message.StartsWith("操作失败"))ImGui.TextWrapped(message);
+        else if(cache.State.StartsWith("操作失败"))ImGui.TextWrapped(cache.State);
         if(manager!=null){
             DrawBundle(manager.Fsr,["FSR FG"]);
             DrawBundle(manager.Intel,["XeSS","XeFG","XeLL"]);
@@ -199,11 +288,12 @@ public sealed partial class Plugin : IDalamudPlugin
         if(log.Failure is {} failure)ImGui.TextWrapped("日志写入失败 · "+failure);
         DrawRuntimeStatus();
     }
-    private void CheckLibraries()
+    private void CheckLibraries(bool all=true)
     {
-        cache.Fetch(false);
-        fg?.Runtimes.Fsr.Check();
-        fg?.Runtimes.Intel.Check();
+        cache.Fetch();
+        if(fg==null)return;
+        if(all||fg.Runtimes.Fsr.Installed)fg.Runtimes.Fsr.Check();
+        if(all||fg.Runtimes.Intel.Installed)fg.Runtimes.Intel.Check();
     }
     private void DrawBundle(RuntimeManager.Bundle bundle,ReadOnlySpan<string> labels)
     {
@@ -217,6 +307,12 @@ public sealed partial class Plugin : IDalamudPlugin
                     bundle.Status.StartsWith("失败")?"检查失败":bundle.Status);
             }
             if(bundle.Status.StartsWith("失败"))ImGui.TextWrapped(bundle.Status);
+            if(!bundle.Installed){
+                ImGui.TextWrapped(bundle.Description);
+                if(!bundle.Busy&&ImGui.Button("下载并安装兼容版"))bundle.InstallCompatible();
+                if(bundle.Status.StartsWith("失败"))ImGui.TextWrapped("兼容版直接从厂商仓库下载，可稍后重试。");
+                return;
+            }
             if(ImGui.TreeNode(labels.Length==1?"管理 FSR FG":"管理 Intel 运行库")){
                 try{
                     if(bundle.Busy)return;
@@ -230,8 +326,8 @@ public sealed partial class Plugin : IDalamudPlugin
                         if(ImGui.Button("下载并安装新版"))bundle.Install();
                     }
                     if(bundle.Current!=bundle.Default){
-                        if(ImGui.Button("恢复内置兼容版"))bundle.Select(bundle.Default);
-                    }else ImGui.TextColored(Subtle,"当前使用内置兼容版");
+                        if(ImGui.Button("恢复兼容版"))bundle.InstallCompatible();
+                    }else ImGui.TextColored(Subtle,"当前使用兼容版");
                     if(labels.Length==1&&bundle.Current!=bundle.Previous&&Directory.Exists(bundle.Previous)&&ImGui.Button("回退至 4.0.1.2740"))
                         bundle.Select(bundle.Previous);
                     if(labels.Length>1)ImGui.TextWrapped("XeSS、XeFG 和 XeLL 随同一个 SDK 更新。");
@@ -246,11 +342,13 @@ public sealed partial class Plugin : IDalamudPlugin
         ImGui.SameLine();
         ImGui.TextColored(Subtle,"   首次备份  "+(saved==""?"无":saved));
         if(!busy&&!cache.Busy){
-            if(wasBusy){Refresh();wasBusy=false;selectedVersion=0;}
-            if(Primary("检查更新"))cache.Fetch(false);
+            if(Primary("检查更新"))cache.Fetch();
             ImGui.SameLine();
-            if(ImGui.Button("下载最新版")){cache.Fetch(true);wasBusy=true;}
-            ImGui.SameLine();
+            var target=DllUpdater.NeedsUpgrade(DllUpdater.Compatible,cache.LatestVersion)?cache.LatestVersion:DllUpdater.Compatible;
+            if(DllUpdater.NeedsUpgrade(original,target)){
+                if(ImGui.Button($"备份并安装 {target}"))Install(null,target);
+                ImGui.SameLine();
+            }
             if(ImGui.Button("刷新本地"))Refresh();
             if(versions.Length>1 || versions.Length==1&&versions[0]!=original){
                 selectedVersion=Math.Clamp(selectedVersion,0,versions.Length-1);

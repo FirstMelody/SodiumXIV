@@ -33,7 +33,6 @@ if ((Get-FileHash (Join-Path $native $amd)).Hash -ne 'E6843252F58B0341A0D80F6A20
 $fgHash = (Get-FileHash (Join-Path $native 'FpFg.dll')).Hash
 $fg = Join-Path $stage 'FSR'
 New-Item -ItemType Directory -Force $fg | Out-Null
-Copy-Item (Join-Path $native $amd) $fg
 Copy-Item (Join-Path $native 'FpFg.dll') (Join-Path $fg "$fgHash.dll")
 Set-Content (Join-Path $fg 'bridge.sha256') $fgHash
 
@@ -43,7 +42,6 @@ if ((Get-FileHash $xeDll).Hash -ne '251659DD84A3E84DE67C886A4186E01F3ECA49B00641
 $xeHash = (Get-FileHash (Join-Path $xe 'FpXe.dll')).Hash
 $xeDest = Join-Path $stage 'XeSS'
 New-Item -ItemType Directory -Force $xeDest | Out-Null
-Copy-Item $xeDll $xeDest
 Copy-Item (Join-Path $xe 'LICENSE.txt') $xeDest
 Copy-Item (Join-Path $xe 'FpXe.dll') (Join-Path $xeDest "$xeHash.dll")
 Set-Content (Join-Path $xeDest 'bridge.sha256') $xeHash
@@ -54,12 +52,13 @@ foreach($item in @{
 }.GetEnumerator()){
     $path=Join-Path "$xe\bin" $item.Key
     if((Get-FileHash $path).Hash -ne $item.Value){throw "Intel runtime mismatch"}
-    Copy-Item $path $xeDest
 }
 Copy-Item "$root\AMD-LICENSE.md" $fg
 Copy-Item "$root\..\assets\icon.png" $stage
 Copy-Item "$root\..\README.md" $stage
 $zip = Join-Path $root 'bin\Release\SodiumXIV.zip'
+$forbidden=@($amd,'nvngx_dlss.dll','libxess.dll','libxess_fg.dll','libxell.dll')
+if(Get-ChildItem $stage -Recurse -File | Where-Object Name -In $forbidden){throw "Vendor runtime found in plugin package"}
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
 "已打包 $zip（$([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB）"
 

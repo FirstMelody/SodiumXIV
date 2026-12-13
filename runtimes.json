@@ -1,0 +1,37 @@
+{
+  "NVIDIA/DLSS": {
+    "tag": "v310.9.16",
+    "files": {
+      "nvngx_dlss.dll": {
+        "sha": "23c4672e4a31ef303e8f98ff4f0d146bd1718ccf",
+        "size": 58956912
+      }
+    }
+  },
+  "GPUOpen-LibrariesAndSDKs/FidelityFX-SDK": {
+    "tag": "v2.4.0",
+    "files": {
+      "amd_fidelityfx_framegeneration_dx12.dll": {
+        "sha": "445674331676665f18b5acd1b3c8621629cb0e75",
+        "size": 29679376
+      }
+    }
+  },
+  "intel/xess": {
+    "tag": "v3.0.2",
+    "files": {
+      "libxess.dll": {
+        "sha": "548837c12b215d189884d54db0a480cd3bf2bfd1",
+        "size": 77795704
+      },
+      "libxess_fg.dll": {
+        "sha": "57a5da469d79e8dceea6af01961030219d391cdf",
+        "size": 22957432
+      },
+      "libxell.dll": {
+        "sha": "c321c6c6cd148dc614e6a339a27976ce0874d2e7",
+        "size": 415368
+      }
+    }
+  }
+}

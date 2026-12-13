@@ -7,9 +7,19 @@ foreach($name in 'Dalamud.Bindings.ImGui','FFXIVClientStructs','Dalamud'){
 $asm=[Reflection.Assembly]::LoadFrom("$PSScriptRoot\..\bin\Release\SodiumXIV.dll")
 $type=$asm.GetType("FramePerfect.FrameGeneration",$true)
 $static=[Reflection.BindingFlags]'NonPublic,Static'
+$upgrade=$asm.GetType('FramePerfect.DllUpdater',$true).GetMethod('NeedsUpgrade',$static)
+foreach($v in '310.6.0','310.9.16','311.0.0','','unknown'){
+    if($upgrade.Invoke($null,@($v,'310.9.16')) -ne ($v -eq '310.6.0')){throw "Unexpected DLSS upgrade decision for $v"}
+}
+'PASS: DLSS upgrade only for known older versions'
 $blob=$asm.GetType('FramePerfect.RuntimeManager+Bundle',$true).GetMethod('Blob',$static)
 $package="$PSScriptRoot\..\bin\Release\SodiumXIV"
-$actualHash=$blob.Invoke($null,@("$package\FSR\amd_fidelityfx_framegeneration_dx12.dll",[Threading.CancellationToken]::None))
+$fixture=Join-Path $PSScriptRoot '../obj/RuntimeFixture'
+New-Item -ItemType Directory -Force "$fixture/FSR","$fixture/XeSS"|Out-Null
+Copy-Item "$PSScriptRoot/../obj/FsrCheck/amd_fidelityfx_framegeneration_dx12.dll" "$fixture/FSR" -Force
+foreach($name in 'libxess.dll','libxess_fg.dll','libxell.dll'){Copy-Item "$PSScriptRoot/../obj/XeSS/bin/$name" "$fixture/XeSS" -Force}
+if(Get-ChildItem $package -Recurse -File|Where-Object Name -Match '^(amd_|libxe|nvngx_)'){throw 'Vendor binaries in plugin package'}
+$actualHash=$blob.Invoke($null,@("$fixture/FSR/amd_fidelityfx_framegeneration_dx12.dll",[Threading.CancellationToken]::None))
 if($actualHash -ne '445674331676665f18b5acd1b3c8621629cb0e75'){throw 'Streaming Git blob mismatch'}
 'PASS: streaming hash against AMD SDK v2.4.0'
 $modeType=$asm.GetType('FramePerfect.ReflexMode',$true)
@@ -32,6 +42,66 @@ foreach($case in @(@(0x10de,'NVIDIA GeForce RTX 3070 Laptop GPU',$true),@(0x10de
 $flags=[Reflection.BindingFlags]'NonPublic,Public,Instance'
 $ctor=$type.GetConstructors($flags)[0]
 $instance=$ctor.Invoke(@($PSScriptRoot,[Action[string]]{param($line) [Console]::WriteLine($line)}))
+$emptyRoot=[IO.Directory]::CreateTempSubdirectory('SodiumInstall-')
+$assets=$asm.GetType('FramePerfect.NativeAssets',$true).GetMethod('Ensure',$static)
+$assets.Invoke($null,@($emptyRoot.FullName,$package,[Action[string]]{param($line)}))
+foreach($folder in 'FSR','XeSS'){
+    $hash=(Get-Content "$($emptyRoot.FullName)/$folder/bridge.sha256" -Raw).Trim()
+    if((Get-FileHash "$($emptyRoot.FullName)/$folder/$hash.dll").Hash -ne $hash){throw 'Missing bridge'}
+}
+$managerType=$asm.GetType('FramePerfect.RuntimeManager',$true)
+$empty=$managerType.GetConstructors($flags)[0].Invoke(@($emptyRoot.FullName))
+$complete=$managerType.GetConstructors($flags)[0].Invoke(@([string]$fixture))
+$missing=$managerType.GetMethod('Missing',$flags)
+foreach($state in [Enum]::GetValues($asm.GetType('FramePerfect.OutputMode',$true))){
+    if(($null -ne $missing.Invoke($empty,@($state))) -ne ($state.ToString() -ne 'Native')){throw "Missing dependency not reported $state"}
+    if($missing.Invoke($complete,@($state))){throw "Existing runtime ignored $state"}
+}
+'PASS: bridge-only install, dependency detection, existing runtime reuse'
+if(!('SodiumTestHandler' -as [type])){
+    Add-Type -TypeDefinition @"
+using System;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+public class SodiumTestHandler:HttpMessageHandler{
+    public int Calls;
+    public string Index;
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage q,CancellationToken ct){
+        Calls++;
+        var r=new HttpResponseMessage(Calls==1?HttpStatusCode.OK:HttpStatusCode.TooManyRequests);
+        r.Content=new StringContent(Index);
+        r.Headers.RetryAfter=new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromMinutes(5));
+        return Task.FromResult(r);
+    }
+}
+"@
+}
+$handler=[SodiumTestHandler]::new()
+$client=[Net.Http.HttpClient]::new($handler)
+try{
+    $get=$asm.GetType('FramePerfect.GitHubMetadata',$true).GetMethod('Get',$static)
+    $handler.Index=Get-Content "$PSScriptRoot/../../runtimes.json" -Raw
+    $dir="$($emptyRoot.FullName)/update-cache"
+    New-Item -ItemType Directory -Force $dir|Out-Null
+    Set-Content "$dir/retry.txt" ([DateTimeOffset]::UtcNow.AddHours(1).ToUnixTimeSeconds())
+    foreach($phase in 0,1,2){
+        if($phase -eq 1){[IO.File]::SetLastWriteTimeUtc("$dir/runtimes.json",[DateTime]::UtcNow.AddHours(-8))}
+        if($phase -eq 2){Remove-Item -LiteralPath "$dir/runtimes.json"}
+        foreach($repo in 'NVIDIA/DLSS','intel/xess','GPUOpen-LibrariesAndSDKs/FidelityFX-SDK'){
+            $task=$get.Invoke($null,@($client,[string]"$($emptyRoot.FullName)/FSR",$repo,[Threading.CancellationToken]::None))
+            $result=$task.GetAwaiter().GetResult()
+            if(!$result.Item1.Tag -or $result.Item2 -ne ($phase -gt 0)){throw "Unexpected index result $repo"}
+        }
+        if($handler.Calls -ne [Math]::Min(2,1+$phase)){throw 'Index requests or cooldown broken'}
+    }
+    'PASS: shared vendor index, old API limit, HTTP 429, stale and embedded fallback'
+}finally{
+    $client.Dispose()
+    if($emptyRoot.Parent.FullName -ne [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -or !$emptyRoot.Name.StartsWith('SodiumInstall-')){throw 'Unexpected test path'}
+    $emptyRoot.Delete($true)
+}
 $flip=$type.GetMethod("ToggleOutput",$flags)
 $fg=$type.GetMethod("Set",$flags)
 $combo=$type.GetMethod("SetCombined",$flags)
@@ -56,7 +126,7 @@ $combo.Invoke($instance,@($false,$false))
 if($active.GetValue($instance)){throw "Combo still active"}
 $intel=$type.GetMethod("StartIntel",$flags)
 $intelActive=$type.GetField("IntelActive",$flags)
-$live=$ctor.Invoke(@("$PSScriptRoot\..\bin\Release\SodiumXIV",[Action[string]]{param($line)}))
+$live=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
 $intel.Invoke($live,@($false))
 if(!$intelActive.GetValue($live) -or !$active.GetValue($live) -or $type.GetField("trialRequested",$flags).GetValue($live)){throw "XeFG continuous mode failed"}
 $type.GetField("intelCheck",$flags).GetValue($live).GetAwaiter().GetResult() | Out-Null
@@ -128,7 +198,7 @@ $apply.Invoke($live,@())
 # Simulate a running native session at the framework boundary. Never call
 # the native poller with the sentinel handles.
 foreach($backend in 'FsrFlip','IntelFlip'){
-    $probe=$ctor.Invoke(@($PSScriptRoot,[Action[string]]{param($line)}))
+    $probe=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
     $type.GetField('session',$flags).SetValue($probe,[IntPtr]101)
     $type.GetField('engine',$flags).SetValue($probe,[IntPtr]102)
     $active.SetValue($probe,$true)
@@ -197,7 +267,7 @@ foreach($name in 'Native','Flip','Fsr','FsrFlip','IntelFlip'){
     foreach($key in 'ShowPerformance','CompactPerformance','ForceXeSS','LockResolution','AdaptiveOutput','LimitOriginal','ProtectHud','StopSlowGeneration','Cadence','PreferIntel','PreferFlip','PreferGeneration'){
         if($copy.$key -ne $pref.$key){throw "Restart lost $key"}
     }
-    $probe=$ctor.Invoke(@($PSScriptRoot,[Action[string]]{param($line)}))
+    $probe=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
     if($type.GetMethod('SettingsMode',$flags).Invoke($probe,@($copy)) -ne $wanted){throw "Restart UI lost $name"}
     if(!$copy.PreferFlip){
         $type.GetMethod('AutoFlip',$flags).Invoke($probe,@($copy,$false))

@@ -22,7 +22,8 @@ internal sealed partial class DllUpdater
     public volatile string State = "";
     public string LatestVersion { get; private set; } = "";
     public long LatestSize { get; private set; }
-    private string LatestTag = "", LatestSha = "", LatestUrl = "";
+    internal volatile bool Offline;
+    private string LatestSha = "", LatestUrl = "";
     private const string Repo = "NVIDIA/DLSS";
     private const string RepoPath = "lib/Windows_x86_64/rel/nvngx_dlss.dll";
     private static readonly HttpClient Http = CreateClient();
@@ -35,7 +36,12 @@ internal sealed partial class DllUpdater
         return Path.Combine(Root, v, DllName);
     }
 
-    public void Fetch(bool install)
+    internal const string Compatible="310.9.16";
+    private const string CompatibleHash="D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E";
+    internal static bool NeedsUpgrade(string current,string target)=>
+        Version.TryParse(current,out var installed)&&Version.TryParse(target,out var next)&&next>installed;
+
+    public void Fetch()
     {
         if (Interlocked.Exchange(ref busy, 1) != 0) return;
         _ = Task.Run(async () =>
@@ -44,8 +50,6 @@ internal sealed partial class DllUpdater
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
                 await CheckCore(timeout.Token);
-                if (install && !File.Exists(PathFor(LatestVersion)))
-                    await InstallCore(timeout.Token);
             }
             catch (Exception e) { State = "操作失败 · " + e.Message; }
             finally { Volatile.Write(ref busy, 0); }
@@ -55,36 +59,38 @@ internal sealed partial class DllUpdater
     private async Task CheckCore(CancellationToken ct)
     {
         this.State = "正在查询 NVIDIA 官方版本…";
-        using (var rel = JsonDocument.Parse(await Http.GetStringAsync($"https://api.github.com/repos/{Repo}/releases/latest", ct)))
-            this.LatestTag = rel.RootElement.GetProperty("tag_name").GetString() ?? string.Empty;
-        if (string.IsNullOrEmpty(this.LatestTag))
-            throw new InvalidOperationException("no release tag");
-
-        using (var file = JsonDocument.Parse(await Http.GetStringAsync($"https://api.github.com/repos/{Repo}/contents/{RepoPath}?ref={Uri.EscapeDataString(this.LatestTag)}", ct)))
-        {
-            var root = file.RootElement;
-            this.LatestSha = root.GetProperty("sha").GetString() ?? string.Empty;
-            this.LatestSize = root.GetProperty("size").GetInt64();
-            this.LatestUrl = root.GetProperty("download_url").GetString() ?? string.Empty;
-        }
-
-        if (!this.LatestUrl.StartsWith("https://raw.githubusercontent.com/NVIDIA/DLSS/", StringComparison.Ordinal) || this.LatestSha.Length != 40 || this.LatestSize < 1_000_000)
-            throw new InvalidOperationException($"unexpected file info from GitHub ({this.LatestUrl}, {this.LatestSize} bytes)");
-
-        this.LatestVersion = this.LatestTag.TrimStart('v', 'V');
+        var (release,offline)=await GitHubMetadata.Get(Http,Root,Repo,ct);
+        var asset=release.Files[DllName];
+        LatestSha=asset.Sha;
+        LatestSize=asset.Size;
+        LatestUrl=$"https://raw.githubusercontent.com/{Repo}/{release.Tag}/{RepoPath}";
+        LatestVersion=release.Tag.TrimStart('v');
+        Offline=offline;
+        if(offline){State="离线版本清单 · "+LatestVersion;return;}
         State = File.Exists(PathFor(LatestVersion)) ? $"最新版本 {LatestVersion} 已缓存" : $"可下载 {LatestVersion}（{LatestSize / 1048576.0:0.0} MB）";
     }
 
-    private async Task InstallCore(CancellationToken ct)
+    internal async Task<string> Download(string version)
     {
-        var target = PathFor(LatestVersion);
+        using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        var ct=timeout.Token;
+        bool pinned=version==Compatible;
+        if(!pinned&&version!=LatestVersion)throw new InvalidOperationException("请先检查 DLSS 更新");
+        string url=pinned?$"https://raw.githubusercontent.com/{Repo}/9981c6350dc58c0ce21f024fd65e31e851c31689/{RepoPath}":LatestUrl;
+        long size=pinned?58956912:LatestSize;
+        string blob=pinned?"23c4672e4a31ef303e8f98ff4f0d146bd1718ccf":LatestSha;
+        var target=PathFor(version);
+        bool Matches(string path)=>new FileInfo(path).Length==size&&
+            string.Equals(RuntimeManager.Bundle.Blob(path,ct),blob,StringComparison.OrdinalIgnoreCase)&&
+            (!pinned||LocalRuntime.Hash(path)==CompatibleHash);
+        if(File.Exists(target)&&Matches(target))return target;
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         var temp = target + Guid.NewGuid().ToString("N") + ".download";
         try
         {
             // 1. download (same folder, so the final rename is atomic)
             this.State = "正在下载...";
-            using (var resp = await Http.GetAsync(this.LatestUrl, HttpCompletionOption.ResponseHeadersRead, ct))
+            using (var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
             {
                 resp.EnsureSuccessStatusCode();
                 await using var src = await resp.Content.ReadAsStreamAsync(ct);
@@ -96,27 +102,20 @@ internal sealed partial class DllUpdater
                 {
                     await dst.WriteAsync(buf.AsMemory(0, n), ct);
                     done += n;
-                    if (done > this.LatestSize + 1)
+                    if (done > size + 1)
                         throw new InvalidOperationException("download is larger than GitHub reported");
-                    this.State = $"正在下载 {done / 1048576.0:0} / {this.LatestSize / 1048576.0:0} MB...";
+                    this.State = $"正在下载 {done / 1048576.0:0} / {size / 1048576.0:0} MB...";
                 }
             }
 
             // 2. verify: size + git blob hash, NVIDIA signature, version
             this.State = "正在验证签名和文件哈希…";
-            long length=new FileInfo(temp).Length;
-            if(length!=LatestSize)
-                throw new InvalidOperationException($"size mismatch: got {length}, expected {LatestSize}");
-            var sha=RuntimeManager.Bundle.Blob(temp,ct);
-            if (!string.Equals(sha, this.LatestSha, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException($"hash mismatch: got {sha}, expected {this.LatestSha}");
-            var signer = VerifySignature(temp);
-            var version = FileVersion(temp);
-            if (!SameOrNewer(version, this.LatestVersion) || !SameOrNewer(this.LatestVersion, version))
-                throw new InvalidOperationException($"file version {version} doesn't match release {this.LatestVersion}");
-
-            File.Move(temp, target);
-            State = $"已缓存 {version}（{signer}）。请选择该版本后重启游戏。";
+            if(!Matches(temp))throw new InvalidDataException("DLSS 文件大小或哈希不匹配");
+            var signer=VerifySignature(temp);
+            if(FileVersion(temp)!=version)throw new InvalidDataException("DLSS 版本不符");
+            File.Move(temp,target,true);
+            State=$"已校验 {version}（{signer}）";
+            return target;
         }
         finally
         {
@@ -157,16 +156,6 @@ internal sealed partial class DllUpdater
         }
     }
 
-    /// <summary>True when <paramref name="have"/> is the same as or newer than <paramref name="want"/>.</summary>
-    private static bool SameOrNewer(string have, string want)
-    {
-        if (!Version.TryParse(Pad(have), out var h) || !Version.TryParse(Pad(want), out var w))
-            return false;
-        return h >= w;
-
-        static string Pad(string s) => s.Split('.').Length == 1 ? s + ".0" : s;
-    }
-
     /// <summary>Check Authenticode trust and the expected hardware vendor.</summary>
     internal static unsafe string VerifySignature(string path, bool presentMon = false, bool intel = false)
     {
@@ -202,7 +191,7 @@ internal sealed partial class DllUpdater
         if (presentMon)
         {
             if (!subject.Contains("O=Advanced Micro Devices,", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("PresentMon 签名不属于 AMD");
+                throw new InvalidDataException("运行库签名不属于 AMD");
             return "Advanced Micro Devices";
         }
         if (!subject.Contains("O=NVIDIA Corporation,", StringComparison.OrdinalIgnoreCase))

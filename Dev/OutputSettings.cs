@@ -101,6 +101,7 @@ internal sealed unsafe partial class FrameGeneration
         if((pendingMode==null&&retiringWorker==null)||!Monitor.TryEnter(gate))return;
         try{
             if(disposed||inside||Retiring()||pendingMode is not { } mode)return;
+            if(Runtimes.Missing(mode)!=null)return;
             if(engine!=0&&appliedCadence!=Cadence)ApplyCadence();
             if(mode==ActiveMode){
                 if(!pendingTrial){

@@ -143,6 +143,9 @@ public sealed partial class Plugin
             ImGui.SliderFloat("##cas",ref sharp,0,100,"%.0f%%",ImGuiSliderFlags.AlwaysClamp);
         }
         else if(gen.AdapterReady)ImGui.TextWrapped(!gen.Rtx?"自动模式使用 XeSS，渲染尺寸跟随游戏。":"此客户端无法调整 DLSS 参数。");
+        if(superResolution==1&&!gen.Runtimes.Intel.Installed){
+            if(ImGui.Button("前往安装 Intel 运行库")){page=2;Refresh();}
+        }
         if(gen.NeedsXeAttention){
             ImGui.TextWrapped(gen.XeStatus);
             if(ImGui.SmallButton("重新检测输入"))gen.RetryXe();
