@@ -186,6 +186,35 @@ internal sealed unsafe partial class FrameGeneration
     internal volatile string LayerStatus="";
     [ThreadStatic] private static FrameGeneration? staging;
 
+    // ---- UI recognition: native UI mask (the game's HUD draws) or colour difference ----
+    private delegate* unmanaged<int,void> uiSetMode;
+    private delegate* unmanaged<nint,int> uiStatus;
+    private int uiDetect;
+    /// <summary>0 auto, 1 always the native mask, 2 colour difference only.</summary>
+    internal int UiDetect{
+        get=>uiDetect;
+        set{uiDetect=Math.Clamp(value,0,2);if(uiSetMode!=null)uiSetMode(uiDetect);}
+    }
+    internal volatile string UiStatusText="";
+    private int uiReported=-1;
+    private void ReportUiStatus(){
+        if(uiStatus==null||engine==0)return;
+        int s=uiStatus(engine);
+        if(s==uiReported)return;
+        uiReported=s;
+        UiStatusText=s switch{
+            1=>"UI 识别 · 原生遮罩",
+            6=>"UI 识别 · 原生遮罩（画面差异覆盖过大，已自动切换）",
+            0=>"UI 识别 · 画面差异",
+            2=>"UI 识别 · 画面差异（没有 ReShade 分层）",
+            3=>"UI 识别 · 画面差异（这一帧没有 UI 前画面）",
+            4=>"UI 识别 · 画面差异（未识别到游戏 UI 绘制，已自动回退）",
+            5=>"UI 识别 · 画面差异（遮罩资源创建失败）",
+            _=>""
+        };
+        if(UiStatusText.Length>0)log(UiStatusText);
+    }
+
     internal bool BeginOutputLayers(){
         if(!hasReShade||staging!=null||Paused||(!Combined&&!SessionFlip)||!Monitor.TryEnter(gate))return false;
         try{
@@ -225,6 +254,9 @@ internal sealed unsafe partial class FrameGeneration
         unifiedPlain=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"unifiedPlain");
         unifiedPoll=(delegate* unmanaged<nint,uint*,int>)NativeLibrary.GetExport(module,"unifiedPoll");
         unifiedCloseAsync=(delegate* unmanaged<nint,nint>)NativeLibrary.GetExport(module,"unifiedCloseAsync");
+        if(NativeLibrary.TryGetExport(module,"uiSetMode",out var mode))uiSetMode=(delegate* unmanaged<int,void>)mode;
+        if(NativeLibrary.TryGetExport(module,"uiStatus",out var state))uiStatus=(delegate* unmanaged<nint,int>)state;
+        if(uiSetMode!=null)uiSetMode(uiDetect);
     }
     private void ComboNote(string value){ComboStatus=value;log("联合输出 · "+value);}
     internal void SetCombined(bool enable,bool test=true){
@@ -434,7 +466,7 @@ internal sealed unsafe partial class FrameGeneration
                 Rate=$"{(IntelActive?"XeFG":"FSR FG")} +{(info[1]-lastGenerated)*k:F0}/s";
                 ComboHud=$"输入 {(submittedInputs+missed)*k:F0}  ·  {Rate}  ·  提交 {(info[2]-lastDisplay)*k:F0}/s";
                 ComboStatus=$"{ComboHud} · 跳过 {missed}";
-                if(SeparateHud)ComboStatus+=$" · UI 分离 {hudCaptured}/{submittedInputs}";
+                if(SeparateHud){ComboStatus+=$" · UI 分离 {hudCaptured}/{submittedInputs}";ReportUiStatus();}
                 hudCaptured=submittedInputs=0;hudWindow.Reset();
                 if(trialRequested || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · XeSS 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')}");
                 // Exclude startup. Compare complete one-second windows only.

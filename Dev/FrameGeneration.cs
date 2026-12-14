@@ -211,7 +211,11 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             disposed=true;Enabled=Flip=false;CloseCombined();retiringWorker?.Dispose();retiringWorker=null;Stop();
             FinishFlipCheck(true);
             DisposeXe();
-            if(module!=0)NativeLibrary.Free(module);
+            if(module!=0){
+                // Leave ReShade's add-on list first, so a reload does not add another "SodiumXIV #n" entry.
+                if(NativeLibrary.TryGetExport(module,"detachLayers",out var detach))((delegate* unmanaged<void>)detach)();
+                NativeLibrary.Free(module);
+            }
         }
     }
 }

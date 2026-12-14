@@ -65,6 +65,10 @@ static void markTime(int i){
 // ReShade lists an add-on by its exported NAME/DESCRIPTION instead of the (hash) file name.
 extern "C" __declspec(dllexport) const char* NAME="SodiumXIV";
 extern "C" __declspec(dllexport) const char* DESCRIPTION="SodiumXIV frame generation: separates ReShade effects from the game UI.";
+// Native UI mask: true between the pre-HUD snapshot and Present, so the draw hook stays cheap otherwise.
+static std::atomic<bool> g_uiPhase{};
+// UI recognition: 0 auto, 1 always the native mask, 2 colour difference only (the original path).
+static std::atomic<int> g_uiMode{};
 #include "ReShadeLayers.h"
 #include "IntelFG.h"
 #include <mutex>
@@ -207,7 +211,12 @@ struct Engine {
             ctx->CopyResource(input[5].image.Get(),back.Get());
             gotScene=s.partial=true;
         }
-        if(!plain&&gotScene&&maskReady){s.before=maskFx.before;s.after=maskFx.after;}
+        if(!plain&&gotScene&&maskReady){
+            s.before=maskFx.before;s.after=maskFx.after;
+            // Native UI mask: the game has finished drawing. Later changes before Present are overlays.
+            if(uiOpen)ctx->CopyResource(maskFx.gameEnd.Get(),back.Get());
+            uiEnded=uiOpen;
+        }
         return true;
     }
     UINT64 frame{},submitted{};
@@ -220,6 +229,13 @@ struct Engine {
     // Estimate the curve from the frame itself about once a second and undo it before
     // comparing, so a uniform colour change is not mistaken for HUD.
     ComPtr<ID3D11Buffer> maskParams;
+    // m.x native mask, m.y binary UI layer (XeFG), m.z overlay term (t5 valid), m.w HUD background (t6 valid).
+    bool uiPushed{},uiEndedPushed{},uiBgPushed{};
+    void pushMaskParams(){
+        if(!maskParams)return;
+        const float k[8]{curve[0],curve[1],curve[2],2.5f/255,uiPushed?1.f:0.f,useIntel?1.f:0.f,uiEndedPushed?1.f:0.f,uiBgPushed?1.f:0.f};
+        ctx->UpdateSubresource(maskParams.Get(),0,nullptr,k,0,0);
+    }
     ComPtr<ID3D11Texture2D> curveStage[2];
     UINT64 curveFrame{};
     float curve[3]{1,1,1};
@@ -255,9 +271,11 @@ struct Engine {
                 for(;i<1000;i++){acc+=hist[c*1000+i];if(acc*2>=n[c])break;}
                 est[c]=.6f+(i+.5f)/1000.f;
             }
-            // Accept only when most of the frame follows the fitted curve.
+            // Accept only when most of the frame follows the fitted curve. Without a fit (dark frame)
+            // the agreement is still measured, against the curve in use.
+            if(!ok)for(int c=0;c<3;c++)est[c]=curve[c];
             UINT agree=0,total=0;
-            if(ok)for(UINT y=0;y<H;y+=8){
+            for(UINT y=0;y<H;y+=8){
                 auto s=static_cast<const BYTE*>(m[0].pData)+size_t(y)*m[0].RowPitch;
                 auto b=static_cast<const BYTE*>(m[1].pData)+size_t(y)*m[1].RowPitch;
                 for(UINT x=0;x<W;x+=8){
@@ -268,11 +286,11 @@ struct Engine {
             }
             ctx->Unmap(curveStage[0].Get(),0);ctx->Unmap(curveStage[1].Get(),0);
             curveFrame=0;
+            if(total)uiDiffTick(1.f-float(agree)/float(total));
             if(ok&&total&&agree*10>=total*3&&
                (fabsf(est[0]-curve[0])>.002f||fabsf(est[1]-curve[1])>.002f||fabsf(est[2]-curve[2])>.002f)){
                 for(int c=0;c<3;c++)curve[c]=est[c];
-                const float k[4]{curve[0],curve[1],curve[2],2.5f/255};
-                ctx->UpdateSubresource(maskParams.Get(),0,nullptr,k,0,0);
+                pushMaskParams();
             }
         }
         if(!curveFrame&&frame%60==0){
@@ -294,7 +312,7 @@ struct Engine {
         for(auto h:{wake,completed,timer})if(h)CloseHandle(h);
     }
     void cleanup(){
-        {std::lock_guard fx(fxLock);if(fxEngine==this)fxEngine=nullptr;}
+        {std::lock_guard fx(fxLock);if(fxEngine==this){fxEngine=nullptr;g_uiPhase=false;}}
         std::lock_guard lock(latencyLifetime);
         initialized=false;
         if(model){
@@ -388,8 +406,8 @@ struct Engine {
                 // Extract changed pixels before interpolation, including translucent panels.
                 // Store the final composited colour exactly; unchanged pixels stay transparent.
                 {
-                    D3D11_BUFFER_DESC bd{};bd.ByteWidth=16;bd.Usage=D3D11_USAGE_DEFAULT;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
-                    const float k[4]{1,1,1,2.5f/255};
+                    D3D11_BUFFER_DESC bd{};bd.ByteWidth=32;bd.Usage=D3D11_USAGE_DEFAULT;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+                    const float k[8]{1,1,1,2.5f/255,0,0,0,0};
                     D3D11_SUBRESOURCE_DATA sd{k};
                     CHECK(a->CreateBuffer(&bd,&sd,&maskParams));
                 }
@@ -418,7 +436,10 @@ struct Engine {
                     CHECK(deferred->FinishCommandList(FALSE,&surfaces[0].overlay));
                 }
                 firstSlot=input[0].image.Get();
-                if(hasLayers)maskReady=maskFx.init(a.Get(),input,work,maskParams.Get());
+                if(hasLayers){
+                    uiCreate();
+                    maskReady=maskFx.init(a.Get(),input,work,maskParams.Get(),uiSrv.Get());
+                }
                 return 0;
             }
             // Keep the interpolated scene wherever the game did not draw the HUD.
@@ -531,6 +552,7 @@ struct Engine {
         else ctx->CopySubresourceRegion(input[2].image.Get(),0,0,0,0,v,0,&area);
         ctx->ExecuteCommandList(convert.Get(),TRUE);
         gotScene=false;sceneSource=nullptr;
+        uiOpen=false;g_uiPhase=false;
         {std::lock_guard fx(fxLock);fxEngine=this;}
         ready=true;return 0;
     }
@@ -562,6 +584,129 @@ struct Engine {
     ID3D11Texture2D* sceneSource{};
     // ReShade finished mid-frame effects (Shader Toggler "before UI") on a full-size target
     // after this frame's snapshot. That target now holds the scene the HUD is drawn over.
+    // ---- Native UI mask ----
+    // From the pre-HUD snapshot until Present, every alpha-blended triangle draw onto a full-size
+    // target is replayed into a transmittance target (cleared to 1): R = prod(1 - alpha).
+    // T==1 means no UI touched the pixel, whatever full-screen passes (ReShade, AcrylicXIV, the
+    // brightness curve) did to its colour. Opaque full-screen passes are not UI.
+    ComPtr<ID3D11Texture2D> uiT;
+    ComPtr<ID3D11RenderTargetView> uiRtv;
+    ComPtr<ID3D11ShaderResourceView> uiSrv;
+    ComPtr<ID3D11BlendState> uiBlend;
+    std::atomic<bool> uiOpen{}; // written at Present, read by the draw hook on the render thread
+    bool uiFailed{},uiEnded{},uiBgTaken{};
+    ID3D11RenderTargetView* uiLastRtv{};bool uiLastFull{};
+    UINT uiAccepted{},uiRejected{},uiBgCopies{};bool uiBgStale{};
+    bool uiCreate(){
+        if(uiRtv)return true;
+        if(uiFailed)return false;
+        uiFailed=true;
+        D3D11_TEXTURE2D_DESC td{};td.Width=W;td.Height=H;td.MipLevels=td.ArraySize=td.SampleDesc.Count=1;
+        td.Format=DXGI_FORMAT_R8_UNORM;td.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        if(FAILED(a->CreateTexture2D(&td,nullptr,&uiT))||FAILED(a->CreateRenderTargetView(uiT.Get(),nullptr,&uiRtv))||
+           FAILED(a->CreateShaderResourceView(uiT.Get(),nullptr,&uiSrv))){uiRtv.Reset();uiSrv.Reset();return false;}
+        D3D11_BLEND_DESC bd{};auto& r=bd.RenderTarget[0];
+        r.BlendEnable=TRUE;r.SrcBlend=r.SrcBlendAlpha=D3D11_BLEND_ZERO;r.DestBlend=r.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;
+        r.BlendOp=r.BlendOpAlpha=D3D11_BLEND_OP_ADD;r.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED;
+        if(FAILED(a->CreateBlendState(&bd,&uiBlend))){uiRtv.Reset();uiSrv.Reset();return false;}
+        uiFailed=false;
+        return true;
+    }
+    void uiBegin(){
+        if(uiOpen||!uiWanted()||!uiSrv||!maskReady)return;
+        const FLOAT one[4]{1,1,1,1};
+        ctx->ClearRenderTargetView(uiRtv.Get(),one);
+        uiOpen=true;uiLastRtv=nullptr;uiBgTaken=uiBgStale=false;uiBgCopies=0;
+        g_uiPhase=true;
+    }
+    static bool uiBlendCounts(const D3D11_RENDER_TARGET_BLEND_DESC& b){
+        if(!b.BlendEnable||!(b.RenderTargetWriteMask&7)||b.BlendOp!=D3D11_BLEND_OP_ADD)return false;
+        const bool src=b.SrcBlend==D3D11_BLEND_SRC_ALPHA||b.SrcBlend==D3D11_BLEND_ONE;
+        const bool dst=b.DestBlend==D3D11_BLEND_INV_SRC_ALPHA||b.DestBlend==D3D11_BLEND_ONE;
+        return src&&dst;
+    }
+    void uiDraw(ID3D11DeviceContext* c,int indexed,UINT count,UINT inst,UINT first,INT offset,UINT firstInst){
+        if(!uiOpen||c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return;
+        ID3D11RenderTargetView* rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};ID3D11DepthStencilView* dsv{};
+        c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,rtv,&dsv);
+        auto release=[&]{for(auto v:rtv)if(v)v->Release();if(dsv)dsv->Release();};
+        bool single=rtv[0]&&rtv[0]!=uiRtv.Get();
+        for(int i=1;i<D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT;i++)if(rtv[i])single=false;
+        if(!single){release();return;}
+        if(rtv[0]!=uiLastRtv){
+            uiLastRtv=rtv[0];uiLastFull=false;
+            ComPtr<ID3D11Resource> r;rtv[0]->GetResource(&r);ComPtr<ID3D11Texture2D> tx;
+            D3D11_RENDER_TARGET_VIEW_DESC vd{};rtv[0]->GetDesc(&vd);
+            if(r&&SUCCEEDED(r.As(&tx))&&vd.ViewDimension==D3D11_RTV_DIMENSION_TEXTURE2D&&vd.Texture2D.MipSlice==0){
+                D3D11_TEXTURE2D_DESC d{};tx->GetDesc(&d);
+                uiLastFull=d.Width==W&&d.Height==H&&d.SampleDesc.Count==1;
+            }
+        }
+        if(!uiLastFull){release();return;}
+        ID3D11BlendState* bs{};FLOAT bf[4]{};UINT sm{};c->OMGetBlendState(&bs,bf,&sm);
+        D3D11_BLEND_DESC bd{};if(bs)bs->GetDesc(&bd);
+        D3D11_PRIMITIVE_TOPOLOGY topo{};c->IAGetPrimitiveTopology(&topo);
+        const bool tri=topo==D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST||topo==D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
+        if(!bs||!uiBlendCounts(bd.RenderTarget[0])||!tri){
+            ++uiRejected;
+            uiBgStale=true; // an opaque pass (AcrylicXIV blur) may have changed what the HUD is drawn over
+            if(bs)bs->Release();
+            release();return;
+        }
+        ++uiAccepted;
+        if((!uiBgTaken||uiBgStale)&&uiBgCopies<4&&maskFx.uiBg){
+            // The target as the HUD finds it: whatever the HUD is blended over. Taken at the first HUD
+            // draw and again after an opaque full-size pass: world-space draws (nameplates) can come
+            // before the pass that blurs behind game windows. HUD already drawn then counts as opaque.
+            uiBgStale=false;
+            ComPtr<ID3D11Resource> r;rtv[0]->GetResource(&r);ComPtr<ID3D11Texture2D> tx;
+            if(r&&SUCCEEDED(r.As(&tx))){
+                D3D11_TEXTURE2D_DESC sd{},dd{};tx->GetDesc(&sd);maskFx.uiBg->GetDesc(&dd);
+                if(sd.Format==dd.Format&&sd.Width==dd.Width&&sd.Height==dd.Height){c->CopyResource(maskFx.uiBg.Get(),r.Get());uiBgTaken=true;++uiBgCopies;}
+            }
+        }
+        ID3D11RenderTargetView* mask=uiRtv.Get();
+        c->OMSetRenderTargets(1,&mask,nullptr);
+        c->OMSetBlendState(uiBlend.Get(),nullptr,0xFFFFFFFF);
+        if(indexed)c->DrawIndexedInstanced(count,inst,first,offset,firstInst);
+        else c->DrawInstanced(count,inst,first,firstInst);
+        c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,rtv,dsv);
+        c->OMSetBlendState(bs,bf,sm);
+        bs->Release();
+        release();
+    }
+    // UI recognition per frame. g_uiMode: 0 auto, 1 always the native mask, 2 colour difference only.
+    // Auto prefers colour difference. About once a second the share of the frame that differs
+    // between the pre-HUD scene and the frame before effects is sampled: above 75% twice in a row
+    // the difference cannot be all HUD (something redraws the scene under it, AcrylicXIV for one)
+    // and auto moves to the native mask, where the hook and the replay only then start to cost.
+    // Below 60% five times in a row it moves back. On the native mask, 3 frames in a row where it
+    // cannot be trusted fall back to colour difference, 30 good frames return. uiState: 0 colour difference chosen, 1 native mask, 2 no ReShade layers,
+    // 3 no pre-HUD snapshot this frame, 4 fallback: HUD draws not recognised, 5 fallback: mask resources failed.
+    std::atomic<int> uiState{};
+    int uiBad{},uiGood{},uiWhy{};bool uiFallback{};
+    std::atomic<bool> uiEscalated{};int uiHigh{},uiLow{};
+    void uiDiffTick(float cover){
+        if(!uiEscalated){if(cover>.75f){if(++uiHigh>=2){uiEscalated=true;uiLow=0;}}else uiHigh=0;}
+        else if(cover<.6f){if(++uiLow>=5){uiEscalated=false;uiHigh=0;}}else uiLow=0;
+    }
+    bool uiWanted()const{const int mode=g_uiMode.load();return mode==1||(mode==0&&uiEscalated.load());}
+    bool uiChoose(bool snapshot){
+        const int mode=g_uiMode.load();
+        const UINT accepted=uiAccepted,rejected=uiRejected;uiAccepted=uiRejected=0;
+        if(!uiWanted()){uiState=0;uiFallback=false;uiBad=uiGood=0;return false;}
+        if(!maskReady){uiState=2;return false;}
+        if(uiFailed||!uiSrv){uiState=5;return false;}
+        if(!snapshot){uiState=3;return false;}
+        // A frame without any HUD draw is fine (hidden UI). Many full-size draws during the UI
+        // phase and none of them recognised means the game draws its HUD some other way.
+        const bool bad=!accepted&&rejected>=16;
+        if(mode==1){uiState=1;return true;}
+        if(bad){uiGood=0;if(++uiBad>=3&&!uiFallback){uiFallback=true;uiWhy=4;}}
+        else{uiBad=0;if(uiFallback&&++uiGood>=30)uiFallback=false;}
+        uiState=uiFallback?uiWhy:mode==0?6:1;
+        return !uiFallback;
+    }
     void afterLateEffects(ID3D11View* view){
         if(!ready||!gotScene||!sceneSource||!view)return;
         ComPtr<ID3D11Resource> res;view->GetResource(&res);
@@ -602,6 +747,7 @@ struct Engine {
         default:return -8;
         }
         gotScene=true;
+        uiBegin();
         return 1;
     }
     ID3D11Texture2D* bgraFirst{};
@@ -619,6 +765,7 @@ struct Engine {
         // At brightness 50 the scene and HUD are drawn straight onto the back buffer.
         sceneSource=color.Get();
         gotScene=true;
+        uiBegin();
         return 1;
     }
     int present(IDXGISwapChain* sc,bool test){
@@ -721,6 +868,8 @@ struct Engine {
         return rc;
     }
     int enqueue(IDXGISwapChain* sc,bool plain=false){
+        const bool uiDone=uiOpen;
+        uiOpen=false;g_uiPhase=false;
         if(plain){
             if(int rc=fault.load())return rc;
             if(!initialized||busy)return 0;
@@ -751,7 +900,11 @@ struct Engine {
         reset|=dt>100||isolated!=gotScene;
         isolated=gotScene;
         if(!staged)ctx->CopyResource(input[0].image.Get(),image.Get());
-        if(isolated&&staged&&s.pair&&maskReady){
+        const bool maskPath=isolated&&staged&&s.pair&&maskReady;
+        const bool native=uiChoose(maskPath&&uiDone);
+        const bool ended=native&&uiEnded,bgOk=native&&uiBgTaken;uiEnded=uiBgTaken=false;
+        if(native!=uiPushed||ended!=uiEndedPushed||bgOk!=uiBgPushed){uiPushed=native;uiEndedPushed=ended;uiBgPushed=bgOk;pushMaskParams();}
+        if(maskPath){
             ctx->CopyResource(maskFx.scene.Get(),input[5].image.Get());
             ctx->ExecuteCommandList(maskFx.dispatch[firstSlot!=input[0].image.Get()].Get(),TRUE);
             updateCurve(maskFx.scene.Get(),maskFx.before.Get());
@@ -1065,6 +1218,17 @@ static void onLateEffects(UINT64 rtv){
     if(fxEngine&&rtv)fxEngine->afterLateEffects(reinterpret_cast<ID3D11View*>(rtv));
 }
 static const bool lateEffectsHooked=(layers::lateEffects=&onLateEffects,true);
+static bool onDraw(void* cmd,int indexed,UINT count,UINT instances,UINT first,INT offset,UINT firstInst){
+    if(!g_uiPhase.load(std::memory_order_relaxed)||!cmd)return false;
+    // reshade::api::api_object::get_native() is the first virtual function.
+    auto native=(*reinterpret_cast<UINT64(***)(void*)>(cmd))[0](cmd);
+    auto c=reinterpret_cast<ID3D11DeviceContext*>(native);
+    if(!c)return false;
+    std::lock_guard fx(fxLock);
+    if(fxEngine)fxEngine->uiDraw(c,indexed,count,instances,first,offset,firstInst);
+    return false;
+}
+static const bool drawHooked=(layers::drawHook=&onDraw,true);
 #define API extern "C" __declspec(dllexport)
 API int hasLayers(Engine* e){return e&&e->hasLayers;}
 API int beginLayers(Engine* e,IDXGISwapChain* sc,int flags){
@@ -1122,6 +1286,11 @@ API int presentPair(Engine* e,IDXGISwapChain* sc){
     try {return e->present(sc,false);} catch(...){return -__LINE__;}
 }
 API unsigned detail(Engine* e){return e?e->error.load():0;}
+// UI recognition: 0 auto, 1 native mask, 2 colour difference. Applies to every engine, now and later.
+API void uiSetMode(int mode){g_uiMode=mode<0||mode>2?0:mode;}
+API int uiStatus(Engine* e){return e?e->uiState.load():-1;}
+// Called by the plugin right before it frees this library.
+API void detachLayers(){layers::detach();}
 API void release(Engine* e){
     if(!e)return;
     e->stopping=true;

@@ -217,6 +217,16 @@ public sealed partial class Plugin
                 if(ImGui.IsItemHovered())ImGui.SetTooltip("按插帧提交比例调整原始帧上限，最高 ×2。不会跟随显示器刷新率。Ctrl + 点击输入数值。");
             }
             Switch("分离游戏 UI，减少重影",ref draft.Protect);
+            if(draft.Protect){
+                Row("UI 识别");
+                int detect=draft.UiDetect;
+                if(Segments("uidetect",["自动","兼容模式","原方式"],ref detect,hints:[
+                    "平时按画面差异识别 UI；差异盖住大半个画面时（例如开着 UI 毛玻璃），自动改按游戏实际绘制识别。",
+                    "总是按游戏实际绘制识别 UI（需要 ReShade）。毛玻璃、ReShade 调色、游戏亮度不影响判断。",
+                    "按画面差异识别 UI，与以前版本相同，没有额外开销。"]))
+                    draft.UiDetect=detect;
+                if(gen.UiStatusText.Length>0&&gen.Combined)ImGui.TextColored(Subtle,gen.UiStatusText);
+            }
             if(draft.Flip){
                 Switch("连续 2 秒提交低于输入时停止补帧",ref draft.StopSlow);
                 if(ImGui.IsItemHovered())ImGui.SetTooltip("默认关闭。开启后仅停止补帧，保留Flip。");
@@ -270,6 +280,7 @@ public sealed partial class Plugin
         if(Primary("应用",5)){
             draft.Write(quality);
             gen.SeparateHud=draft.Protect;
+            gen.UiDetect=draft.UiDetect;
             gen.Cadence=draft.Cadence;
             gen.RequestMode(draft.Mode);
             outputDraft=null;

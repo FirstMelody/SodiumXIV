@@ -6,7 +6,7 @@ internal enum OutputMode { Native, Flip, Fsr, FsrFlip, IntelFlip }
 internal record struct OutputSettings
 {
     internal bool Flip,Generation,Intel,Adaptive,Protect,Limit,StopSlow;
-    internal int Target,Original;
+    internal int Target,Original,UiDetect;
     internal FrameCadence Cadence;
     internal readonly OutputMode Mode=>Flip
         ? Generation ? Intel ? OutputMode.IntelFlip : OutputMode.FsrFlip : OutputMode.Flip
@@ -20,14 +20,14 @@ internal record struct OutputSettings
         Generation=mode is OutputMode.Fsr or OutputMode.FsrFlip or OutputMode.IntelFlip,
         Intel=mode is OutputMode.IntelFlip || (mode!=OutputMode.FsrFlip && c.PreferIntel),
         StopSlow=c.StopSlowGeneration,Cadence=c.Cadence,Adaptive=c.AdaptiveOutput,Protect=c.ProtectHud,Limit=c.LimitOriginal,
-        Target=c.OutputTarget,Original=c.OriginalLimit
+        Target=c.OutputTarget,Original=c.OriginalLimit,UiDetect=Math.Clamp(c.UiDetection,0,2)
     };
     internal readonly void Write(Configuration c){
         c.UseAutomaticOutput=false;
         c.PreferFlip=Flip;c.PreferGeneration=Generation;c.PreferIntel=Intel;
         c.StopSlowGeneration=StopSlow;
         c.Cadence=Cadence;c.AdaptiveOutput=Adaptive;c.ProtectHud=Protect;c.LimitOriginal=Limit;
-        c.OutputTarget=Target;c.OriginalLimit=Original;
+        c.OutputTarget=Target;c.OriginalLimit=Original;c.UiDetection=UiDetect;
     }
 }
 

@@ -28,12 +28,24 @@ inline void finishEffects(void* runtime,void*,UINT64 rtv,UINT64){
     s.context->CopyResource(s.after.Get(),s.back.Get());
     s.pair=true;
 }
+// Every draw on the game's context, for the native UI mask. cmd is reshade::api::command_list*.
+inline bool (*drawHook)(void* cmd,int indexed,UINT count,UINT instances,UINT first,INT offset,UINT firstInstance)=nullptr;
+inline bool onDrawEvent(void* cmd,UINT count,UINT instances,UINT first,UINT firstInstance){
+    return drawHook?drawHook(cmd,0,count,instances,first,0,firstInstance):false;
+}
+inline bool onDrawIndexedEvent(void* cmd,UINT count,UINT instances,UINT first,INT offset,UINT firstInstance){
+    return drawHook?drawHook(cmd,1,count,instances,first,offset,firstInstance):false;
+}
 inline void afterOverlay(void* runtime){
     auto& s=current;
     if(!s.back||(s.runtime&&s.runtime!=runtime))return;
     s.copy();
     s.overlay=true;
 }
+// The ReShade module this bridge is registered with, and whether the pin below is already held.
+inline HMODULE host{};
+inline bool pinned{},tried{};
+inline std::atomic<bool> attached{};
 inline bool attach(HMODULE mod){
     if(!mod)return false;
     auto reg=reinterpret_cast<bool(*)(HMODULE,UINT)>(GetProcAddress(mod,"ReShadeRegisterAddon"));
@@ -41,9 +53,12 @@ inline bool attach(HMODULE mod){
     if(!reg||!event)return false;
     HMODULE self{};
     auto addr=reinterpret_cast<LPCWSTR>(&afterOverlay);
-    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,addr,&self))return false;
-    // Keep native event targets valid across developer reloads. No managed
-    // delegate or engine pointer is retained, and all frame references are scoped.
+    // Keep native event targets valid across developer reloads: the module is pinned once and
+    // never unmapped, so a callback still running while detach() unregisters stays valid. No
+    // managed delegate or engine pointer is retained, and all frame references are scoped.
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|(pinned?GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT:0),addr,&self))return false;
+    const bool hadPin=pinned;pinned=true;
+    NAME="SodiumXIV";
     // ReShade reads the exported NAME at registration and rejects duplicates. An earlier
     // copy of this bridge (plugin reload without a game restart) still holds "SodiumXIV".
     bool registered=reg(self,1);
@@ -53,14 +68,39 @@ inline bool attach(HMODULE mod){
         NAME=retryName;
         registered=reg(self,1);
     }
-    if(!registered){FreeLibrary(self);return false;}
+    if(!registered){if(!hadPin){FreeLibrary(self);pinned=false;}return false;}
+    host=mod;
     event(76,reinterpret_cast<void*>(&beginEffects));
     event(77,reinterpret_cast<void*>(&finishEffects));
     event(75,reinterpret_cast<void*>(&afterOverlay));
+    event(52,reinterpret_cast<void*>(&onDrawEvent));       // draw
+    event(53,reinterpret_cast<void*>(&onDrawIndexedEvent)); // draw_indexed
     return true;
 }
+// On plugin unload: leave ReShade's add-on list and event tables, so a reload registers under the
+// same name again instead of piling up "SodiumXIV #n" entries. The module itself stays mapped.
+inline void detach(){
+    if(!attached.exchange(false))return;
+    tried=false;
+    auto removeEvent=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(host,"ReShadeUnregisterEvent"));
+    auto removeAddon=reinterpret_cast<void(*)(HMODULE)>(GetProcAddress(host,"ReShadeUnregisterAddon"));
+    HMODULE self{};
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCWSTR>(&afterOverlay),&self))return;
+    if(removeEvent){
+        removeEvent(76,reinterpret_cast<void*>(&beginEffects));
+        removeEvent(77,reinterpret_cast<void*>(&finishEffects));
+        removeEvent(75,reinterpret_cast<void*>(&afterOverlay));
+        removeEvent(52,reinterpret_cast<void*>(&onDrawEvent));
+        removeEvent(53,reinterpret_cast<void*>(&onDrawIndexedEvent));
+    }
+    if(removeAddon)removeAddon(self);
+}
 inline bool connect(IDXGISwapChain* source){
-    static const bool active=[source]{
+    if(attached)return true;
+    if(tried)return false;
+    tried=true;
+    const bool active=[source]{
         HMODULE owner{};
         if(source)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             reinterpret_cast<LPCWSTR>((*reinterpret_cast<void***>(source))[0]),&owner);
@@ -71,23 +111,49 @@ inline bool connect(IDXGISwapChain* source){
         }
         return false;
     }();
+    attached=active;
     return active;
 }
 struct Mask {
-    ComPtr<ID3D11Texture2D> before,after,scene;
+    ComPtr<ID3D11Texture2D> before,after,scene,gameEnd,uiBg;
     ComPtr<ID3D11CommandList> dispatch[2];
-    bool init(ID3D11Device* dev,Surface* first,Surface* second,ID3D11Buffer* params){
+    bool init(ID3D11Device* dev,Surface* first,Surface* second,ID3D11Buffer* params,ID3D11ShaderResourceView* transmittance){
         // Compare only within each colour space. A full-screen effect is not UI.
         // k.rgb: the game's final brightness curve (out=in^k), k.w: tolerance.
+        // m.x: take the early layer from the native UI mask (t4, transmittance of the HUD draws)
+        // instead of colour differences. m.y: binary UI layer (XeFG). m.z: pixels changed between
+        // the end of the game frame (t5) and Present are overlays too (Dalamud ImGui text, icons).
+        // m.w: t6 holds the target as the first HUD draw found it.
         const char shader[]=R"(
-            cbuffer P:register(b0){float4 k;};
+            cbuffer P:register(b0){float4 k;float4 m;};
             Texture2D<float4> scene:register(t0), pre:register(t1), post:register(t2), last:register(t3);
+            Texture2D<float> trans:register(t4);
+            Texture2D<float4> ended:register(t5), bg:register(t6);
             RWTexture2D<unorm float4> clean:register(u0), ui:register(u1);
             [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){
                 float4 a=scene[p.xy], b=pre[p.xy], c=post[p.xy], d=last[p.xy];
+                const float3 raw=a.rgb;
                 a.rgb=pow(saturate(a.rgb),k.rgb);
-                bool early=any(abs(a.rgb-b.rgb)>k.w);
                 bool late=any(abs(c.rgb-d.rgb)>0.5/255.0);
+                if(m.x>0.5){
+                    float t=trans[p.xy], cover=1-t;
+                    // Anything drawn after the game frame (the ReShade window, other overlays) covers the
+                    // HUD as well: it is opaque UI wherever it changed the pixel, HUD underneath or not.
+                    // b and c already contain that overlay, so the HUD-less image takes the pre-HUD scene
+                    // there: an overlay left in it would be warped along with the scene (ghost text).
+                    if(m.z>0.5&&any(abs(ended[p.xy].rgb-b.rgb)>0.5/255.0)){clean[p.xy]=a;ui[p.xy]=float4(d.rgb,1);return;}
+                    if(late){clean[p.xy]=c;ui[p.xy]=float4(d.rgb,1);return;}
+                    if(cover<0.5/255.0){clean[p.xy]=c;ui[p.xy]=0;return;}
+                    clean[p.xy]=a;
+                    // Where the HUD background is not the saved scene (AcrylicXIV blurs behind game
+                    // windows), the HUD covers something else: keep the final pixel.
+                    if(m.w>0.5&&any(abs(bg[p.xy].rgb-raw)>3.0/255.0)){ui[p.xy]=float4(d.rgb,1);return;}
+                    if(m.y>0.5||cover>254.5/255.0){ui[p.xy]=float4(d.rgb,1);return;}
+                    // Straight alpha: lerp(scene, u, cover) reproduces the final pixel.
+                    ui[p.xy]=float4(saturate((d.rgb-t*a.rgb)/cover),cover);
+                    return;
+                }
+                bool early=any(abs(a.rgb-b.rgb)>k.w);
                 clean[p.xy]=early?a:c;
                 ui[p.xy]=(early||late)?float4(d.rgb,1):0;
             })";
@@ -99,21 +165,23 @@ struct Mask {
            FAILED(dev->CreateDeferredContext(0,&deferred)))return false;
         D3D11_TEXTURE2D_DESC d{};first[0].image->GetDesc(&d);
         d.MiscFlags=0;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-        for(auto t:{before.GetAddressOf(),after.GetAddressOf(),scene.GetAddressOf()})
+        for(auto t:{before.GetAddressOf(),after.GetAddressOf(),scene.GetAddressOf(),gameEnd.GetAddressOf(),uiBg.GetAddressOf()})
             if(FAILED(dev->CreateTexture2D(&d,nullptr,t)))return false;
         for(int i=0;i<2;i++){
             auto slot=i?second:first;
-            ComPtr<ID3D11ShaderResourceView> views[4];
-            ID3D11ShaderResourceView* raw[4]{};
-            ID3D11Texture2D* src[]={scene.Get(),before.Get(),after.Get(),slot[0].image.Get()};
-            for(int j=0;j<4;j++){
+            ComPtr<ID3D11ShaderResourceView> views[7];
+            ID3D11ShaderResourceView* raw[7]{};
+            ID3D11Texture2D* src[]={scene.Get(),before.Get(),after.Get(),slot[0].image.Get(),nullptr,gameEnd.Get(),uiBg.Get()};
+            for(int j=0;j<7;j++){
+                if(!src[j])continue;
                 if(FAILED(dev->CreateShaderResourceView(src[j],nullptr,&views[j])))return false;
                 raw[j]=views[j].Get();
             }
+            raw[4]=transmittance;
             ID3D11UnorderedAccessView* dst[]={slot[5].uav.Get(),slot[3].uav.Get()};
             deferred->CSSetShader(cs.Get(),nullptr,0);
             deferred->CSSetConstantBuffers(0,1,&params);
-            deferred->CSSetShaderResources(0,4,raw);
+            deferred->CSSetShaderResources(0,7,raw);
             deferred->CSSetUnorderedAccessViews(0,2,dst,nullptr);
             deferred->Dispatch((d.Width+7)/8,(d.Height+7)/8,1);
             if(FAILED(deferred->FinishCommandList(FALSE,&dispatch[i])))return false;

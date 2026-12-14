@@ -48,7 +48,7 @@ public sealed partial class Plugin
             quality.OriginalLimit=Math.Clamp(quality.OriginalLimit,30,360);
             quality.OutputTarget=Math.Clamp(quality.OutputTarget,60,480);
             if(!Enum.IsDefined(quality.Cadence))quality.Cadence=FrameCadence.Balanced;
-            fg=new FrameGeneration(dir,Write){SeparateHud=quality.ProtectHud,Cadence=quality.Cadence};
+            fg=new FrameGeneration(dir,Write){SeparateHud=quality.ProtectHud,UiDetect=quality.UiDetection,Cadence=quality.Cadence};
             fg.InitHud();
             pacing=new FramePacing(quality,log){Generation=fg};
             dlss=new DlssController(quality,log){Pacing=pacing};

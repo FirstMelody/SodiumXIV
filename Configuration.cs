@@ -91,6 +91,8 @@ public sealed class Configuration : IPluginConfiguration
     public bool PreferGeneration { get; set; } = true;
     public bool PreferIntel { get; set; }
     public bool ProtectHud { get; set; } = true;
+    // UI recognition: 0 auto, 1 native mask, 2 colour difference. Older configs read as auto.
+    public int UiDetection { get; set; }
     public FrameCadence Cadence { get; set; } = FrameCadence.Balanced;
     public bool StopSlowGeneration { get; set; }
     public bool AdaptiveOutput { get; set; }
