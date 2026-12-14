@@ -11,6 +11,8 @@ public sealed partial class Plugin
     [PluginService] internal static IPluginLog PluginLog {get;private set;}=null!;
     [PluginService] internal static IDalamudPluginInterface PluginInterface {get;private set;}=null!;
     [PluginService] internal static IClientState ClientState {get;private set;}=null!;
+    [PluginService] internal static ICondition Condition {get;private set;}=null!;
+    [PluginService] internal static IGameGui GameGui {get;private set;}=null!;
     [PluginService] internal static IPlayerState PlayerState {get;private set;}=null!;
     [PluginService] internal static IGameConfig GameConfig {get;private set;}=null!;
     private DlssController? dlss;
@@ -91,8 +93,9 @@ public sealed partial class Plugin
                 if(dlss?.HooksOk==true) dlss.OnSettingsChanged(rebuild);
                 qualityInfo="已保存";
             }
-            fg?.UpdateGameplay(ClientState.IsLoggedIn,PlayerState.IsLoaded,quality.StopSlowGeneration);
+            fg?.UpdateGameplay(ClientState.IsLoggedIn,PlayerState.IsLoaded,quality.StopSlowGeneration,ClientState.IsGPosing);
             fg?.UpdateXe(quality.ForceXeSS,dlss?.HooksOk==true);
+            fg?.CheckDisplay(quality,trial.Owned);
             fg?.AutoFlip(quality,trial.Owned);
             fg?.OutputTick();
             fg?.LimitOriginalFrame(quality);

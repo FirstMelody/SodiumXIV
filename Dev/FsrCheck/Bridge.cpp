@@ -22,6 +22,25 @@ using Microsoft::WRL::ComPtr;
 #include <thread>
 #include <string>
 using namespace std::chrono;
+// Keep the secondary presentation device independent of the game's
+// D3D11 effect runtime. Never change the process-wide SDK configuration.
+static HRESULT createOutputDevice(IDXGIAdapter* adapter,ID3D12Device** out){
+#ifdef __ID3D12DeviceFactory_INTERFACE_DEFINED__
+    auto getInterface=reinterpret_cast<decltype(&D3D12GetInterface)>(
+        GetProcAddress(GetModuleHandleW(L"d3d12.dll"),"D3D12GetInterface"));
+    ComPtr<ID3D12DeviceFactory> factory;
+    if(getInterface&&SUCCEEDED(getInterface(CLSID_D3D12DeviceFactory,IID_PPV_ARGS(&factory)))){
+        auto hr=factory->CreateDevice(adapter,D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(out));
+        if(SUCCEEDED(hr)){
+#ifdef FPCN_COMBO_TEST
+            printf(" DX12 factory");
+#endif
+            return hr;
+        }
+    }
+#endif
+    return D3D12CreateDevice(adapter,D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(out));
+}
 #define CHECK(x) do { auto rc_=(x); if(rc_!=0){error=(unsigned)rc_;return -__LINE__;} }while(0)
 struct Surface {
     ComPtr<ID3D11Texture2D> image;
@@ -131,7 +150,7 @@ struct Engine {
         ComPtr<IDXGIDevice> dxDevice;CHECK(a.As(&dxDevice));
         ComPtr<IDXGIAdapter> adapter;CHECK(dxDevice->GetAdapter(&adapter));
         ComPtr<IDXGIFactory4> fac;CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&fac)));
-        CHECK(D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&b)));
+        CHECK(createOutputDevice(adapter.Get(),b.GetAddressOf()));
 #ifdef FPCN_COMBO_TEST
         printf(" device %.1f",duration<double,std::milli>(steady_clock::now()-startTime).count());
 #endif
@@ -434,7 +453,9 @@ struct Engine {
         ComPtr<ID3D11Texture2D> image;
         CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&image)));
         D3D11_TEXTURE2D_DESC desc{};image->GetDesc(&desc);
-        if(desc.Width!=W||desc.Height!=H||desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||desc.SampleDesc.Count!=1)return -__LINE__;
+        // ResizeBuffers can precede the owner thread's next geometry poll.
+        if(desc.Width!=W||desc.Height!=H){skipped=true;return 0;}
+        if(desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||desc.SampleDesc.Count!=1)return -__LINE__;
         ComPtr<ID3D11Device> dev;image->GetDevice(&dev);
         if(dev.Get()!=a.Get())return -__LINE__;
         auto now=steady_clock::now();

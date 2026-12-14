@@ -35,6 +35,11 @@ int main(int argc,char** argv){
         UnifiedSession s;
         UINT info[4]{};
         const auto start=GetTickCount64();
+        UnifiedSession idle;
+        idle.e->initialized=true;
+        if(progressStatus(idle,info,start+30000)!=0)return 74;
+        idle.e->initialized=false;
+        if(progressStatus(idle,info,start+40001)!=-1001)return 75;
         auto* original=s.e.get();
         s.e->displayCount=28;
         if(progressStatus(s,info,start)!=1)return 61;
@@ -54,7 +59,20 @@ int main(int argc,char** argv){
             if(progressStatus(s,info,now+20)!=1)return 65;
         }
         s.shown=true;
-        if(progressStatus(s,info,start+6000000+621)!=-1001)return 66;
+        const auto base=start+6100000;
+        ++s.e->frame;s.e->displayCount+=1; // submitted but never completed
+        if(progressStatus(s,info,base)!=1)return 68;
+        if(progressStatus(s,info,base+621)!=-1001)return 66;
+        s.e->realCount=UINT(++s.e->frame);s.e->displayCount+=2;
+        if(progressStatus(s,info,base+622)!=1)return 69;
+        // No input at all: never a fault, uncover the game after 600 ms.
+        if(progressStatus(s,info,base+1300)!=3)return 70;
+        s.shown=false;
+        if(progressStatus(s,info,base+60000)!=0)return 71;
+        s.e->realCount=UINT(++s.e->frame);s.e->displayCount+=1;
+        if(progressStatus(s,info,base+60010)!=0)return 72;
+        s.e->realCount=UINT(++s.e->frame);s.e->displayCount+=1;
+        if(progressStatus(s,info,base+60020)!=1)return 73;
         printf("PASS: 100 focus cycles, stale frame suppression and foreground timeout\n");
         return 0;
     }
@@ -79,6 +97,15 @@ int main(int argc,char** argv){
     CHECK(a->CreateRenderTargetView(v.Get(),nullptr,&motion));
     buffer=back.Get();
     float bg[4]={.1f,.2f,.3f,1.f};
+    if(argc>1 && std::string_view(argv[1])=="source-only"){
+        for(int i=0;i<120;++i){
+            heartbeat=GetTickCount64();
+            ctx->ClearRenderTargetView(color.Get(),bg);
+            CHECK(sc->Present(0,0));
+            Sleep(10);
+        }
+        return 0;
+    }
     if(argc>1 && std::string_view(argv[1])=="mouse"){
         RECT rect{20,20,84,84};
         auto owner=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,L"BUTTON",L"",WS_POPUP,
@@ -102,6 +129,19 @@ int main(int argc,char** argv){
             passed+=mousePasses(owner,popup,{x,y});
         printf("mouse targets %d/64, enabled %d, hit %lld\n",passed,IsWindowEnabled(popup),
             (long long)SendMessageW(popup,WM_NCHITTEST,0,MAKELPARAM(32,32)));
+        UnifiedSession moved;
+        moved.popup=popup;moved.bounds=rect;moved.shown=true;
+        RECT next{110,100,174,164};
+        if(!SetWindowPos(owner,nullptr,110,100,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE))return 34;
+        if(trackWindow(moved,next)!=0)return 35;
+        RECT actual{};
+        if(!GetWindowRect(popup,&actual)||!EqualRect(&actual,&next))return 36;
+        CHECK(test->Present(0,0));
+        if(!mousePasses(owner,popup,{140,130}))return 37;
+        next.right+=32;
+        if(trackWindow(moved,next)!=-1005||!moved.paused||IsWindowVisible(popup))return 38;
+        printf("PASS: moved flip surface, click-through and resize suspension\n");
+        moved.popup=nullptr;
         test.Reset();DestroyWindow(popup);DestroyWindow(owner);
         return passed==64?0:33;
     }

@@ -70,6 +70,7 @@ internal sealed unsafe partial class FrameGeneration
 
     private bool CanAutoFlip(Configuration config)=>!autoFlipDone&&config.PreferFlip&&!Changing&&ActiveMode==OutputMode.Native;
     internal void AutoFlip(Configuration config,bool exclusive){
+        if(ExclusiveOutput)return;
         if(!autoFlipDone&&!config.UseAutomaticOutput&&!config.PreferFlip){
             if(config.PreferGeneration&&!Runtimes.Fsr.Installed)return;
             autoFlipDone=true;
@@ -109,7 +110,7 @@ internal sealed unsafe partial class FrameGeneration
                 : (CaptureConflict?OutputMode.Flip:OutputSettings.SavedMode(config));
             pendingMode=LastRequest;
             pendingTrial=false;
-            log($"前台无边框检查通过 · 自动开启 {LastRequest}");
+            log($"前台窗口检查通过 · 自动开启 {LastRequest}");
         }catch(Exception ex){
             autoFlipDone=true;
             FinishFlipCheck(false);

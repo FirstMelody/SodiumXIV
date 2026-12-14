@@ -114,7 +114,7 @@ internal sealed unsafe partial class FrameGeneration
     private void ComboNote(string value){ComboStatus=value;log("联合输出 · "+value);}
     internal void SetCombined(bool enable,bool test=true){
         if(enable && (Enabled||Flip||engine!=0||session!=0)){
-            ComboNote("请先关闭单独的插帧和无边框 Flip。");
+            ComboNote("请先关闭单独的插帧和 Flip。");
             return;
         }
         Limiter.ResetSample();
@@ -126,7 +126,7 @@ internal sealed unsafe partial class FrameGeneration
         showing=false;
         requestedAt=Environment.TickCount64;
         combinedDeadline=0;
-        ComboNote(enable?"等待前台无边框游戏和超分输入":session!=0?"正在释放旧输出":"已关闭");
+        ComboNote(enable?"等待前台游戏窗口和超分输入":session!=0?"正在释放旧输出":"已关闭");
     }
     private bool reportPlain;
     internal bool SessionFlip=>Flip&&session!=0;
@@ -185,6 +185,30 @@ internal sealed unsafe partial class FrameGeneration
         requestedAt=now;
         ComboNote(background?"后台暂停，保留输出会话":"已回到前台，等待新画面");
     }
+    private long resizeAfter,stallSince;
+    private int stallRestarts;
+    // A stall that still trips the watchdog rebuilds the output a few times
+    // before giving up, so a scene switch never leaves generation off.
+    private bool RestartStalledOutput(long now){
+        if(trialRequested||pendingMode.HasValue)return false;
+        if(now-stallSince>60000){stallSince=now;stallRestarts=0;}
+        if(++stallRestarts>3)return false;
+        pendingMode=ActiveMode;
+        pendingTrial=false;
+        resizeAfter=now+1500;
+        CloseCombined();
+        ComboNote($"输出超时，稍后自动重建（{stallRestarts}/3）");
+        return true;
+    }
+    private void RestartWindowOutput(long now){
+        if(!trialRequested&&pendingMode==null){
+            pendingMode=ActiveMode;
+            pendingTrial=false;
+            resizeAfter=now+450;
+        }
+        CloseCombined();
+        ComboNote("窗口变化，等待画面尺寸稳定");
+    }
     private void ComboTick(){
         lock(gate)try{
             if(disposed||(!Combined&&!Flip)){CloseCombined();return;}
@@ -214,9 +238,9 @@ internal sealed unsafe partial class FrameGeneration
                     hr=unifiedOpen(p,q,source,file);
                 if(hr<0){
                     ComboFail(hr switch{
-                        unchecked((int)0x80070005)=>"请切回游戏并使用无边框全屏",
+                        unchecked((int)0x80070005)=>"请切回游戏窗口",
                         unchecked((int)0x887A0004)=>"当前交换链不支持联合输出，请检查显示模式",
-                        unchecked((int)0x80070057)=>"请将游戏分辨率设为显示器分辨率，最高 3840×2160",
+                        unchecked((int)0x80070057)=>"游戏分辨率需匹配窗口客户区，最高 3840×2160",
                         _=>$"启动失败 0x{hr:X8}"
                     });
                     return;
@@ -227,14 +251,24 @@ internal sealed unsafe partial class FrameGeneration
                 ComboNote("后台初始化 · 原生画面保持可用");
                 return;
             }
-            if(sessionSource!=(nint)source){ComboFail("交换链已变化");CloseCombined();return;}
+            if(sessionSource!=(nint)source){RestartWindowOutput(now);return;}
             uint* info=stackalloc uint[4]{0,0,0,0};
             int rc=unifiedPoll(session,info);
+            if(rc==-1005){RestartWindowOutput(now);return;}
             if(rc==2){
                 SetComboPaused(true,now);
                 return;
             }
             if(Paused)SetComboPaused(false,now);
+            if(rc==3){
+                // The native side hid its window until frames arrive again.
+                showing=false;requestedAt=now;slowSamples=0;
+                ComboHud=Rate="";
+                Limiter.ResetSample();
+                ComboNote("游戏暂停送帧，暂时显示原生画面");
+                return;
+            }
+            if(rc==-1001&&RestartStalledOutput(now))return;
             if(rc<0){
                 var reason=rc switch{
                     -1001=>"输出超时",

@@ -40,7 +40,7 @@ public sealed partial class Plugin
             visible=true;page=2;Refresh();return;
         }
         fg.RequestMode(mode.Value,test);
-        if(!test&&fg.SelectedMode==mode.Value){
+        if(!test&&fg.SettingsMode(quality)==mode.Value){
             OutputSettings.Read(quality,mode.Value).Write(quality);
             quality.Save();
         }
@@ -186,8 +186,10 @@ public sealed partial class Plugin
         var current=OutputSettings.Read(quality,gen.SettingsMode(quality));
         var draft=outputDraft??current;
         Section("输出方式");
+        if(gen.ExclusiveOutput)ImGui.TextWrapped("独占全屏暂停 Flip 和 XeFG，返回窗口模式后恢复。");
         if(gen.CaptureConflict)ImGui.TextWrapped(FrameGeneration.CaptureWarning);
-        Switch("无边框 Flip",ref draft.Flip);
+        Switch("Flip",ref draft.Flip);
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("支持普通窗口和无边框全屏。Windows 可用时使用 Independent Flip，否则使用合成 Flip。");
         ImGui.SameLine(Em*16);
         Switch("补帧",ref draft.Generation);
         if(draft.Generation)
@@ -217,7 +219,7 @@ public sealed partial class Plugin
             Switch("分离游戏 UI，减少重影",ref draft.Protect);
             if(draft.Flip){
                 Switch("连续 2 秒提交低于输入时停止补帧",ref draft.StopSlow);
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("默认关闭。开启后仅停止补帧，保留无边框 Flip。");
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("默认关闭。开启后仅停止补帧，保留Flip。");
             }
         }
         Section("帧率限制");
@@ -275,8 +277,8 @@ public sealed partial class Plugin
         }
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
-        var status=outputDraft.HasValue?"待应用":gen.Changing?"正在应用":gen.Paused?"后台暂停，切回自动恢复":
-            gen.SettingsMode(quality)!=gen.SelectedMode?"等待前台无边框":gen.WaitingForWorld?"进入游戏后补帧":gen.Preparing?"正在准备":gen.RemainingSeconds>0?$"试用剩余 {gen.RemainingSeconds} 秒":
+        var status=outputDraft.HasValue?"待应用":gen.Changing?"正在应用":gen.ExclusiveOutput?(gen.Enabled?"独占全屏 · FSR FG":"独占全屏 · 原生输出"):gen.Paused?"后台暂停，切回自动恢复":
+            gen.SettingsMode(quality)!=gen.SelectedMode?"等待前台窗口":gen.WaitingForWorld?"进入游戏后补帧":gen.Preparing?"正在准备":gen.RemainingSeconds>0?$"试用剩余 {gen.RemainingSeconds} 秒":
             gen.Combined?gen.ComboHud.Length>0?gen.ComboHud:"联合输出采样中":
             gen.Enabled?gen.Rate.Length>0?gen.Rate:"等待补帧输入":
             gen.Flip?"Flip 已开启":"游戏原生输出";

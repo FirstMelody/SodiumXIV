@@ -31,10 +31,9 @@ struct Borderless {
     }
     static bool active(HWND game,RECT& r){
         if(!game||GetForegroundWindow()!=game||IsIconic(game)||!IsWindowVisible(game))return false;
-        MONITORINFO mi{sizeof(mi)};
-        if(!GetClientRect(game,&r)||!GetMonitorInfoW(MonitorFromWindow(game,MONITOR_DEFAULTTONULL),&mi))return false;
-        MapWindowPoints(game,nullptr,(POINT*)&r,2);
-        return EqualRect(&r,&mi.rcMonitor);
+        if(!GetClientRect(game,&r)||IsRectEmpty(&r))return false;
+        SetLastError(0);
+        return MapWindowPoints(game,nullptr,(POINT*)&r,2)!=0||GetLastError()==0;
     }
     HRESULT init(IDXGISwapChain* source,const DXGI_SWAP_CHAIN_DESC& desc,RECT r){
         owner=desc.OutputWindow;bounds=r;

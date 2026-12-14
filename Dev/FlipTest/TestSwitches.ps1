@@ -232,14 +232,20 @@ foreach($name in 'Fsr','FsrFlip','IntelFlip'){
     $request.Invoke($live,@([Enum]::Parse($modes,$name),$false))
     $apply.Invoke($live,@())
     foreach($state in @(@($false,$false),@($false,$true),@($true,$false),@($true,$true),@($false,$false),@($true,$true))){
-        $world.Invoke($live,@($state[0],$state[1],$false))
+        $world.Invoke($live,@($state[0],$state[1],$false,$false))
         $menu=!($state[0] -and $state[1])
         if($plain.GetValue($live) -ne $menu -or $waiting.GetValue($live) -ne $menu -or $actualMode.GetValue($live).ToString() -ne $name){throw "Menu gate failed $name"}
         for($n=0;$n -lt 5;$n++){if($slow.Invoke($live,@($true))){throw 'Unexpected automatic shutdown'}}
     }
-    $world.Invoke($live,@($true,$true,$true))
+    $world.Invoke($live,@($true,$false,$false,$true))
+    if($plain.GetValue($live)){throw "GPose interrupted $name"}
+    $world.Invoke($live,@($false,$false,$false,$true))
+    if(!$plain.GetValue($live)){throw "GPose retained generation after logout"}
+    $world.Invoke($live,@($true,$false,$false,$true))
+    if(!$plain.GetValue($live)){throw "GPose enabled generation in menu"}
+    $world.Invoke($live,@($true,$true,$true,$false))
     if($slow.Invoke($live,@($true)) -or $slow.Invoke($live,@($false)) -or $slow.Invoke($live,@($true)) -or !$slow.Invoke($live,@($true))){throw 'Optional slow shutdown threshold'}
-    $world.Invoke($live,@($false,$false,$true))
+    $world.Invoke($live,@($false,$false,$true,$false))
     if($slow.Invoke($live,@($true))){throw 'Menu contributed a slow window'}
 }
 $request.Invoke($live,@([Enum]::Parse($modes,'Native'),$false))
@@ -314,6 +320,17 @@ $apply.Invoke($live,@())
 if($active.GetValue($live)){throw 'Late CleanWindow load did not request shutdown'}
 $guard.Invoke($live,@($false))
 'PASS: CleanWindow conflict, late load and manual recovery'
+$policy=$type.GetMethod('SetDisplayPolicy',$flags)
+foreach($case in 'Flip','FsrFlip','IntelFlip','Fsr'){
+    $desired=[Enum]::Parse($modes,$case)
+    $policy.Invoke($live,@($true,$desired))
+    $expected=if($case -in 'FsrFlip','Fsr'){'Fsr'}else{'Native'}
+    $selected=$type.GetProperty('SelectedMode',$flags)
+    if($selected.GetValue($live).ToString() -ne $expected){throw "Exclusive routing $case"}
+    $policy.Invoke($live,@($false,$desired))
+    if($selected.GetValue($live) -ne $desired){throw "Restore $case"}
+}
+'PASS: exclusive and window routing'
 $flipDir=[IO.Directory]::CreateTempSubdirectory('SodiumFlip-')
 $autoProbe=$ctor.Invoke(@($flipDir.FullName,[Action[string]]{param($line)}))
 $begin=$type.GetMethod('BeginFlipCheck',$flags)

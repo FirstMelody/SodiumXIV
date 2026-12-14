@@ -111,7 +111,7 @@ internal sealed class Presentation(string root, Action<string> log) : IDisposabl
         var flip=shown.Count(f=>f.mode.Contains("Independent Flip",StringComparison.OrdinalIgnoreCase));
         var times=main.Select(f=>f.ms).Order().ToArray();
         var p99=times[(int)Math.Ceiling(times.Length*.99)-1];
-        return (output==0?"":"无边框 Flip 输出 · ")+$"前台提交 {times.Length} 帧 · {1000/times.Average():F1} FPS · P99 帧间隔 {p99:F2} ms · 未显示 {times.Length-shown.Length} 帧\n"+
+        return (output==0?"":"Flip 输出 · ")+$"前台提交 {times.Length} 帧 · {1000/times.Average():F1} FPS · P99 帧间隔 {p99:F2} ms · 未显示 {times.Length-shown.Length} 帧\n"+
                $"Independent Flip 占已显示帧 {100.0*flip/shown.Length:F1}%\n"+
                string.Join("\n",modes.Select(g=>$"{g.Key}   {g.Count()} 帧"));
     }

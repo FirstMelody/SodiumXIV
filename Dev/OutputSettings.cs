@@ -37,8 +37,10 @@ internal sealed unsafe partial class FrameGeneration
     internal bool WaitingForWorld=>!InWorld&&(Enabled||Combined);
     internal bool PlainFrames=>Flip||!InWorld;
     private bool stopSlow,resetInput=true;
-    internal void UpdateGameplay(bool loggedIn,bool playerLoaded,bool stopIfSlow){
-        bool active=loggedIn&&playerLoaded;
+    internal void UpdateGameplay(bool loggedIn,bool playerLoaded,bool stopIfSlow,bool gpose){
+        // GPose may temporarily replace the local actor. Never open the
+        // generation gate from a menu, or retain it after logout.
+        bool active=loggedIn&&(playerLoaded||(gpose&&InWorld));
         if(stopSlow!=stopIfSlow){stopSlow=stopIfSlow;slowSamples=0;}
         if(InWorld==active)return;
         lock(gate){
@@ -63,8 +65,8 @@ internal sealed unsafe partial class FrameGeneration
     private OutputMode ActiveMode=>Combined ? IntelActive ? OutputMode.IntelFlip : OutputMode.FsrFlip
         : Flip ? OutputMode.Flip : Enabled ? OutputMode.Fsr : OutputMode.Native;
     internal OutputMode SelectedMode=>pendingMode??ActiveMode;
-    internal OutputMode SettingsMode(Configuration c)=>!autoFlipDone&&!c.UseAutomaticOutput&&!Changing
-        ?OutputSettings.SavedMode(c):SelectedMode;
+    internal OutputMode SettingsMode(Configuration c)=>deferredOutput??(!autoFlipDone&&!c.UseAutomaticOutput&&!Changing
+        ?OutputSettings.SavedMode(c):SelectedMode);
     internal bool Changing=>pendingMode.HasValue;
     internal OutputMode LastRequest {get;private set;}
     internal volatile bool Paused;
@@ -81,16 +83,50 @@ internal sealed unsafe partial class FrameGeneration
         log(CaptureWarning);
     }
 
+    private OutputMode? deferredOutput;
+    private bool resumeStartup;
+    internal bool ExclusiveOutput {get;private set;}
+    internal void CheckDisplay(Configuration config,bool trial){
+        bool exclusive=trial||(SwapChainStatus.Exclusive()??ExclusiveOutput);
+        if(exclusive==ExclusiveOutput)return;
+        bool startup=resumeStartup||(!autoFlipDone&&!Changing);
+        if(startup&&!exclusive){
+            ExclusiveOutput=resumeStartup=false;
+            deferredOutput=null;
+            if(ActiveMode!=OutputMode.Native||Changing)RequestMode(OutputMode.Native);
+            autoFlipDone=false;eligibleSource=0;
+            return;
+        }
+        var wanted=startup?(config.UseAutomaticOutput?OutputMode.Flip:OutputSettings.SavedMode(config)):deferredOutput??SelectedMode;
+        if(!startup&&(pendingMode.HasValue?pendingTrial:trialRequested&&WantsFlip(ActiveMode)))wanted=OutputMode.Native;
+        SetDisplayPolicy(exclusive,wanted);
+        resumeStartup=startup;
+    }
+    private void SetDisplayPolicy(bool exclusive,OutputMode wanted){
+        ExclusiveOutput=exclusive;
+        if(CaptureConflict&&Generates(wanted))wanted=OutputMode.Native;
+        log(exclusive?"独占全屏，暂停 Flip":"窗口模式，恢复输出设置");
+        if(!autoFlipDone&&wanted==OutputMode.Flip&&!Changing)return;
+        RequestMode(wanted);
+    }
     internal void RequestMode(OutputMode mode,bool test=false){
         CancelAutomaticFg();
         if(CaptureConflict&&Generates(mode)){
             log(CaptureWarning);
             return;
         }
+        resumeStartup=false;
         autoFlipDone=true;
         if(flipCheck!=null)FinishFlipCheck(true);
+        deferredOutput=null;
+        if(ExclusiveOutput&&WantsFlip(mode)){
+            if(!test&&mode!=OutputMode.Native)deferredOutput=mode;
+            mode=!test&&mode==OutputMode.FsrFlip&&Runtimes.Fsr.Installed
+                ?OutputMode.Fsr:OutputMode.Native;
+        }
         verifyManualFlip=WantsFlip(mode);
         LastRequest=mode;
+        resizeAfter=0;
         pendingMode=mode;
         pendingTrial=test;
     }
@@ -101,6 +137,20 @@ internal sealed unsafe partial class FrameGeneration
         if((pendingMode==null&&retiringWorker==null)||!Monitor.TryEnter(gate))return;
         try{
             if(disposed||inside||Retiring()||pendingMode is not { } mode)return;
+            if(resizeAfter!=0){
+                long now=Environment.TickCount64;
+                if(now<resizeAfter||!GameForeground())return;
+                var dev=FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Device.Instance();
+                var source=dev==null||dev->SwapChain==null?0:(nint)dev->SwapChain->DXGISwapChain;
+                if(source==0||flipEligible(source)!=0){
+                    if(now-resizeAfter<5000)return;
+                    resizeAfter=0;
+                    pendingMode=null;
+                    ComboNote("窗口与游戏分辨率不匹配，已恢复原生输出");
+                    return;
+                }
+                resizeAfter=0;
+            }
             if(Runtimes.Missing(mode)!=null)return;
             if(engine!=0&&appliedCadence!=Cadence)ApplyCadence();
             if(mode==ActiveMode){

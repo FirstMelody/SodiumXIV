@@ -13,6 +13,8 @@ struct UnifiedSession {
     bool resuming{};
     ULONGLONG progress=GetTickCount64();
     UINT lastCount{};
+    ULONGLONG inputAt=GetTickCount64();
+    UINT inputFrame{};
     ~UnifiedSession(){
         if(worker)CloseHandle(worker);
         if(popup && IsWindow(popup)){
@@ -128,30 +130,59 @@ static int progressStatus(UnifiedSession& s,UINT* info,ULONGLONG now){
         s.resuming=true;
     }
     if(info[2]!=s.lastCount){s.progress=now;s.lastCount=info[2];}
+    // No new input and nothing in flight: the game stopped feeding frames
+    // (GPose, loading, render target rebuild). The output has not failed.
+    const UINT frame=UINT(e.frame);
+    if(frame!=s.inputFrame){s.inputFrame=frame;s.inputAt=now;}
+    else if((frame||e.initialized) && info[0]==frame && !e.busy){
+        s.progress=now;
+        if(s.shown && now-s.inputAt>600){
+            // Uncover the game instead of holding a stale picture over it.
+            s.resuming=true;
+            s.resumeCount=info[2];
+            s.resumeFrame=frame+1;
+            return 3;
+        }
+    }
     if(now-s.progress>(s.shown?600u:(e.useIntel?10000u:4000u)))return -1001;
     if(s.resuming && INT(info[0]-s.resumeFrame)<0)return 0;
     if(info[2]-s.resumeCount<2)return 0;
     s.resuming=false;
     return 1;
 }
+static int trackWindow(UnifiedSession& s,const RECT& r){
+    if(!EqualRect(&r,&s.bounds)){
+        if(r.right-r.left!=s.bounds.right-s.bounds.left||r.bottom-r.top!=s.bounds.bottom-s.bounds.top){
+            pauseUnified(s);
+            return -1005;
+        }
+        if(!SetWindowPos(s.popup,nullptr,r.left,r.top,0,0,
+            SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER))return -1003;
+        s.bounds=r;
+    }
+    return 0;
+}
 API int unifiedPoll(UnifiedRef* ref,UINT* info){
     auto& s=**ref;
     if(!IsWindow(s.owner)||!IsWindow(s.popup))return -1002;
     RECT r{};
-    if(!Borderless::active(s.owner,r)||!EqualRect(&r,&s.bounds)){
-        if(GetForegroundWindow()!=s.owner||IsIconic(s.owner)||!IsWindowVisible(s.owner)){
-            pauseUnified(s);
-            return 2;
-        }
-        return -1002;
+    if(!Borderless::active(s.owner,r)){
+        pauseUnified(s);
+        return 2;
     }
+    if(int change=trackWindow(s,r))return change;
     auto rc=progressStatus(s,info,GetTickCount64());
     if(rc<0)return rc;
+    if(rc==3){
+        ShowWindow(s.popup,SW_HIDE);
+        s.shown=false;
+        return 3;
+    }
     if(rc>0&&!s.shown){
         if(!SetWindowPos(s.popup,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_NOOWNERZORDER))return -1003;
         s.shown=true;
         POINT center{r.left+(r.right-r.left)/2,r.top+(r.bottom-r.top)/2};
-        if(!mousePasses(s.owner,s.popup,center)){
+        if(WindowFromPoint(center)==s.popup){
             if(GetForegroundWindow()!=s.owner){pauseUnified(s);return 2;}
             return -1004;
         }

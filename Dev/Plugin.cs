@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Numerics;
 
 using Dalamud.Bindings.ImGui;
+using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Command;
 using Dalamud.Plugin;
 
@@ -103,6 +104,12 @@ public sealed partial class Plugin : IDalamudPlugin
         legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
         pi.UiBuilder.OpenMainUi += Toggle;
         pi.UiBuilder.OpenConfigUi += Toggle;
+        // Frames reach the output from Draw, so it must keep running in GPose,
+        // cutscenes and with the game UI hidden. Our own windows are hidden below.
+        pi.UiBuilder.DisableAutomaticUiHide = true;
+        pi.UiBuilder.DisableGposeUiHide = true;
+        pi.UiBuilder.DisableCutsceneUiHide = true;
+        pi.UiBuilder.DisableUserUiHide = true;
         pi.ActivePluginsChanged += OnActivePluginsChanged;
         framework.Update += UpdateTrial;
         pi.UiBuilder.Draw += Draw;
@@ -160,6 +167,7 @@ public sealed partial class Plugin : IDalamudPlugin
         fg?.Drawn();
         fg?.QueueOutput();
         PollLibraries();
+        if (GameUiHidden()) return;
         if (visible && page==2 && Environment.TickCount64 >= nextChainRead && !presentation.Busy)
         {
             nextChainRead = Environment.TickCount64 + 5000;
@@ -183,6 +191,9 @@ public sealed partial class Plugin : IDalamudPlugin
         if (!visible) return;
         DrawWindow();
     }
+    private static bool GameUiHidden() => GameGui.GameUiHidden || ClientState.IsGPosing ||
+        Condition[ConditionFlag.OccupiedInCutSceneEvent] || Condition[ConditionFlag.WatchingCutscene] ||
+        Condition[ConditionFlag.WatchingCutscene78];
     private void DrawDiagnostics()
     {
         if(fg?.Combined==true||fg?.Flip==true)ImGui.TextWrapped("请停止联合输出后再采样主交换链。");
@@ -387,7 +398,7 @@ public sealed partial class Plugin : IDalamudPlugin
             ImGui.TextUnformatted(hudScale+"   ·   "+hudReflex);
             Row("输出");
             ImGui.TextUnformatted(fg.WaitingForWorld?(fg.Combined?"Flip · 进入游戏后补帧":"原始帧 · 进入游戏后补帧"):fg.Combined?(fg.IntelActive?"XeFG ×2 + Flip":"FSR FG ×2 + Flip"):
-                fg.Flip?"无边框 Flip":fg.Enabled?"FSR FG ×2":"游戏原生");
+                fg.Flip?"Flip":fg.Enabled?"FSR FG ×2":"游戏原生");
             if(fg.WaitingForWorld)ImGui.TextWrapped("标题和角色选择界面仅显示原始帧。");
             else if(fg.Combined)ImGui.TextWrapped(fg.ComboHud.Length>0?fg.ComboHud:fg.ComboStatus);
             else if(fg.Enabled)ImGui.TextWrapped(fg.Rate.Length>0?fg.Rate:"等待补帧输入");
