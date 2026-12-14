@@ -72,6 +72,7 @@ public sealed partial class Plugin
             if(pacing!=null)pacing.FrameStart();
             else fg.LimitOriginalFrame(quality);
             if(Interlocked.Exchange(ref checkCapturePlugins,0)!=0){
+                fg.AcrylicLoaded=pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName=="AcrylicXIV");
                 bool loaded=pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName=="CleanWindow");
                 if(loaded)cleanWindow??=new CleanWindowCompat(Write);
                 fg.SetCaptureConflict(cleanWindow?.Refresh(loaded)==false);

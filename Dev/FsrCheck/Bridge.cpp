@@ -247,12 +247,13 @@ struct Engine {
     HudResolve hud;
     ComPtr<ID3D11Texture2D> offscreen;
     bool resolved{};
+    bool acrylicEdges{};
     UINT lastFlags=~0u;
     void pushMaskParams(bool native,bool ended,bool bg){
-        const UINT flags=UINT(native)|(ended<<1)|(bg<<2)|(resolved<<3);
+        const UINT flags=UINT(native)|(ended<<1)|(bg<<2)|(resolved<<3)|(acrylicEdges<<4);
         if(flags==lastFlags)return;
         lastFlags=flags;
-        const float k[8]{resolved?1.f:0.f,0,0,.5f/255,native?1.f:0.f,useIntel?1.f:0.f,ended?1.f:0.f,bg?1.f:0.f};
+        const float k[8]{resolved?1.f:0.f,acrylicEdges?1.f:0.f,0,.5f/255,native?1.f:0.f,useIntel?1.f:0.f,ended?1.f:0.f,bg?1.f:0.f};
         ctx->UpdateSubresource(maskParams.Get(),0,nullptr,k,0,0);
     }
     bool wait(UINT64 value){
@@ -355,7 +356,7 @@ struct Engine {
             // The combined swap chain handles UI extraction internally.
             if(unified){
                 // Extract changed pixels before interpolation, including translucent panels.
-                // Store the final composited colour exactly; unchanged pixels stay transparent.
+                // Preserve the final colour on real frames. Unchanged pixels stay transparent.
                 {
                     D3D11_BUFFER_DESC bd{};bd.ByteWidth=32;bd.Usage=D3D11_USAGE_DEFAULT;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
                     const float k[8]{0,0,0,.5f/255,0,0,0,0};
@@ -369,7 +370,35 @@ struct Engine {
                     RWTexture2D<unorm float4> ui:register(u0);
                     [numthreads(8,8,1)] void main(uint3 id:SV_DispatchThreadID){
                         float4 a=scene[id.xy];float3 b=finalColor[id.xy].rgb;
-                        ui[id.xy]=((k.x>0&&a.a<.5)||any(abs(a.rgb-b)>k.w))?float4(b,1):float4(0,0,0,0);
+                        float3 delta=b-a.rgb;
+                        float3 diff=abs(delta);
+                        float peak=max(diff.r,max(diff.g,diff.b));
+                        if(peak<=k.w){
+                            ui[id.xy]=(k.x>0&&a.a<.5)?float4(b,1):0;
+                            return;
+                        }
+                        // The final Acrylic composite no longer contains coverage.
+                        // Soften only small residuals, keeping high-contrast text
+                        // and the pixels next to it on the original opaque path.
+                        [branch] if(k.y>0 && peak<20.0/255){
+                            int2 p=id.xy;
+                            float3 nearby=0;
+                            [unroll] for(int j=0;j<4;j++){
+                                int2 q=p+int2(j==0?-1:j==1?1:0,j==2?-1:j==3?1:0);
+                                nearby=max(nearby,abs(scene[q].rgb-finalColor[q].rgb));
+                            }
+                            if(all(nearby<32.0/255)){
+                                // Bound alpha so that straight RGB stays in gamut.
+                                // Round up to RGBA8 before reconstructing the layer.
+                                float3 room=lerp(a.rgb,1-a.rgb,step(0,delta));
+                                float3 bound=diff/max(room,1.0/255);
+                                float opacity=max(smoothstep(0,20.0/255,peak),max(bound.r,max(bound.g,bound.b)));
+                                opacity=ceil(saturate(opacity)*255)/255;
+                                ui[id.xy]=float4(saturate(a.rgb+delta/opacity),opacity);
+                                return;
+                            }
+                        }
+                        ui[id.xy]=float4(b,1);
                     })";
                 ComPtr<ID3DBlob> codeMask;ComPtr<ID3D11ComputeShader> extract;
                 CHECK(D3DCompile(mask,sizeof(mask)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&codeMask,nullptr));
@@ -504,7 +533,7 @@ struct Engine {
         if(vd.Width==W&&vd.Height==H)ctx->CopyResource(input[2].image.Get(),v);
         else ctx->CopySubresourceRegion(input[2].image.Get(),0,0,0,0,v,0,&area);
         ctx->ExecuteCommandList(convert.Get(),TRUE);
-        gotScene=false;sceneSource=nullptr;
+        gotScene=false;sceneSource=nullptr;acrylicEdges=false;
         uiOpen=uiEnded=uiBgTaken=resolved=false;offscreen.Reset();
         uiAccepted=uiRejected=0;
         ready=true;return 0;
@@ -1260,7 +1289,8 @@ API int capture(Engine** ptr,const wchar_t* path,ID3D11Texture2D* z,ID3D11Textur
         return (*ptr)->capture(z,v,w,h,x,y,mx,my,cut!=0);
     } catch(...){return -__LINE__;}
 }
-API int finishHud(Engine* e,IDXGISwapChain* sc){
+API int finishHud(Engine* e,IDXGISwapChain* sc,int acrylic=0){
+    if(e)e->acrylicEdges=acrylic&&e->unified&&!e->useIntel&&!e->hasLayers;
     return e?e->finishHud(sc):0;
 }
 API int saveOffscreen(Engine* e,ID3D11Texture2D* texture){

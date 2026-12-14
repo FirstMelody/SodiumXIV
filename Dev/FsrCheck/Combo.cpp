@@ -354,6 +354,7 @@ int main(int argc,char** argv){
         const std::string_view mode(argv[1]);
         const bool offscreen=mode=="offscreen"||mode=="offscreen-intel";
         const bool hudProbe=mode=="hud-probe"||mode=="hud-probe-intel";
+        const bool glass=mode=="glass";
         const bool limited=mode=="layers-limited";
         const bool replay=mode=="layers-native"||limited;
         bool fx=replay||mode=="layers"||mode=="layers-intel";
@@ -469,14 +470,14 @@ int main(int argc,char** argv){
                         float ungraded[]={.7f,.6f,.5f,1};
                         ctx->ClearRenderTargetView(color.Get(),ungraded);
                     }
-                    if(offscreen||bench||cycle!=1){
+                    if(glass||offscreen||bench||cycle!=1){
                         if(offscreen){
                             ctx->ClearRenderTargetView(sceneView.Get(),bg);
                             if(saveOffscreen(e,v.Get())!=-8||saveOffscreen(e,sceneColor.Get())!=1)return 110;
                         }else if(e->saveScene(sc.Get())!=1)return 17;
                         saved++;
                     }
-                    if(offscreen||hudProbe||cadenceTest||cycle!=1){
+                    if(glass||offscreen||hudProbe||cadenceTest||cycle!=1){
                         if(!hudProbe||cycle!=1)lastBadge=i;
                         D3D11_RECT badge{64+i,fx?432:32,100+i,fx?456:56};
                         float panel[]={.6f,.4f,.2f,1};
@@ -514,6 +515,13 @@ int main(int argc,char** argv){
                             }
                             if(finishHud(e,sc.Get())!=1)return 115;
                         }else ctx1->ClearView(color.Get(),panel,&badge,1);
+                        if(glass){
+                            // Simulate an eight-code-value blur fringe on the left of a moving panel.
+                            D3D11_RECT edge{badge.left-12,32,badge.left,56};
+                            float fringe[]={34.f/255,51.f/255,77.f/255,1};
+                            ctx1->ClearView(color.Get(),fringe,&edge,1);
+                            if(finishHud(e,sc.Get(),cycle!=1)!=1)return 122;
+                        }
                         if(offscreen&&finishHud(e,sc.Get())!=1)return 111;
                     }
                     if(fx){
@@ -583,6 +591,17 @@ int main(int argc,char** argv){
                 for(int y=0;!fx&&y<80;y++)for(int x=0;x<500;x++){
                     auto p=(unsigned char*)mapped.pData+y*mapped.RowPitch+x*4;
                     bool inside=x>=64+lastBadge&&x<100+lastBadge&&y>=32&&y<56;
+                    if(glass&&x>=52+lastBadge&&x<64+lastBadge&&y>=32&&y<56){
+                        const bool opaque=cycle==1||x==63+lastBadge;
+                        if(opaque?(p[3]!=255||p[0]!=34):(p[3]==0||p[3]>=128))errors++;
+                        for(int c=0;c<3;c++){
+                            float a=p[3]/255.f,base=c==0?26.f:c==1?51.f:76.f;
+                            float target=c==0?34.f:c==1?51.f:77.f;
+                            if(fabsf(base+(p[c]-base)*a-target)>1.01f)errors++;
+                        }
+                        if(x==55+lastBadge&&y==40)printf("Glass edge alpha %u/255, original %u, midpoint %.1f\n",p[3],p[0],86.f+(p[0]-86.f)*p[3]/255.f);
+                        continue;
+                    }
                     if(inside?(p[0]!=153||p[1]!=102||p[2]!=51||p[3]!=255):p[3]!=0)errors++;
                 }
                 ctx->Unmap(read.Get(),0);

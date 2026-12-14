@@ -6,7 +6,9 @@ namespace FramePerfect;
 internal sealed unsafe partial class FrameGeneration
 {
     private Hook<ImmediateContext.Delegates.DoSetTargetCommand>? targetHook;
-    private delegate* unmanaged<nint,void*,int> saveScene,saveOffscreen,finishHud;
+    private delegate* unmanaged<nint,void*,int> saveScene,saveOffscreen;
+    private delegate* unmanaged<nint,void*,int,int> finishHud;
+    internal volatile bool AcrylicLoaded;
     private readonly CallbackLifetime targetCallbacks=new();
     private bool afterEval,sceneBound,gotHud;
     private int hudFrames;
