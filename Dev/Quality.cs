@@ -23,11 +23,14 @@ public sealed partial class Plugin
     private int mode,preset,reflexMode,superResolution;
     private float scale=66.7f,sharp;
     private string qualityInfo="", inputInfo="";
+    private string qualityDir="";
+    private long nextQualityInit;
     private long nextInputs;
     private static readonly DlssMode[] Modes=[DlssMode.GameDefault,DlssMode.Dlaa,DlssMode.Quality,DlssMode.Balanced,DlssMode.Performance,DlssMode.UltraPerformance,DlssMode.Custom];
     private static readonly PresetOverride[] Presets=[PresetOverride.Game,PresetOverride.NvidiaDefault,PresetOverride.F,PresetOverride.J,PresetOverride.K,PresetOverride.L,PresetOverride.M];
     private void InitQuality(string dir)
     {
+        qualityDir=dir;
         try
         {
             if(pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName is "FramePerfect" or "FramePerfectCN" or "XivDlssFix"))
@@ -49,6 +52,7 @@ public sealed partial class Plugin
             quality.OutputTarget=Math.Clamp(quality.OutputTarget,60,480);
             if(!Enum.IsDefined(quality.Cadence))quality.Cadence=FrameCadence.Balanced;
             fg=new FrameGeneration(dir,Write){SeparateHud=quality.ProtectHud,UiDetect=quality.UiDetection,FsrUi=OutputSettings.SavedFsrUi(quality),Cadence=quality.Cadence};
+            fg.ConfigureGeneration(quality);
             fg.InitHud();
             pacing=new FramePacing(quality,log){Generation=fg};
             dlss=new DlssController(quality,log){Pacing=pacing};
@@ -64,11 +68,18 @@ public sealed partial class Plugin
 
     private unsafe void UpdateQuality()
     {
-        if(fg==null)return;
+        if(fg==null)
+        {
+            if(qualityDir.Length==0 || !ClientState.IsLoggedIn || Environment.TickCount64<nextQualityInit) return;
+            nextQualityInit=Environment.TickCount64+3000;
+            InitQuality(qualityDir);
+            if(fg==null)return;
+        }
         try
         {
             // Earliest framework callback available here, before plugin rendering work.
             fg.UpdateGameplay(ClientState.IsLoggedIn,PlayerState.IsLoaded,quality.StopSlowGeneration,ClientState.IsGPosing);
+            fg.ConfigureGeneration(quality);
             if(pacing!=null)pacing.FrameStart();
             else fg.LimitOriginalFrame(quality);
             if(Interlocked.Exchange(ref checkCapturePlugins,0)!=0){
@@ -113,7 +124,7 @@ public sealed partial class Plugin
                 inputInfo=FrameInputs.Read();
             }
         }
-        catch(Exception e){qualityInfo=e.Message;Write("画质更新 "+e.Message);DisposeQuality();}
+        catch(Exception e){qualityInfo=e.Message;Write("画质更新 "+e);DisposeQuality();}
     }
     private static void Choice(string name,ReadOnlySpan<string> items,ref int index)
     {
@@ -162,7 +173,7 @@ public sealed partial class Plugin
         if(pacing!=null){
             Section("低延迟");
             Switch("输入前等待",ref earlyWait);
-            if(gen.WantsXeLL)ImGui.TextUnformatted(gen.LatencyLabel);
+            if(gen.WantsXeLL||gen.WantsStreamline)ImGui.TextUnformatted(gen.LatencyLabel);
             else if(gen.Radeon){
                 Switch("Anti-Lag 2（实验）",ref antiLag2);
                 ImGui.TextWrapped("FSR FG + Flip 时自动启用。请勿与驱动 Anti-Lag 同时开启。");
@@ -200,7 +211,7 @@ public sealed partial class Plugin
             ImGui.TextWrapped("CAS  "+dlss.SharpenState);
         }
         if(pacing!=null)ImGui.TextWrapped(pacing.WaitStatus);
-        if(fg is {} output&&(output.WantsXeLL||output.Radeon&&quality.AntiLag2))
+        if(fg is {} output&&(output.WantsXeLL||output.WantsStreamline||output.Radeon&&quality.AntiLag2))
             ImGui.TextWrapped(output.LatencyStats.Length>0?output.LatencyStats:output.LatencyLabel);
         else if(pacing!=null&&fg?.Rtx==true)ImGui.TextWrapped($"Reflex  {pacing.ReflexState}  {pacing.ReflexLatency}");
     }

@@ -1,6 +1,6 @@
 # SodiumXIV
 
-适用于最终幻想 XIV 的 Dalamud 图形插件。支持 DLSS 和 XeSS 超分、FSR FG 和 XeFG 补帧、窗口化 Flip、Reflex、XeLL、性能浮窗与运行库管理。
+适用于最终幻想 XIV 的 Dalamud 图形插件。支持 DLSS 和 XeSS 超分、FSR FG、XeFG、DLSS FG 和 CUDA XeFG 补帧、窗口化 Flip、Reflex、XeLL、性能浮窗与运行库管理。
 
 ## 安装
 
@@ -13,6 +13,8 @@
 停用 FramePerfectCN、Frame Perfect 和 XivDlssFix 后安装 SodiumXIV。使用 `/sodium` 打开设置，也支持旧命令 `/fpcn`。
 
 ## 使用
+
+DLSS FG 和 CUDA XeFG 需要 Flip 和额外的运行库。[运行库与倍率说明](https://github.com/FirstMelody/SodiumXIV/blob/main/Dev/DlssG/README.md)。关闭补帧并保留 Flip 可复用当前输出会话。
 
 在「补帧与 Flip」页选择引擎和 UI 处理方式，点击「应用」。底图计数表示成功取得 UI 绘制前画面的帧数，无法单独证明遮罩正确。
 

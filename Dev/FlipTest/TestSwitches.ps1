@@ -7,6 +7,34 @@ foreach($name in 'Dalamud.Bindings.ImGui','FFXIVClientStructs','Dalamud'){
 $asm=[Reflection.Assembly]::LoadFrom("$PSScriptRoot\..\bin\Release\SodiumXIV.dll")
 $type=$asm.GetType("FramePerfect.FrameGeneration",$true)
 $static=[Reflection.BindingFlags]'NonPublic,Static'
+$route=$type.GetMethod('CompatibleGpu',$static)
+foreach($model in 'GeForce RTX 3070 Laptop GPU','NVIDIA GeForce RTX 2080 Ti'){
+    if(!$route.Invoke($null,@($model))){throw "Missing compatible adapter $model"}
+}
+foreach($model in 'NVIDIA GeForce RTX 4090','NVIDIA GeForce RTX 5090','NVIDIA RTX 3000 Ada','AMD Radeon'){
+    if($route.Invoke($null,@($model))){throw "Wrong SM86 route $model"}
+}
+'PASS: native and compatibility runtime isolation'
+$claim=$type.GetMethod('ClaimSm86Bridge',$static)
+$key=$type.GetField('Sm86OwnerKey',$static).GetRawConstantValue()
+$previous=[AppDomain]::CurrentDomain.GetData($key)
+try {
+    $first=[object[]]@([IntPtr]1234,$false)
+    $same=[object[]]@([IntPtr]1234,$false)
+    $other=[object[]]@([IntPtr]5678,$false)
+    if(!$claim.Invoke($null,$first) -or !$first[1] -or !$claim.Invoke($null,$same) -or $same[1] -or $claim.Invoke($null,$other) -or $other[1]){throw 'SM86 bridge ownership'}
+} finally { [AppDomain]::CurrentDomain.SetData($key,$previous) }
+'PASS: SM86 retains one bridge reference across reloads and rejects different builds'
+$expand=$type.GetMethod('ExpandCameraView',$static)
+$raw=[Numerics.Matrix4x4]::new(0,-0.70710665,0.7071067,4.5904e-41,0,0.70710665,0.7071067,7.64e-43,-0.9999999,0,0,0,111.22406,-155.8779,125.50266,0)
+$view=$expand.Invoke($null,@($raw))
+$raw.M14=[float]::NaN
+$raw.M44=[float]::PositiveInfinity
+if($expand.Invoke($null,@($raw)) -ne $view -or $view.M44 -ne 1 -or $view.M14 -or $view.M24 -or $view.M34 -or $view.Translation -ne $raw.Translation){throw 'Invalid affine camera expansion'}
+$proj=[Numerics.Matrix4x4]::new(1.2784687,0,0,0,0,2.432765,0,0,0,0,0,-1,0,0,0.1,0)
+$inv=[Numerics.Matrix4x4]::Identity
+if(![Numerics.Matrix4x4]::Invert(($view*$proj),[ref]$inv) -or ![float]::IsFinite($inv.M43)){throw 'Invalid reversed-Z view projection'}
+'PASS: game camera padding, non-finite padding and infinite reversed-Z projection'
 $upgrade=$asm.GetType('FramePerfect.DllUpdater',$true).GetMethod('NeedsUpgrade',$static)
 foreach($v in '310.6.0','310.9.16','311.0.0','','unknown'){
     if($upgrade.Invoke($null,@($v,'310.9.16')) -ne ($v -eq '310.6.0')){throw "Unexpected DLSS upgrade decision for $v"}
@@ -65,9 +93,20 @@ $empty=$managerType.GetConstructors($flags)[0].Invoke(@($emptyRoot.FullName))
 $complete=$managerType.GetConstructors($flags)[0].Invoke(@([string]$fixture))
 $missing=$managerType.GetMethod('Missing',$flags)
 foreach($state in [Enum]::GetValues($asm.GetType('FramePerfect.OutputMode',$true))){
-    if(($null -ne $missing.Invoke($empty,@($state))) -ne ($state.ToString() -ne 'Native')){throw "Missing dependency not reported $state"}
+    if(($null -ne $missing.Invoke($empty,@($state))) -ne ($state.ToString() -notin 'Native','DlssFlip','CudaFlip')){throw "Missing dependency not reported $state"}
     if($missing.Invoke($complete,@($state))){throw "Existing runtime ignored $state"}
 }
+# DLSS-G uses a private pinned SDK directory. The FSR/Xe runtime manager must not install it.
+$dlssProbe=$type.GetConstructors($flags)[0].Invoke(@($emptyRoot.FullName,[Action[string]]{param($line)}))
+$type.GetMethod('SetCombined',$flags).Invoke($dlssProbe,@($true,$false))
+$dlssMode=[Enum]::Parse($asm.GetType('FramePerfect.OutputMode',$true),'DlssFlip')
+$type.GetMethod('RequestMode',$flags).Invoke($dlssProbe,@($dlssMode,$true))
+$check=$type.GetField('dlssCheck',$flags).GetValue($dlssProbe)
+try { $check.GetAwaiter().GetResult() | Out-Null } catch { if($_.Exception.GetBaseException() -isnot [IO.IOException]){ throw } }
+$type.GetMethod('ApplyPending',$flags).Invoke($dlssProbe,@())
+if(!$check.IsFaulted -or $type.GetProperty('SelectedMode',$flags).GetValue($dlssProbe).ToString() -ne 'FsrFlip'){throw 'DLSS trial disturbed active output'}
+if($type.GetProperty('ReserveLatency',$flags).GetValue($dlssProbe)){throw 'DLSS trial retained Reflex'}
+'PASS: DLSS trial rejects missing SDK and preserves active FSR and Reflex'
 'PASS: bridge-only install, dependency detection, existing runtime reuse'
 if(!('SodiumTestHandler' -as [type])){
     Add-Type -TypeDefinition @"
@@ -212,12 +251,21 @@ $apply.Invoke($live,@())
 'PASS: draft, apply, mode switching, trial promotion and focus retention'
 # Simulate a running native session at the framework boundary. Never call
 # the native poller with the sentinel handles.
-foreach($backend in 'FsrFlip','IntelFlip'){
+foreach($name in 'CudaFlip','DlssFlip'){
+    $nv=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+    $type.GetMethod('StartDlss',$flags).Invoke($nv,@([Enum]::Parse($modes,$name)))
+    if($type.GetField('trialRequested',$flags).GetValue($nv) -or $type.GetField('combinedDeadline',$flags).GetValue($nv) -or $actualMode.GetValue($nv).ToString() -ne $name){throw "Unexpected timer on $name"}
+    $nv.Dispose()
+}
+'PASS: no expiration on Streamline modes'
+foreach($backend in 'FsrFlip','IntelFlip','DlssFlip','CudaFlip'){
     $probe=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
     $type.GetField('session',$flags).SetValue($probe,[IntPtr]101)
     $type.GetField('engine',$flags).SetValue($probe,[IntPtr]102)
     $active.SetValue($probe,$true)
     $intelActive.SetValue($probe,($backend -eq 'IntelFlip'))
+    $type.GetField('DlssActive',$flags).SetValue($probe,($backend -in 'DlssFlip','CudaFlip'))
+    $type.GetField('DlssXefg',$flags).SetValue($probe,($backend -eq 'CudaFlip'))
     foreach($name in 'Flip',$backend,'Flip',$backend){
         $request.Invoke($probe,@([Enum]::Parse($modes,$name),$false))
         $apply.Invoke($probe,@())
@@ -237,7 +285,7 @@ foreach($backend in 'FsrFlip','IntelFlip'){
     $type.GetField('session',$flags).SetValue($probe,[IntPtr]::Zero)
     $probe.Dispose()
 }
-'PASS: applying Flip preserves live FSR and Intel sessions'
+'PASS: applying Flip preserves all four live backend sessions'
 $world=$type.GetMethod("UpdateGameplay",$flags)
 $slow=$type.GetMethod("SlowGeneration",$flags)
 $plain=$type.GetProperty("PlainFrames",$flags)
@@ -291,14 +339,16 @@ foreach($choice in 0,1,2,3){
 $pref.FsrUi=1
 $pref.StopSlowGeneration=$true
 $pref.Cadence=[Enum]::Parse($cadences,'Smooth')
-foreach($name in 'Native','Flip','Fsr','FsrFlip','IntelFlip'){
+$pref.FgMultiplier=4
+$pref.CudaFlow=3
+foreach($name in 'Native','Flip','Fsr','FsrFlip','IntelFlip','DlssFlip','CudaFlip'){
     $wanted=[Enum]::Parse($modes,$name)
     $draft=$readOptions.Invoke($null,@($pref,$wanted))
     $writeOptions.Invoke($draft,@($pref))
     $json=[Text.Json.JsonSerializer]::Serialize($pref,$pref.GetType(),[Text.Json.JsonSerializerOptions]::Default)
     $copy=[Text.Json.JsonSerializer]::Deserialize($json,$pref.GetType(),[Text.Json.JsonSerializerOptions]::Default)
     if($copy.UseAutomaticOutput -or $savedMode.Invoke($null,@($copy)) -ne $wanted){throw "Restart lost $name"}
-    foreach($key in 'ShowPerformance','CompactPerformance','ForceXeSS','LockResolution','AdaptiveOutput','LimitOriginal','ProtectHud','FsrUi','StopSlowGeneration','Cadence','PreferIntel','PreferFlip','PreferGeneration'){
+    foreach($key in 'ShowPerformance','CompactPerformance','ForceXeSS','LockResolution','AdaptiveOutput','LimitOriginal','ProtectHud','FsrUi','StopSlowGeneration','Cadence','PreferIntel','PreferFlip','PreferGeneration','PreferStreamline','DlssEngine','FgMultiplier','CudaFlow'){
         if($copy.$key -ne $pref.$key){throw "Restart lost $key"}
     }
     $probe=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
@@ -310,7 +360,7 @@ foreach($name in 'Native','Flip','Fsr','FsrFlip','IntelFlip'){
     }
     $probe.Dispose()
 }
-'PASS: restart restores five output modes, engine, schedule, limits, HUD and quality switches'
+'PASS: restart restores seven output modes, engine, schedule, limits, HUD and quality switches'
 $worker=$type.GetField('retiringWorker',$flags)
 $started=$type.GetField('retirementStarted',$flags)
 foreach($timeout in $false,$true){
@@ -332,6 +382,29 @@ foreach($timeout in $false,$true){
     }finally{$done.Dispose()}
 }
 'PASS: worker exit, deferred Flip activation and timeout cancellation'
+foreach($cancelled in $false,$true){
+    $probe=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+    $done=[Threading.ManualResetEvent]::new($false)
+    try{
+        $worker.SetValue($probe,$done.SafeWaitHandle)
+        $started.SetValue($probe,[Environment]::TickCount64-30000L)
+        $type.GetField('retiringStreamline',$flags).SetValue($probe,$true)
+        $type.GetField('cancelledBeforeChain',$flags).SetValue($probe,$cancelled)
+        $request.Invoke($probe,@([Enum]::Parse($modes,'IntelFlip'),$false))
+        $apply.Invoke($probe,@())
+        if($type.GetProperty('SelectedMode',$flags).GetValue($probe).ToString() -ne 'IntelFlip'){throw 'Lost pending XeFG switch'}
+        if($cancelled){
+            if($worker.GetValue($probe)){throw 'Cancelled SDK startup blocked XeFG'}
+        }else{
+            if(!$worker.GetValue($probe)){throw 'Released a live presentation chain'}
+            [void]$done.Set()
+            $apply.Invoke($probe,@())
+        }
+        $apply.Invoke($probe,@())
+        if($actualMode.GetValue($probe).ToString() -ne 'IntelFlip'){throw 'Intel XeFG did not resume'}
+    }finally{$done.Dispose();$probe.Dispose()}
+}
+'PASS: Intel XeFG switch during cancelled SDK startup and delayed Streamline retirement'
 $guard=$type.GetMethod('SetCaptureConflict',$flags)
 $guard.Invoke($live,@($true))
 foreach($name in 'Fsr','FsrFlip','IntelFlip'){

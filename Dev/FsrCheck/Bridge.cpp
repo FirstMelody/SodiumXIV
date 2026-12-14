@@ -74,6 +74,9 @@ static std::atomic<int> g_fsrUi{};
 #include "ReShadeLayers.h"
 #include "HudResolve.h"
 #include "IntelFG.h"
+#ifdef SODIUM_DLSSG
+#include "../DlssG/Runtime.h"
+#endif
 #include <mutex>
 struct Engine;
 static std::mutex fxLock; // guards fxEngine for ReShade mid-frame callbacks
@@ -105,6 +108,45 @@ struct Engine {
     std::atomic<UINT> pendingPeak{};
     UINT backlog{};
     bool useIntel{};
+#ifdef SODIUM_DLSSG
+    // NGX is shared with the game's D3D11 upscaler. Its callbacks must
+    // outlive any individual output worker, including failed startups.
+    static sodium::Runtime& processRuntime(){
+        static auto* host=new sodium::Runtime();
+        return *host;
+    }
+    sodium::Runtime* nv{};
+    std::atomic<int> nvOpening{0}; // 0 before output resources, 1 committed, 2 cancelled
+    std::atomic<unsigned> nvInitMs{},nvBindMs{};
+    std::atomic<bool> nvReused{};
+    std::atomic<unsigned> nvPolicy{2},nvActual{2};
+    unsigned lastPolicy{},acceptedMax=2,stable{},candidate{};
+    bool multiplierRejected{};
+    float averageMs{};
+    steady_clock::time_point earlyAt{};
+    unsigned chooseMultiplier(float ms,bool cut){
+        const unsigned policy=nvPolicy.load();
+        const unsigned target=policy>>8;
+        const unsigned cap=std::min(acceptedMax,policy&255u);
+        unsigned current=nv->fg.multiplier();
+        if(policy!=lastPolicy||cut){
+            stable=0;averageMs=0;lastPolicy=policy;
+        }
+        if(!target||cap<=2)return cap;
+        if(ms>0&&ms<100)averageMs=averageMs>0?.93f*averageMs+.07f*ms:ms;
+        if(!averageMs)return std::min(current,cap);
+        const float need=averageMs*target*.001f;
+        unsigned next=std::min(current,cap);
+        if(need>next+.10f&&next<cap)++next;
+        else if(next>2&&need<next-1.15f)--next;
+        if(candidate!=next){stable=0;candidate=next;}
+        if(stable<30)++stable;
+        return stable>=30?next:std::min(current,cap);
+    }
+    bool useNv{};
+#else
+    static constexpr bool useNv=false;
+#endif
     IntelFG intel;
     // Sleep belongs to the producer. Only shutdown waits for an outstanding
     // call. The worker never holds this mutex while rendering or presenting.
@@ -119,6 +161,16 @@ struct Engine {
     int startLatency(bool active,bool requestAmd){
         std::unique_lock lock(latencyLifetime,std::try_to_lock);
         if(!lock||!initialized||stopping||fault||!unified)return 0;
+#ifdef SODIUM_DLSSG
+        if(useNv){
+            // Producer owns the slot until enqueue. The worker publishes rendering
+            // before releasing busy, so no token is touched during Present.
+            if(!active||busy||rendering||!nv->fg.active()||nv->fg.pending())return 0;
+            if(nv->fg.begin()!=sl::Result::eOk){fault=-3110;return 0;}
+            earlyAt=steady_clock::now();
+            return 3;
+        }
+#endif
         if(useIntel){
             if(!active){openMarker=0;sampleComplete=false;return 0;}
             if(intel.markerError)return -1;
@@ -230,7 +282,7 @@ struct Engine {
             // The game HUD is already visible. XeFG needs only the final image
             // in this case. Skip all three full-size layer copies for this frame.
             s.partial=true;
-            if(useIntel||requestDual)return true;
+            if(useIntel||useNv||requestDual)return true;
             // FSR can still protect overlays drawn after the game HUD.
             ctx->CopyResource(input[5].image.Get(),back.Get());
             gotScene=true;
@@ -283,6 +335,14 @@ struct Engine {
             stop.swapChain=chain.Get(); f.Configure(&model,&stop.header);
             f.DestroyContext(&model,nullptr);
         }
+#ifdef SODIUM_DLSSG
+        if(nv&&chain){
+            // The driver retains the D3D11 NGX logging callback. Only retire
+            // the per-output resources, never unload the process SDK here.
+            if(wait(submitted)&&SUCCEEDED(b->GetDeviceRemovedReason()))nv->releaseOutput();
+            else nv->failure=-3120;
+        }
+#endif
         chain.Reset();
         if(useIntel)intel.close();
         if(swap)f.DestroyContext(&swap,nullptr);
@@ -304,7 +364,20 @@ struct Engine {
         ComPtr<IDXGIFactory4> fac;CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&fac)));
         DXGI_ADAPTER_DESC gpu{};
         amdAdapter=SUCCEEDED(adapter->GetDesc(&gpu))&&gpu.VendorId==0x1002;
-        CHECK(createOutputDevice(adapter.Get(),b.GetAddressOf()));
+#ifdef SODIUM_DLSSG
+        if(useNv){
+            if(gpu.VendorId!=0x10de)return -3104;
+            nv=&processRuntime();
+            nvReused=nv->boundDevice!=nullptr;
+            auto start=GetTickCount64();
+            int rc=nv->open(path,gpu.AdapterLuid);
+            nvInitMs=UINT(GetTickCount64()-start);
+            if(rc){error=nv->sdkResult;return rc;}
+            if(stopping||nvOpening==2)return -3119;
+            if(nv->boundDevice)b=nv->boundDevice;
+        }
+#endif
+        if(!b)CHECK(createOutputDevice(adapter.Get(),b.GetAddressOf()));
 #ifdef FPCN_COMBO_TEST
         printf(" device %.1f",duration<double,std::milli>(steady_clock::now()-startTime).count());
 #endif
@@ -459,6 +532,17 @@ struct Engine {
                 try{inputResult=prepareInputs();}catch(...){inputResult=-__LINE__;}
             });
         }else if(int rc=prepareInputs())return rc;
+#ifdef SODIUM_DLSSG
+        if(useNv){
+            if(nvOpening==2||stopping)return -3119;
+            auto start=GetTickCount64();
+            int rc=nv->create(b.Get(),queue.Get(),fac.Get(),window,W,H,chain,&nvOpening);
+            nvBindMs=UINT(GetTickCount64()-start);
+            if(rc)error=nv->sdkResult;
+            if(inputs.joinable())inputs.join();
+            return rc?rc:inputResult;
+        }
+#endif
         if(useIntel){
             int rc=intel.init(path,b.Get(),queue.Get(),fac.Get(),window,W,H,chain);
             if(inputs.joinable())inputs.join();
@@ -529,14 +613,15 @@ struct Engine {
         D3D11_BOX area{0,0,0,w,h,1};
         if(zd.Width==W&&zd.Height==H)ctx->CopyResource(depth.Get(),z);
         else ctx->CopySubresourceRegion(depth.Get(),0,0,0,0,z,0,zd.Width==w&&zd.Height==h?nullptr:&area);
-        if(vd.Width==W&&vd.Height==H)ctx->CopyResource(input[2].image.Get(),v);
+        // The tagged motion-vector extent is rw x rh. Leave padding untouched.
+        if(vd.Width==W&&vd.Height==H&&(!useNv||(w==W&&h==H)))ctx->CopyResource(input[2].image.Get(),v);
         else ctx->CopySubresourceRegion(input[2].image.Get(),0,0,0,0,v,0,&area);
         ctx->ExecuteCommandList(convert.Get(),TRUE);
         gotScene=false;sceneSource=nullptr;acrylicEdges=false;
         // Freeze the decision before any HUD callbacks or resource copies.
         const int choice=g_fsrUi.load();
         if(fsrChoice!=choice){dualFailed=false;fsrChoice=choice;}
-        requestDual=unified&&!useIntel&&!dualFailed&&
+        requestDual=unified&&!useNv&&!useIntel&&!dualFailed&&
             (choice==1||(choice==0&&!hasLayers&&g_uiMode==0));
         uiOpen=uiEnded=uiBgTaken=resolved=false;offscreen.Reset();
         uiAccepted=uiRejected=0;
@@ -847,12 +932,12 @@ struct Engine {
         float x,y,sx,sy,delta;
         bool cut,hud,plain,dual;
     };
-    std::atomic<bool> rendering{};
+    std::atomic<bool> rendering{},nvWarming{};
     Snapshot takeFrame(){
         Snapshot data{frame,rw,rh,jx,jy,mx,my,dt,reset,isolated,queuedPlain,queuedDual};
         for(int i:{0,1,2,3,5})std::swap(work[i],input[i]);
         workConvert.Swap(convert);
-        if(useIntel){
+        if(useIntel||useNv){
             memcpy(workCamera,camera,sizeof(camera));
             workMarker=queuedPlain?0:queuedMarker;workBegin=queuedBegin;
         }
@@ -989,7 +1074,7 @@ struct Engine {
 #ifdef FPCN_COMBO_TEST
     UINT dualFrames{},surfaceFrames{},wholeFrames{};
 #endif
-    int presentUnified(UINT64 frame,bool cleanBack,float delta,bool cut){
+    int presentUnified(UINT64 frame,bool cleanBack,float delta,bool cut, Snapshot* snapshot=nullptr){
         ComPtr<ID3D12Resource> back;
         CHECK(chain->GetBuffer(chain->GetCurrentBackBufferIndex(),IID_PPV_ARGS(&back)));
         D3D12_RESOURCE_BARRIER barrier{};
@@ -998,13 +1083,26 @@ struct Engine {
         cmd->CopyResource(back.Get(),this->work[cleanBack?5:0].shared.Get());
         std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
         cmd->ResourceBarrier(1,&barrier);
+#ifdef SODIUM_DLSSG
+        if(useNv && !plainOutput){
+            if(!snapshot)return -3108;
+            auto& s=*snapshot;
+            sodium::Frame f{this->work[1].shared.Get(),this->work[2].shared.Get(),
+                this->work[5].shared.Get(),this->work[3].shared.Get(),back.Get(),
+                s.width,s.height,W,H,s.sx,s.sy,s.x,s.y,workCamera,cut};
+            if(nv->fg.record(f,cmd.Get())!=sl::Result::eOk){error=nv->fg.lastFailure;return -3108;}
+        }
+#endif
         CHECK(cmd->Close());
         phase=3;
 #ifdef FPCN_COMBO_TEST
         if(simulateStall && frame==6)Sleep(1100);
         markTime(0);
 #endif
-        if(fence->GetCompletedValue()<frame*2-1){
+        if(useNv){
+            // Wait on the GPU timeline, after the producer flushed the shared signal.
+            CHECK(queue->Wait(fence.Get(),frame*2-1));
+        }else if(fence->GetCompletedValue()<frame*2-1){
             CHECK(fence->SetEventOnCompletion(frame*2-1,completed));
             if(WaitForSingleObject(completed,500)!=WAIT_OBJECT_0)return -__LINE__;
         }
@@ -1023,7 +1121,14 @@ struct Engine {
 #ifdef FPCN_COMBO_TEST
         submitTimes[(frame-1)%512]=duration<double,std::milli>(steady_clock::now()-benchStart).count();
 #endif
-        auto hr=chain->Present(0,DXGI_PRESENT_ALLOW_TEARING);
+        HRESULT hr;
+#ifdef SODIUM_DLSSG
+        if(useNv&&!plainOutput){
+            auto r=nv->fg.present(chain.Get(),nv->stats);
+            hr=r==sl::Result::eOk?S_OK:E_FAIL;
+        }else
+#endif
+        hr=chain->Present(0,DXGI_PRESENT_ALLOW_TEARING);
         if(useIntel&&!plainOutput){
             if(workBegin.time_since_epoch().count())intel.mark(workMarker,XELL_PRESENT_END);
             if(!workBegin.time_since_epoch().count())sampleComplete=false;
@@ -1035,6 +1140,12 @@ struct Engine {
         CHECK(queue->Signal(displayFence.Get(),frame*2));
         submitted=frame*2;
         if(FAILED(hr)){error=hr;return -__LINE__;}
+#ifdef SODIUM_DLSSG
+        if(useNv&&!plainOutput&&nv->stats.status!=sl::DLSSGStatus::eOk){
+            error=static_cast<unsigned>(nv->stats.status);
+            return -3111;
+        }
+#endif
         phase=5;
 #ifdef FPCN_COMBO_TEST
         markTime(2);
@@ -1052,6 +1163,16 @@ struct Engine {
 #ifdef FPCN_COMBO_TEST
         markTime(3);
         gpuLatency[(frame-1)%512]=duration<double,std::milli>(stamp-enqueued[frame%512]).count();
+#endif
+#ifdef SODIUM_DLSSG
+        if(useNv){
+            if(!plainOutput&&!multiplierRejected&&nv->stats.numFramesToGenerateMax&&nv->stats.numFramesToGenerateMax<=5)
+                acceptedMax=std::min(4u,nv->stats.numFramesToGenerateMax+1);
+            UINT count=plainOutput?1:nv->stats.numFramesActuallyPresented;
+            displayCount+=count;
+            if(count>1)generatedCount+=count-1;
+            ++realCount;phase=2;return 0;
+        }
 #endif
         if(useIntel){
             if(plainOutput){++displayCount;++realCount;phase=2;return 0;}
@@ -1100,6 +1221,34 @@ struct Engine {
         CHECK(alloc->Reset());CHECK(cmd->Reset(alloc.Get(),nullptr));
         // Change modes only on the worker, at the boundary of a complete frame.
         // Keep the same HWND, proxy swap chain, device and queue throughout.
+#ifdef SODIUM_DLSSG
+        if(useNv){
+            // A missing HUD-less pair must never interpolate the game's interface.
+            plain|=!isolated;
+            reset|=plainOutput!=plain;
+            if(plain && nv->fg.active()){nv->fg.stop();nvActual=2;}
+            if(!plain&&!nv->fg.active())nvWarming=true;
+            if(!plain && !nv->fg.active() && nv->fg.enable()!=sl::Result::eOk)return -3109;
+            plainOutput=plain;
+            if(!plain){
+                if(nv->fg.pending()&&steady_clock::now()-earlyAt>milliseconds(250)){
+                    nv->fg.stop();
+                    if(nv->fg.enable()!=sl::Result::eOk)return -3109;
+                    reset=true;
+                }
+                unsigned desired=chooseMultiplier(dt,reset);
+                if(nv->fg.update(desired)!=sl::Result::eOk){
+                    multiplierRejected=true;acceptedMax=2;
+                    if(nv->fg.update(2)!=sl::Result::eOk)return -3109;
+                }
+                nvActual=nv->fg.multiplier();
+                if(!nv->fg.pending()&&nv->fg.begin()!=sl::Result::eOk)return -3110;
+            }
+            int rc=presentUnified(frame,false,dt,reset,&data);
+            nvWarming=false;
+            return rc;
+        }
+#endif
         if(unified&&plainOutput!=plain){
             if(useIntel){
                 INTEL_OK(intel.xefgSwapChainSetEnabled(intel.handle,plain?0:1));
@@ -1215,12 +1364,19 @@ struct Engine {
     }
     void run(ID3D11Device* dev,const wchar_t* path,UINT width,UINT height){
         workerId=GetCurrentThreadId();
-        SetThreadDescription(GetCurrentThread(),L"SodiumXIV FSR FG");
+        SetThreadDescription(GetCurrentThread(),useNv?L"SodiumXIV Streamline":useIntel?L"SodiumXIV Intel FG":L"SodiumXIV FSR FG");
         int rc;
         phase=1;
+#ifdef SODIUM_DLSSG
+        static std::mutex hostMutex;
+        std::unique_lock lease(hostMutex,std::defer_lock);
+        if(useNv&&!lease.try_lock()){fault=-3119;phase=6;return;}
+#endif
         try{rc=init(dev,path,width,height);}catch(...){rc=-__LINE__;}
-        if(rc)fault=rc;
-        else {phase=2;initialized=true;}
+        if(rc){
+            fault=rc;
+            if(useNv){cleanup();phase=6;return;}
+        }else {phase=2;initialized=true;}
         while(true){
             if(busy){
                 try{rc=generate();}catch(...){rc=-__LINE__;}
@@ -1251,7 +1407,7 @@ struct Engine {
                 TranslateMessage(&msg);DispatchMessageW(&msg);
             }
         }
-        wait(submitted);
+        if(!useNv)wait(submitted);
         if(unified&&submitted&&swap&&chain)drainPresents();
         cleanup();phase=6;
     }

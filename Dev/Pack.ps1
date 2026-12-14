@@ -61,6 +61,7 @@ $zip = Join-Path $root 'bin\Release\SodiumXIV.zip'
 $forbidden=@($amd,'nvngx_dlss.dll','libxess.dll','libxess_fg.dll','libxell.dll')
 if(Get-ChildItem $stage -Recurse -File | Where-Object Name -In $forbidden){throw "Vendor runtime found in plugin package"}
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+& (Join-Path $root "../scripts/check-package.ps1") -Path $zip
 "已打包 $zip（$([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB）"
 
 $url = "$($entry.RepoUrl)/releases/download/$tag/SodiumXIV.zip"

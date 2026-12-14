@@ -59,7 +59,7 @@ public sealed partial class Plugin
             ? $"DLSS  {s.RenderW}×{s.RenderH}  {100.0*s.RenderH/s.OutputH:F0}%"
             : "DLSS  --";
         if(fg is {UseXe:true} or {NeedsXeAttention:true})hudScale=fg.XeActive?"XeSS":"XeSS 未接管";
-        hudReflex=fg!=null&&(fg.WantsXeLL||fg.Radeon&&quality.AntiLag2)?fg.LatencyLabel:
+        hudReflex=fg!=null&&(fg.WantsXeLL||fg.WantsStreamline||fg.Radeon&&quality.AntiLag2)?fg.LatencyLabel:
             fg?.Rtx!=true?"插件低延迟关":quality.Reflex==ReflexMode.Off?"Reflex 关":
             pacing?.LastSleepStatus is {Result:0,LowLatency:true}
                 ? (quality.Reflex==ReflexMode.Boost?"Reflex +":"Reflex 开") : "Reflex --";

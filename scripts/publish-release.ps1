@@ -19,6 +19,7 @@ if ($entries.Count -ne 1 -or $entries[0].InternalName -ne 'SodiumXIV' -or
     $entries[0].DownloadLinkInstall -cne $assetUrl -or $entries[0].DownloadLinkUpdate -cne $assetUrl) {
     throw 'Package index does not match the release tag and repository.'
 }
+& (Join-Path $PSScriptRoot 'check-package.ps1') -Path $zip
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try {
     if($archive.Entries | Where-Object Name -In @('amd_fidelityfx_framegeneration_dx12.dll','nvngx_dlss.dll','libxess.dll','libxess_fg.dll','libxell.dll')){

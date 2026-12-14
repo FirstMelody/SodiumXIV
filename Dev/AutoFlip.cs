@@ -11,7 +11,7 @@ internal sealed unsafe partial class FrameGeneration
     private nint eligibleSource;
 
     private static bool WantsFlip(OutputMode mode)=>
-        mode is OutputMode.Flip or OutputMode.FsrFlip or OutputMode.IntelFlip;
+        mode is OutputMode.Flip or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip;
 
     // The marker survives a hang before the frame watchdog can run. Never
     // remove another client's marker while its startup check is in progress.
@@ -108,6 +108,7 @@ internal sealed unsafe partial class FrameGeneration
             LastRequest=config.UseAutomaticOutput
                 ? (generate?OutputMode.FsrFlip:OutputMode.Flip)
                 : (CaptureConflict?OutputMode.Flip:OutputSettings.SavedMode(config));
+            if(OutputSettings.IsStreamline(LastRequest))CheckDlss(LastRequest);
             pendingMode=LastRequest;
             pendingTrial=false;
             log($"前台窗口检查通过 · 自动开启 {LastRequest}");

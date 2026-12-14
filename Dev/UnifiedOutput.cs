@@ -17,9 +17,10 @@ internal sealed unsafe partial class FrameGeneration
     private bool retirementWarned;
     private volatile bool retiringIntel;
     private long lastXeLLFailure;
+    private bool cameraLogged;
     private delegate* unmanaged<nint,uint*,int*,int> latencyError;
     internal volatile string XeLLDiagnostic="";
-    internal bool ReserveLatency=>WantsXeLL||retiringIntel;
+    internal bool ReserveLatency=>WantsStreamline||WantsXeLL||retiringIntel;
     internal static OutputMode XeLLRecovery(bool repeated,bool fsrAvailable)=>
         !repeated?OutputMode.IntelFlip:fsrAvailable?OutputMode.FsrFlip:OutputMode.Native;
 
@@ -58,12 +59,30 @@ internal sealed unsafe partial class FrameGeneration
         var elapsed=Environment.TickCount64-retirementStarted;
         uint result=retiringWorker.IsInvalid?uint.MaxValue:WaitForSingleObject(retiringWorker,0);
         if(result==0){
+            retiringStreamline=cancelledBeforeChain=false;
             retiringWorker.Dispose();
             retiringWorker=null;
             retiringIntel=false;
             if(ComboStatus=="正在释放旧输出")ComboStatus="已关闭";
             log($"联合输出 · 工作线程已退出，耗时 {elapsed} ms");
             return true; // Give the window pump a turn before creating a new chain.
+        }
+        if(result==258&&retiringStreamline&&cancelledBeforeChain&&
+           pendingMode is OutputMode.IntelFlip or OutputMode.FsrFlip or OutputMode.Flip or OutputMode.Fsr){
+            // Native worker owns its session until it exits. Cancellation prevents
+            // it from creating a popup swap chain or starting Reflex later.
+            retiringWorker.Dispose();
+            retiringWorker=null;
+            retiringIntel=retiringStreamline=cancelledBeforeChain=false;
+            log("已取消旧 Streamline 初始化，允许其他引擎启动");
+            return true;
+        }
+        if(result==258&&retiringStreamline){
+            if(elapsed>=3000&&!retirementWarned){
+                retirementWarned=true;
+                ComboNote("正在等待 Streamline 释放，保留最新的切换请求");
+            }
+            return true;
         }
         if(result!=258 || elapsed>=3000){
             pendingMode=null;
@@ -77,20 +96,21 @@ internal sealed unsafe partial class FrameGeneration
     }
     private nint session,sessionSource;
     private delegate* unmanaged<nint,int,int,uint*,int> latencyStart;
+    internal bool WantsStreamline=>DlssActive&&Combined&&InWorld&&!Paused;
     internal bool WantsXeLL=>IntelActive&&Combined&&InWorld&&!Paused;
     internal int LatencyResult {get;private set;}
     internal string LatencyStats {get;private set;}="";
     private long latencyTicks,nextLatencyStats;
     private int latencyCalls;
-    internal string LatencyLabel=>LatencyResult switch{
-        1=>"XeLL 开",2=>"Anti-Lag 2 开",-1=>"XeLL 异常",-2=>"Anti-Lag 2 不可用",
+    internal string LatencyLabel=>WantsStreamline?(LatencyResult==3?"Reflex · 帧首":"Reflex · 输出线程"):LatencyResult switch{
+        3=>"Streamline Reflex 开",1=>"XeLL 开",2=>"Anti-Lag 2 开",-1=>"XeLL 异常",-2=>"Anti-Lag 2 不可用",
         _=>WantsXeLL?"XeLL 等待中":"低延迟待机"
     };
     internal static bool WantsAntiLag(bool enabled,bool radeon,bool combined,bool intel,bool world,bool paused)=>
         enabled&&radeon&&combined&&!intel&&world&&!paused;
     internal void BeginLatency(bool amd,bool reflexReleased){
         bool request=WantsAntiLag(amd,Radeon,Combined,IntelActive,InWorld,Paused);
-        if(session==0||(!IntelActive&&!Radeon)){
+        if(session==0||(!IntelActive&&!Radeon&&!DlssActive)){
             LatencyResult=0;LatencyStats="";latencyCalls=0;latencyTicks=0;nextLatencyStats=0;return;
         }
         if(!Monitor.TryEnter(gate))return;
@@ -98,7 +118,7 @@ internal sealed unsafe partial class FrameGeneration
             if(disposed||session==0||engine==0||latencyStart==null)return;
             uint us=0;
             long start=System.Diagnostics.Stopwatch.GetTimestamp();
-            int result=latencyStart(engine,(WantsXeLL||request)&&reflexReleased?1:0,request?1:0,&us);
+            int result=latencyStart(engine,(WantsStreamline||WantsXeLL||request)&&reflexReleased?1:0,request?1:0,&us);
             long ticks=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(result!=LatencyResult){
                 LatencyResult=result;
@@ -118,6 +138,117 @@ internal sealed unsafe partial class FrameGeneration
     }
     private ImDrawCallback? submitCallback;
     internal volatile bool Combined;
+    internal volatile bool DlssActive;
+    internal volatile bool DlssXefg;
+    private delegate* unmanaged<int,void> dlssgEngine;
+    private Task<string>? dlssCheck;
+    // Production binaries from the pinned Streamline 2.14.16 archive only.
+    private const string OfficialNvngxHash="8D59D49B36410DD6B62FEF2503A5871D347415BD85D943FA0848563A95DD50C7";
+    private const string Sm86NvngxHash="CADEE1AA6DB3907BABDC3285DA2AEBC4553D92B89C38BA3EAE8ABD8BBA1BEA72";
+    private const string XefgKernelHash="00BF4D9A07BA9E855C9AF2CDF76037C55ED14AB42A19E7F78917413CA846E73F";
+    private static readonly (string Name,string Hash)[] DlssFiles=[
+        ("sl.interposer.dll","B1D7395AEBD7B9722841D64DCF7433680020B6A8E421F851C16D5BA0C2182EDF"),
+        ("sl.common.dll","38EEA3B4209AFC455636EA372B5933D65FCC13BECEC6C84D101DCFC4D8648F75"),
+        ("sl.reflex.dll","443577E869352436FF7EC8F4D9C90418D3E95368436CE219261E0F4F07A38122"),
+        ("sl.pcl.dll","5698C38E722318681F215C9FE68E45B9BEDD51378ACC699D8EEE26E961E57770"),
+        ("sl.dlss_g.dll","3ED9538DF724993BEA8A050195A6A78B9C8C8A566D5B05ADE477AAB3C390E90F"),
+    ];
+    // Optional dlssg_for_sm86 0.4.3-bugfix2 package in DLSSG/sm86/dlssg_sm86.
+    // When present, the SM86 runtime replaces DLSSG/nvngx_dlssg.dll.
+    private static readonly (string Name,string Hash)[] Sm86Files=[
+        (@"dlssg_sm86\backend\sm86_backend.dll","2E73FF16DB16CF75BD9AECFDBE918520C112DB4595572602BAB0BE311E472FDB"),
+        (@"dlssg_sm86\kernels\fg_kernels.dll","1B98A185873EDEFBFAC0FBC2874B1DA85289B84C963D340F87C7CC5E7EAFF7B3"),
+        (@"dlssg_sm86\runtime\nvngx_dlssg.dll","CADEE1AA6DB3907BABDC3285DA2AEBC4553D92B89C38BA3EAE8ABD8BBA1BEA72"),
+    ];
+    private static void VerifyDlssFile(string folder,string name,string hash){
+        using var file=File.OpenRead(Path.Combine(folder,name));
+        if(!StringComparer.OrdinalIgnoreCase.Equals(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file)),hash))
+            throw new IOException($"DLSS FG 校验失败 · {name}");
+    }
+    private int cudaFlow=1,sessionFlow=1;
+    private bool CanReuseNv(OutputMode mode)=>DlssActive&&NvMode==mode&&(!DlssXefg||sessionFlow==cudaFlow);
+    private OutputMode NvMode=>DlssXefg?OutputMode.CudaFlip:OutputMode.DlssFlip;
+    private OutputMode checkingMode;
+    private delegate* unmanaged<nint,int,int,int> nvOptions;
+    private int requestedMultiplier=2,adaptiveTarget;
+    internal void ConfigureGeneration(Configuration c){
+        cudaFlow=Math.Clamp(c.CudaFlow,0,3);
+        int n=Math.Clamp(c.FgMultiplier,2,4);
+        int target=c.AdaptiveOutput?Math.Clamp(c.OutputTarget,60,480):0;
+        if(n==requestedMultiplier&&target==adaptiveTarget)return;
+        lock(gate){
+            requestedMultiplier=n;adaptiveTarget=target;
+            if(DlssActive&&engine!=0&&nvOptions!=null)nvOptions(engine,n,target);
+        }
+    }
+    internal static bool CompatibleGpu(string name)=>
+        !name.Contains("Ada",StringComparison.OrdinalIgnoreCase)&&
+        !name.Contains("Blackwell",StringComparison.OrdinalIgnoreCase)&&
+        (name.Contains("GeForce RTX 30",StringComparison.OrdinalIgnoreCase)||
+         name.Contains("GeForce RTX 20",StringComparison.OrdinalIgnoreCase));
+    internal bool KeepsFlip(OutputMode mode)=>mode==OutputMode.Flip&&session!=0&&engine!=0&&(Combined||Flip);
+    internal string DlssError {get;private set;}="";
+    private bool retiringStreamline,cancelledBeforeChain;
+    private delegate* unmanaged<nint,uint*,int> nvStartup;
+    private long nvStarted;
+    private void CheckDlss(OutputMode mode){
+        DlssError="";checkingMode=mode;
+        var folder=Path.Combine(flipDirectory,"DLSSG");
+        bool xefg=mode==OutputMode.CudaFlip;
+        bool compatible=CompatibleGpu(AdapterName);
+        var official=Path.Combine(folder,"official");
+        if(!compatible&&Directory.Exists(official))folder=official;
+        dlssCheck=Task.Run(()=>{
+            if(xefg&&!compatible)throw new IOException("CUDA XeFG 需要受支持的 RTX 20/30 显卡");
+            if(!compatible&&Directory.Exists(Path.Combine(folder,"sm86")))
+                throw new IOException("请将 NVIDIA 官方运行库放入 DLSSG/official，不能混用 SM86 文件");
+            foreach(var (name,hash) in DlssFiles)VerifyDlssFile(folder,name,hash);
+            foreach(var file in Directory.EnumerateFiles(folder,"*.dll"))
+                if(!DlssFiles.Any(x=>StringComparer.OrdinalIgnoreCase.Equals(x.Name,Path.GetFileName(file))) &&
+                   !StringComparer.OrdinalIgnoreCase.Equals(Path.GetFileName(file),"nvngx_dlssg.dll"))
+                    throw new IOException("DLSSG 目录包含额外 DLL");
+            var sm86=Path.Combine(folder,"sm86");
+            if(Directory.Exists(sm86)){
+                foreach(var (name,hash) in Sm86Files)VerifyDlssFile(sm86,name,hash);
+                VerifyDlssFile(folder,"nvngx_dlssg.dll",Sm86NvngxHash);
+                if(xefg)VerifyDlssFile(sm86,@"dlssg_sm86\xefg\xefg_kernels.dll",XefgKernelHash);
+            }else{
+                VerifyDlssFile(folder,"nvngx_dlssg.dll",OfficialNvngxHash);
+            }
+            return Path.Combine(folder,"sl.interposer.dll");
+        });
+    }
+    private bool DlssReady(OutputMode mode){
+        if(dlssCheck==null||checkingMode!=mode){CheckDlss(mode);return false;}
+        if(!dlssCheck.IsCompleted)return false;
+        try{
+            dlssCheck.GetAwaiter().GetResult();
+            if(module==0)Load();
+            if(!NativeLibrary.TryGetExport(module,"dlssgBridgeVersion",out var symbol)||
+               ((delegate* unmanaged<int>)symbol)()!=1)throw new IOException("当前原生桥未启用 DLSS FG 测试");
+            if(!ClaimSm86Bridge(module,ref retainBridge))
+                throw new IOException("Streamline 已绑定另一版原生桥，更新原生桥后需重启游戏");
+            if(nvOptions==null)throw new IOException("请更新补帧原生桥并重启游戏");
+            if(mode==OutputMode.CudaFlip&&dlssgEngine==null)throw new IOException("当前原生桥不支持 CUDA XeFG");
+            return true;
+        }catch(Exception ex){
+            pendingMode=null;
+            dlssCheck=null;
+            DlssError="补帧未启动 · "+ex.Message;
+            ComboNote(DlssError);
+            return false;
+        }
+    }
+    private void StartDlss(OutputMode mode){
+        DlssXefg=mode==OutputMode.CudaFlip;
+        SetCombined(true,false);
+        DlssActive=Combined;
+        sessionFlow=cudaFlow;
+        if(dlssgEngine!=null)dlssgEngine(DlssXefg?1+(sessionFlow<<8):0);
+        ComboNote(CompatibleGpu(AdapterName)&&File.Exists(Path.Combine(flipDirectory,"DLSSG","sm86","dlssg_sm86","backend","sm86_backend.dll"))
+            ?(DlssXefg?"CUDA XeFG · 正在初始化 Streamline（SM86 后端）":"DLSS FG · 正在初始化 Streamline（SM86 后端）")
+            :(DlssXefg?"CUDA XeFG · 需要 SM86 后端":"DLSS FG · 正在初始化 Streamline"));
+    }
     internal volatile bool IntelActive;
     private delegate* unmanaged<nint,void*,float*,int> intelSubmit;
     private Task<string>? intelCheck;
@@ -134,6 +265,13 @@ internal sealed unsafe partial class FrameGeneration
         SetCombined(true,test);
         ComboNote("XeFG · 校验运行库并准备 XeLL");
     }
+    // Render.Camera stores XYZ in each 16-byte row. W contains padding,
+    // which may even be NaN. Expand only the copied view, never the projection.
+    private static System.Numerics.Matrix4x4 ExpandCameraView(System.Numerics.Matrix4x4 view){
+        view.M14=view.M24=view.M34=0;
+        view.M44=1;
+        return view;
+    }
     private int SubmitIntel(){
         var manager=FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CameraManager.Instance();
         if(manager==null)return 0;
@@ -144,9 +282,10 @@ internal sealed unsafe partial class FrameGeneration
         var view=cam->ViewMatrix;
         var projection=cam->ProjectionMatrix;
         if(sizeof(FFXIVClientStructs.FFXIV.Common.Math.Matrix4x4)!=64)return 0;
-        Buffer.MemoryCopy(&view,data,64,64);
+        *(System.Numerics.Matrix4x4*)data=ExpandCameraView(*(System.Numerics.Matrix4x4*)&view);
         Buffer.MemoryCopy(&projection,data+16,64,64);
         for(int i=0;i<32;i++)if(!float.IsFinite(data[i]))return 0;
+        if(!cameraLogged){cameraLogged=true;var values=new float[32];for(int i=0;i<32;i++)values[i]=data[i];log("FG camera "+string.Join(",",values));}
         return intelSubmit(engine,(void*)sessionSource,data);
     }
     private long combinedDeadline,combinedSample,requestedAt;
@@ -268,6 +407,9 @@ internal sealed unsafe partial class FrameGeneration
         unifiedCloseAsync=(delegate* unmanaged<nint,nint>)NativeLibrary.GetExport(module,"unifiedCloseAsync");
         if(NativeLibrary.TryGetExport(module,"uiSetMode",out var mode))uiSetMode=(delegate* unmanaged<int,void>)mode;
         if(NativeLibrary.TryGetExport(module,"uiStatus",out var state))uiStatus=(delegate* unmanaged<nint,int>)state;
+        if(NativeLibrary.TryGetExport(module,"nvStartup",out var startup))nvStartup=(delegate* unmanaged<nint,uint*,int>)startup;
+        if(NativeLibrary.TryGetExport(module,"nvOptions",out var options))nvOptions=(delegate* unmanaged<nint,int,int,int>)options;
+        if(NativeLibrary.TryGetExport(module,"dlssgEngine",out var engineSetter))dlssgEngine=(delegate* unmanaged<int,void>)engineSetter;
         if(uiSetMode!=null)uiSetMode(uiDetect);
         fsrUiMode=(delegate* unmanaged<int,void>)NativeLibrary.GetExport(module,"fsrUiMode");
         fsrUiMode(fsrUi);
@@ -280,7 +422,7 @@ internal sealed unsafe partial class FrameGeneration
         }
         Limiter.ResetSample();
         ComboHud="";
-        if(!enable&&session==0)IntelActive=false;
+        if(!enable&&session==0)IntelActive=DlssActive=false;
         Paused=false;
         Combined=enable;
         trialRequested=test;
@@ -294,7 +436,9 @@ internal sealed unsafe partial class FrameGeneration
     private bool TryKeepSwapChain(OutputMode mode){
         if(session==0||engine==0)return false;
         bool plain=mode==OutputMode.Flip;
-        var currentBackend=IntelActive?OutputMode.IntelFlip:OutputMode.FsrFlip;
+        if(!plain&&DlssActive&&!CanReuseNv(mode))return false;
+        if(DlssActive)DlssError="";
+        var currentBackend=DlssActive?NvMode:IntelActive?OutputMode.IntelFlip:OutputMode.FsrFlip;
         if(plain ? !Combined : !SessionFlip||mode!=currentBackend)return false;
         reportPlain=plain;
         Combined=!plain;
@@ -319,7 +463,9 @@ internal sealed unsafe partial class FrameGeneration
         return true;
     }
     private void CloseCombined(){
-        if(session!=0)retiringIntel=IntelActive;
+        cancelledBeforeChain=session!=0&&DlssActive&&engine!=0&&nvStartup!=null&&nvStartup(engine,null)!=0;
+        if(session!=0){retiringStreamline=DlssActive;retiringIntel=IntelActive||DlssActive;}
+        DlssActive=false;
         IntelActive=false;Combined=false;combinedDeadline=0;showing=Paused=false;
         if(session==0)return;
         afterEval=gotHud=sceneBound=false;
@@ -336,7 +482,7 @@ internal sealed unsafe partial class FrameGeneration
         retiringWorker=new SafeWaitHandle(unifiedCloseAsync(old),true);
     }
     private void ComboFail(string reason){
-        if(session==0)IntelActive=false;
+        if(session==0)IntelActive=DlssActive=false;
         Combined=false;
         if(Flip){Flip=false;FlipStatus=reason;}
         ComboNote(reason+"，已请求恢复游戏输出");
@@ -393,13 +539,13 @@ internal sealed unsafe partial class FrameGeneration
             }
             void* source=dev->SwapChain->DXGISwapChain;
             if(session==0){
-                if(!IntelActive&&!PrepareAmd()){
+                if(!DlssActive&&!IntelActive&&!PrepareAmd()){
                     if(now-requestedAt>10000)ComboFail("运行库检查超时");
                     return;
                 }
                 if(module==0)Load();
                 if(IntelActive&&!intelCheck!.IsCompleted)return;
-                string selected=IntelActive?intelCheck!.GetAwaiter().GetResult():runtime;
+                string selected=DlssActive?dlssCheck!.GetAwaiter().GetResult():IntelActive?intelCheck!.GetAwaiter().GetResult():runtime;
                 int hr;
                 fixed(nint* p=&session,q=&engine)fixed(char* file=selected)
                     hr=unifiedOpen(p,q,source,file);
@@ -412,6 +558,8 @@ internal sealed unsafe partial class FrameGeneration
                     });
                     return;
                 }
+                nvStarted=DlssActive?now:0;
+                if(DlssActive&&nvOptions!=null)nvOptions(engine,requestedMultiplier,adaptiveTarget);
                 sessionSource=(nint)source;
                 hasReShade=hasLayers(engine)!=0;
                 if(hasReShade)log("ReShade · 已接入特效与叠加层回调");
@@ -441,6 +589,26 @@ internal sealed unsafe partial class FrameGeneration
             if(rc==-1001&&RestartStalledOutput(now))return;
             if(rc<0){
                 var reason=rc switch{
+                    -3101=>"其他组件已加载 Streamline，无法创建第二个输出会话",
+                    -3102=>"Streamline 运行库加载失败",
+                    -3103=>$"Streamline 初始化失败 0x{detail(engine):X}，重启游戏前请使用其他引擎",
+                    -3104=>"当前游戏显卡不支持官方 DLSS FG",
+                    -3105=>"当前显卡无法启用 Streamline Reflex",
+                    -3106=>$"Streamline 设备绑定失败 0x{detail(engine):X}，重启游戏前请使用其他引擎",
+                    -3118=>"Streamline 设备或运行库已改变，请重启游戏",
+                    -3120=>"Streamline 资源未安全释放，请切换其他引擎或重启游戏",
+                    -3119=>"旧 Streamline 会话尚未退出，请稍后重试",
+                    -3107=>"DLSS FG 交换链创建失败",
+                    -3108=>"DLSS FG 相机或纹理提交失败",
+                    -3109=>"DLSS FG 启用失败",
+                    -3110=>"DLSS FG 帧标记失败",
+                    -3111=>$"DLSS FG 运行异常 · 状态 0x{detail(engine):X}",
+                    -3112=>"SM86 后端加载失败",
+                    -3113=>"SM86 后端安装失败",
+                    -3114=>"SM86 内核包校验失败",
+                    -3115=>"SM86 显卡架构适配失败",
+                    -3116=>"CUDA XeFG 引擎配置失败",
+                    -3117=>"DLSS FG / CUDA XeFG 引擎切换未完成",
                     -1001=>"输出超时",
                     -1002=>"输出窗口失效或尺寸变化",
                     -1004=>"鼠标命中检查失败",
@@ -453,6 +621,12 @@ internal sealed unsafe partial class FrameGeneration
                 showing=true;
                 if(trialRequested&&combinedDeadline==0)combinedDeadline=now+15000;
                 combinedSample=now;lastReal=info[0];lastGenerated=info[1];lastDisplay=info[2];
+                if(nvStarted!=0&&nvStartup!=null){
+                    uint* ms=stackalloc uint[2];
+                    int route=nvStartup(engine,ms);
+                    if(route>0)log($"Streamline · {(route==2?"复用设备":"首次绑定")} · 初始化 {ms[0]} ms · 绑定与交换链 {ms[1]} ms · 含后台等待 {now-nvStarted} ms");
+                    nvStarted=0;
+                }
                 if(PlainFrames)FlipNote("DX12 Flip 已开始提交原始帧");
                 else ComboNote($"已切换 · 启动 {now-requestedAt} ms · 启动期间未插帧 {skipped} 次");
                 Interlocked.Exchange(ref skipped,0);
@@ -478,13 +652,14 @@ internal sealed unsafe partial class FrameGeneration
                 UpdateScheduleStats(missed,locked);
                 Limiter.ObserveWindow(completed,submissions,missed);
                 double k=1000.0/(now-combinedSample);
-                Rate=$"{(IntelActive?"XeFG":"FSR FG")} +{(info[1]-lastGenerated)*k:F0}/s";
+                int activeMultiplier=DlssActive&&nvOptions!=null?nvOptions(engine,0,0):2;
+                Rate=$"{(DlssActive?(DlssXefg?"CUDA XeFG":"DLSS FG")+$" ×{activeMultiplier}":IntelActive?"XeFG":"FSR FG")} +{(info[1]-lastGenerated)*k:F0}/s";
                 ComboHud=$"输入 {(submittedInputs+missed)*k:F0}  ·  {Rate}  ·  提交 {(info[2]-lastDisplay)*k:F0}/s";
                 ComboStatus=$"{ComboHud} · 跳过 {missed}";
                 if(SeparateHud){ComboStatus+=$" · 底图 {hudCaptured}/{submittedInputs}";ReportUiStatus();}
-                else if(!IntelActive)ComboStatus+=" · 完整插值";
+                else if(!IntelActive&&!DlssActive)ComboStatus+=" · 完整插值";
                 hudCaptured=submittedInputs=0;hudWindow.Reset();
-                if(trialRequested || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · XeSS 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')}");
+                if(trialRequested || DlssActive || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · XeSS 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')}");
                 // Exclude startup. Compare complete one-second windows only.
                 if(SlowGeneration(lastDisplay!=0&&submissions<completed+missed)){
                     if(!FallBackToFlip()){
@@ -517,7 +692,7 @@ internal sealed unsafe partial class FrameGeneration
             if(disposed||Paused||(!Combined&&!SessionFlip)||session==0||engine==0)return;
             var dev=Device.Instance();
             if(dev==null||dev->SwapChain==null||(nint)dev->SwapChain->DXGISwapChain!=sessionSource)return;
-            int rc=PlainFrames?unifiedPlain(engine,(void*)sessionSource):IntelActive?SubmitIntel():unifiedSubmit(engine,(void*)sessionSource);
+            int rc=PlainFrames?unifiedPlain(engine,(void*)sessionSource):(IntelActive||DlssActive)?SubmitIntel():unifiedSubmit(engine,(void*)sessionSource);
             if(rc<0)ComboFail($"取帧失败 {rc}");
             else if(rc==0){
                 if(captureBusy)busySkips++;

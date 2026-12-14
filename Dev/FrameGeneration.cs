@@ -209,6 +209,20 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             }
         }catch(Exception e){Fail(e.Message);}
     }
+    // SM86 may leave native callbacks registered after the output session ends.
+    // Transfer exactly one loader reference to the process, never a managed delegate.
+    private const string Sm86OwnerKey="SodiumXIV.SM86.NativeBridge.v1";
+    private bool retainBridge;
+    private static bool ClaimSm86Bridge(nint handle,ref bool retain){
+        if(handle==0)return false;
+        lock(string.Intern(Sm86OwnerKey)){
+            var domain=AppDomain.CurrentDomain;
+            if(domain.GetData(Sm86OwnerKey) is nint owner)return owner==handle;
+            domain.SetData(Sm86OwnerKey,handle);
+            retain=true;
+            return true;
+        }
+    }
     public void Dispose(){
         Limiter.Dispose();
         targetHook?.Disable();
@@ -220,7 +234,8 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(module!=0){
                 // Leave ReShade's add-on list first, so a reload does not add another "SodiumXIV #n" entry.
                 if(NativeLibrary.TryGetExport(module,"detachLayers",out var detach))((delegate* unmanaged<void>)detach)();
-                NativeLibrary.Free(module);
+                if(!retainBridge)NativeLibrary.Free(module);
+                module=0;
             }
         }
     }

@@ -38,6 +38,7 @@ jobs:
         shell: pwsh
         run: |
           ./Dev/Xe/Prepare.ps1 -PrepareOnly
+          ./Dev/DlssG/Test.ps1 -HeadersOnly
           ./Dev/FsrCheck/Test-Fsr.ps1 -PrepareOnly
 
       - name: Compile both native bridges and test focus recovery without a GPU
@@ -45,7 +46,7 @@ jobs:
         run: |
           ./Dev/Xe/Build.cmd build-only
           if ($LASTEXITCODE) { throw "XeSS bridge failed" }
-          ./Dev/FsrCheck/BuildBridge.cmd build-only
+          ./Dev/FsrCheck/BuildBridge.cmd build-only dlssg
           if ($LASTEXITCODE) { throw "FG bridge failed" }
           ./Dev/FsrCheck/TestCombo.cmd focus
           if ($LASTEXITCODE) { throw "Focus test failed" }

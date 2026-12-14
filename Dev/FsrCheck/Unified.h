@@ -90,6 +90,13 @@ API HRESULT unifiedOpen(UnifiedRef** out,Engine** engine,IDXGISwapChain* source,
         if(!s.popup||SendMessageW(s.popup,WM_NCHITTEST,0,MAKELPARAM(s.bounds.left+4,s.bounds.top+4))!=HTTRANSPARENT)return E_FAIL;
         s.e->hasLayers=layers::connect(source);
         s.e->useIntel=std::wstring_view(file).ends_with(L"libxess_fg.dll");
+#ifdef SODIUM_DLSSG
+        s.e->useNv=std::wstring_view(file).ends_with(L"sl.interposer.dll");
+        if(s.e->useNv){
+            unsigned choice=sodium::flowChoice.load();
+            sodium::g_flow.store(choice==0||(choice==3&&UINT64(w)*h>=8294400)?0x410:choice==2?0x208:0x408);
+        }
+#endif
         HRESULT result=launchUnified(*handle,dev.Get(),w,h,file);
         if(FAILED(result))return result;
         *engine=s.e.get();
@@ -97,8 +104,29 @@ API HRESULT unifiedOpen(UnifiedRef** out,Engine** engine,IDXGISwapChain* source,
         return S_OK;
     }catch(...){return E_FAIL;}
 }
+#ifdef SODIUM_DLSSG
+API int dlssgBridgeVersion(){return 1;}
+API int nvStartup(Engine* e,UINT* timings){
+    if(!e||!e->useNv)return 0;
+    if(!timings){
+        int expected=0;
+        return e->nvOpening.compare_exchange_strong(expected,2)?1:0;
+    }
+    timings[0]=e->nvInitMs;timings[1]=e->nvBindMs;
+    return e->nvReused?2:1;
+}
+API int nvOptions(Engine* e,int multiplier,int target){
+    if(!e||!e->useNv)return 2;
+    if(multiplier)e->nvPolicy=unsigned(std::clamp(multiplier,2,4))|(unsigned(std::clamp(target,0,480))<<8);
+    return int(e->nvActual.load());
+}
+API void dlssgEngine(int engine){
+    sodium::g_dlssgEngine.store(engine&1);
+    sodium::flowChoice.store((unsigned(engine)>>8)&3);
+}
+#endif
 API int intelSubmit(Engine* e,IDXGISwapChain* sc,const float* camera){
-    if(!e||!e->useIntel||!camera)return -1;
+    if(!e||(!e->useIntel&&!e->useNv)||!camera)return -1;
     if(!e->ready)return 0;
     memcpy(e->camera,camera,sizeof(e->camera));
     try{return e->enqueue(sc);}catch(...){return -__LINE__;}
@@ -147,7 +175,11 @@ static int progressStatus(UnifiedSession& s,UINT* info,ULONGLONG now){
             return 3;
         }
     }
-    if(now-s.progress>(s.shown?600u:(e.useIntel?10000u:4000u)))return -1001;
+    if(s.shown&&e.nvWarming&&now-s.progress>150){
+        s.resuming=true;s.resumeCount=info[2];s.resumeFrame=info[0]+1;
+        return 3;
+    }
+    if(now-s.progress>(s.shown?600u:(e.useIntel||e.useNv?15000u:4000u)))return -1001;
     if(s.resuming && INT(info[0]-s.resumeFrame)<0)return 0;
     if(info[2]-s.resumeCount<2)return 0;
     s.resuming=false;
@@ -208,4 +240,3 @@ API HANDLE unifiedCloseAsync(UnifiedRef* ref){
     delete ref;
     return worker;
 }
-

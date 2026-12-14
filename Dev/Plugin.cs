@@ -100,7 +100,7 @@ public sealed partial class Plugin : IDalamudPlugin
         if(resume.HasValue)dlss?.Resume(resume.Value);
         Refresh();
         commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
-            HelpMessage="打开设置。xefg 试用 Intel 插帧，xefg on 持续开启，on 开启联合输出，off 停止，combo 试用 15 秒，flip 单独翻转，fg 单独插帧，hud 性能浮窗。"
+            HelpMessage="打开设置。xefg 切换 Intel 插帧，on 开启联合输出，off 停止，combo 切换联合输出，flip 单独翻转，fg 单独插帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗。"
         });
         legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
         pi.UiBuilder.OpenMainUi += Toggle;
@@ -398,7 +398,7 @@ public sealed partial class Plugin : IDalamudPlugin
             Row("超分与延迟");
             ImGui.TextUnformatted(hudScale+"   ·   "+hudReflex);
             Row("输出");
-            ImGui.TextUnformatted(fg.WaitingForWorld?(fg.Combined?"Flip · 进入游戏后补帧":"原始帧 · 进入游戏后补帧"):fg.Combined?(fg.IntelActive?"XeFG ×2 + Flip":"FSR FG ×2 + Flip"):
+            ImGui.TextUnformatted(fg.WaitingForWorld?(fg.Combined?"Flip · 进入游戏后补帧":"原始帧 · 进入游戏后补帧"):fg.Combined?(fg.DlssActive?(fg.DlssXefg?"CUDA XeFG + Flip":"DLSS FG + Flip"):fg.IntelActive?"XeFG ×2 + Flip":"FSR FG ×2 + Flip"):
                 fg.Flip?"Flip":fg.Enabled?"FSR FG ×2":"游戏原生");
             if(fg.WaitingForWorld)ImGui.TextWrapped("标题和角色选择界面仅显示原始帧。");
             else if(fg.Combined)ImGui.TextWrapped(fg.ComboHud.Length>0?fg.ComboHud:fg.ComboStatus);

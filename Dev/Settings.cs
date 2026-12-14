@@ -21,26 +21,27 @@ public sealed partial class Plugin
         if(fg==null){Toggle();return;}
         var current=fg.SettingsMode(quality);
         OutputMode? mode=action switch{
+            "dlssg"=>OutputMode.DlssFlip,
+            "dlssgxefg"=>OutputMode.CudaFlip,
             "off"=>OutputMode.Native,
             "fg"=>current==OutputMode.Fsr?OutputMode.Native:OutputMode.Fsr,
             "flip"=>current==OutputMode.Flip?OutputMode.Native:OutputMode.Flip,
             "xefg" when current==OutputMode.IntelFlip=>OutputMode.Native,
             "xefg" or "xefg on"=>OutputMode.IntelFlip,
-            "combo" when current is OutputMode.FsrFlip or OutputMode.IntelFlip=>OutputMode.Native,
-            "on" or "combo"=>quality.PreferIntel?OutputMode.IntelFlip:OutputMode.FsrFlip,
+            "combo" when current is OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip=>OutputMode.Native,
+            "on" or "combo"=>quality.PreferStreamline?(quality.DlssEngine==DlssFgEngine.XeSS?OutputMode.CudaFlip:OutputMode.DlssFlip):quality.PreferIntel?OutputMode.IntelFlip:OutputMode.FsrFlip,
             _=>null
         };
         if(mode==null){Toggle();return;}
-        if(trial.Owned && mode is OutputMode.Flip or OutputMode.FsrFlip or OutputMode.IntelFlip){
+        if(trial.Owned && mode is OutputMode.Flip or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip){
             visible=true;page=1;return;
         }
         outputDraft=null;
-        bool test=action is "combo" or "xefg";
-        if(fg.Runtimes.Missing(mode.Value)!=null){
+        if(!fg.KeepsFlip(mode.Value)&&fg.Runtimes.Missing(mode.Value)!=null){
             visible=true;page=2;Refresh();return;
         }
-        fg.RequestMode(mode.Value,test);
-        if(!test&&fg.SettingsMode(quality)==mode.Value){
+        fg.RequestMode(mode.Value);
+        if(fg.SettingsMode(quality)==mode.Value){
             OutputSettings.Read(quality,mode.Value).Write(quality);
             quality.Save();
         }
@@ -186,7 +187,7 @@ public sealed partial class Plugin
         var current=OutputSettings.Read(quality,gen.SettingsMode(quality));
         var draft=outputDraft??current;
         Section("输出方式");
-        if(gen.ExclusiveOutput)ImGui.TextWrapped("独占全屏暂停 Flip 和 XeFG，返回窗口模式后恢复。");
+        if(gen.ExclusiveOutput)ImGui.TextWrapped("独占全屏暂停 Flip 和依赖它的补帧引擎，返回窗口模式后恢复。");
         if(gen.CaptureConflict)ImGui.TextWrapped(FrameGeneration.CaptureWarning);
         Switch("Flip",ref draft.Flip);
         if(ImGui.IsItemHovered())ImGui.SetTooltip("支持普通窗口和无边框全屏。Windows 可用时使用 Independent Flip，否则使用合成 Flip。");
@@ -196,11 +197,30 @@ public sealed partial class Plugin
         {
             Row("补帧引擎");
             if(draft.Flip){
-                int selected=draft.Intel?1:0;
-                if(Segments("engine",["FSR FG","XeFG  ·  XeLL"],ref selected))draft.Intel=selected==1;
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("XeFG 尚在试验中，运行时会以 XeLL 接管 Reflex。");
+                int selected=draft.Streamline?(draft.Cuda?3:2):draft.Intel?1:0;
+                if(Segments("engine",["FSR FG","XeFG","DLSS FG","CUDA XeFG"],ref selected)){
+                    draft.Streamline=selected>=2;
+                    draft.Intel=selected==1;
+                    draft.Cuda=selected==3;
+                }
+                if(draft.Streamline){
+                    if(ImGui.SmallButton("运行库下载与安装说明")){
+                        try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/FirstMelody/SodiumXIV/blob/main/Dev/DlssG/README.md"){UseShellExecute=true});}
+                        catch(Exception ex){error="无法打开运行库说明 · "+ex.Message;}
+                    }
+                    ImGui.TextWrapped(draft.Cuda?"需要兼容运行库和 CUDA 内核。":"优先使用 NVIDIA 原生运行库。");
+                    if(draft.Cuda){
+                        Row("光流精度");
+                        Segments("cudaFlow",["粗","中","细","4K 降档"],ref draft.Flow);
+                        if(ImGui.IsItemHovered())ImGui.SetTooltip("4K 降档在输出达到 829 万像素时使用粗精度，其他分辨率使用中精度。更改精度会重建输出。");
+                    }
+                    Row("补帧倍率");
+                    int index=draft.Multiplier-2;
+                    if(Segments("fgmult",["×2","×3","×4"],ref index))draft.Multiplier=index+2;
+                    ImGui.TextWrapped("按设备能力限制倍率。自适应时此项为上限。");
+                }
             }
-            else ImGui.TextUnformatted("FSR FG   ·   XeFG 需开启 Flip");
+            else ImGui.TextUnformatted("FSR FG · 其他引擎需开启 Flip");
             Section("补帧参数");
             Row("帧调度");
             int cadence=(int)draft.Cadence;
@@ -211,12 +231,12 @@ public sealed partial class Plugin
                 draft.Cadence=(FrameCadence)cadence;
             Row("帧率策略");
             int strategy=draft.Adaptive?1:0;
-            if(Segments("strategy",["固定 ×2","自适应目标"],ref strategy))draft.Adaptive=strategy==1;
+            if(Segments("strategy",["固定倍率","自适应目标"],ref strategy))draft.Adaptive=strategy==1;
             if(draft.Adaptive){
                 FpsSlider("目标提交帧率",ref draft.Target,60,480);
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("按插帧提交比例调整原始帧上限，最高 ×2。不会跟随显示器刷新率。Ctrl + 点击输入数值。");
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("按插帧提交比例调整原始帧上限，按实际提交倍率计算。不会跟随显示器刷新率。Ctrl + 点击输入数值。");
             }
-            bool fsrFlip=draft.Flip&&!draft.Intel;
+            bool fsrFlip=draft.Flip&&!draft.Streamline&&!draft.Intel;
             if(fsrFlip){
                 Row("UI 处理");
                 int method=draft.FsrUi;
@@ -227,8 +247,8 @@ public sealed partial class Plugin
                     "仅插值最终画面。关闭 UI 分离，文字或图标可能扭曲。"])){
                     draft.FsrUi=method;
                 }
-            }else Switch("分离游戏 UI，减少重影",ref draft.Protect);
-            if(fsrFlip?draft.FsrUi is 0 or 2:draft.Protect){
+            }else if(!draft.Flip||!draft.Streamline)Switch("分离游戏 UI，减少重影",ref draft.Protect);
+            if(fsrFlip?draft.FsrUi is 0 or 2:draft.Protect||(draft.Flip&&draft.Streamline)){
                 Row("UI 识别");
                 int detect=draft.UiDetect;
                 if(Segments("uidetect",["自动","兼容模式","原方式"],ref detect,hints:[
@@ -250,15 +270,17 @@ public sealed partial class Plugin
         ImGui.AlignTextToFramePadding();
         float cap=gen.Limiter.Current;
         var hint=cap>0?$"当前上限 {cap:0.#} FPS":"仅前台生效";
-        if(draft.Limit&&draft.Generation&&draft.Adaptive&&2*draft.Original<draft.Target)
-            hint=$"手动限制后最高 {2*draft.Original} FPS";
+        int multiplier=draft.Flip&&draft.Streamline?draft.Multiplier:2;
+        if(draft.Limit&&draft.Generation&&draft.Adaptive&&multiplier*draft.Original<draft.Target)
+            hint=$"手动限制后最高 {multiplier*draft.Original} FPS";
         ImGui.TextColored(Subtle,hint);
         if(draft.Limit){
             FpsSlider("手动上限",ref draft.Original,30,360);
             if(ImGui.IsItemHovered())ImGui.SetTooltip("仅限制前台游戏的原始帧。与自适应同时使用时取较低值。");
         }
         outputDraft=draft==current?null:draft;
-        if(!gen.Changing&&gen.SelectedMode==OutputMode.Native){
+        if(!gen.Changing&&gen.DlssError.Length!=0)ImGui.TextWrapped(gen.DlssError);
+        else if(!gen.Changing&&gen.SelectedMode==OutputMode.Native){
             var note=gen.LastRequest switch{
                 OutputMode.Flip=>gen.FlipStatus,
                 OutputMode.Fsr=>gen.Status,
@@ -279,7 +301,7 @@ public sealed partial class Plugin
             ImGui.TextColored(Warn,"启用 Flip 前请先退出独占全屏");
             return;
         }
-        if(gen.Runtimes.Missing(draft.Mode) is {} missing){
+        if(!gen.KeepsFlip(draft.Mode)&&gen.Runtimes.Missing(draft.Mode) is {} missing){
             if(Primary("安装运行库",7)){page=2;Refresh();}
             ImGui.SameLine();
             ImGui.TextColored(Warn,missing.Description);
@@ -295,6 +317,7 @@ public sealed partial class Plugin
             gen.UiDetect=draft.UiDetect;
             gen.FsrUi=draft.FsrUi;
             gen.Cadence=draft.Cadence;
+            gen.ConfigureGeneration(quality);
             gen.RequestMode(draft.Mode);
             outputDraft=null;
             quality.Save();

@@ -1,0 +1,23 @@
+# Streamline 补帧
+
+在「补帧与 Flip」打开两个开关，选择 DLSS FG 或 CUDA XeFG，点击「应用」。两个引擎会保存选择，没有试用倒计时。命令 /sodium dlssg 和 /sodium dlssgxefg 分别选择对应引擎。只关补帧并保留 Flip 可以复用会话。切换 DLSS FG 与 CUDA XeFG、更改光流精度或改变窗口尺寸时重建输出交换链。Streamline 和已绑定的 D3D12 设备在进程内复用，关闭 Flip 后仍保留这部分资源。
+
+倍率默认为 ×2。×3 和 ×4 依赖运行库报告的能力。自适应使用所选倍率作为上限，根据帧间隔调整倍率并按实测提交比例限制原始帧率。HUD 中的倍率是当前请求值，实际新增帧请看生成与提交计数。光流精度默认中，4K 降档按总像素判断。标题和角色选择界面只提交原始帧。无 UI 底图缺失时跳过插值。
+
+## 运行库
+
+[单独下载 NVIDIA Streamline 2.14.16 SDK](https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip)。完全退出游戏后，从 `bin/x64` 选取下列六个生产版文件，放入 `%APPDATA%\XIVLauncherCN\pluginConfigs\SodiumXIV\DLSSG`。其他客户端请使用对应的插件配置目录。
+
+[第三方兼容后端的适用范围与限制](https://github.com/sdli1995/dlssg_for_sm86#readme)。官方 SDK 不含第三方兼容后端。
+
+插件包不包含 NVIDIA 或第三方补帧运行库。官方 Streamline 2.14.16 生产版文件为 sl.interposer.dll、sl.common.dll、sl.reflex.dll、sl.pcl.dll、sl.dlss_g.dll、nvngx_dlssg.dll。使用插件配置目录中的 DLSSG 文件夹。RTX 40/50 与兼容版共存时，将这六个官方文件单独放在 DLSSG/official。设备支持状态由 SDK 按渲染设备 LUID 检查。
+
+GeForce RTX 20/30 的现有兼容目录需要匹配已固定版本的文件摘要。CUDA XeFG 依赖独立的光流内核包。第三方后端会改变进程内的 NVAPI 行为，上游仅建议离线使用。更新原生桥或更换运行库请完全退出游戏。不要混合不同版本。首次启用仍需等待 SDK 初始化。初始化或设备绑定失败时请改用 Intel XeFG 或 FSR FG，重启游戏后再尝试 Streamline。
+
+## 构建
+
+在 Dev 目录执行 .\DlssG\Test.ps1 -HeadersOnly、.\FsrCheck\BuildBridge.cmd build-only dlssg 和 .\Pack.ps1。省略 -HeadersOnly 可在单独的 official-probe 目录检查官方 SDK。早期 Reflex 等待只在可安全取得帧令牌时启用，其他帧回到输出线程。
+
+## SM86 离线卷积测试
+
+运行 .\DlssG\CudaSmoke.ps1。脚本使用工作区内的 CUDA 13.2 工具链和固定提交的 [MFG-Unlocker CUDA 源文件](https://github.com/dashdogy/MFG-Unlocker/tree/753953773d4925bece82f92f191d0747b9973105/source/native/xess/cuda)，只在 obj 中生成测试文件。它检查一层合成输入的 INT8 卷积，覆盖边缘填充、正负输入和 16 个通道。没有加载 Intel 权重、第三方代理或游戏进程。该结果不能用于估算整帧耗时或证明完整模型可用。

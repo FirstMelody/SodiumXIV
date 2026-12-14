@@ -72,7 +72,7 @@ internal sealed partial class FramePacing : IDisposable
         if(!HookOk){Generation?.LimitOriginalFrame(config);return;}
         long now=Environment.TickCount64;
         var mode=EffectiveMode(Generation?.Rtx==true?config.Reflex:ReflexMode.Off,Generation?.ReserveLatency==true);
-        bool early=config.EarlyFrameWait&&(mode!=ReflexMode.Off||Generation?.WantsXeLL==true||
+        bool early=config.EarlyFrameWait&&(mode!=ReflexMode.Off||Generation?.WantsXeLL==true||Generation?.WantsStreamline==true||
             (config.AntiLag2&&Generation?.Radeon==true&&Generation.Combined)||
             config.LimitOriginal||config.AdaptiveOutput);
         if(early&&!probed)ProbeLoop();

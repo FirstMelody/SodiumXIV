@@ -29,7 +29,7 @@ internal sealed unsafe partial class FrameGeneration
     }
     private volatile bool protectHud=true;
     internal bool SeparateHud{
-        get=>Combined&&!IntelActive?FsrUi!=3:protectHud;
+        get=>DlssActive|| (Combined&&!IntelActive?FsrUi!=3:protectHud);
         set=>protectHud=value;
     }
     internal void InitHud()

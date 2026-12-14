@@ -51,6 +51,9 @@ public enum ReflexMode
 
 public enum FrameCadence { LowLatency, Balanced, Smooth }
 
+/// <summary>Engine used by the SM86 DLSS-G test output.</summary>
+public enum DlssFgEngine { Dlss = 0, XeSS = 1 }
+
 [Serializable]
 public sealed class Configuration : IPluginConfiguration
 {
@@ -89,7 +92,11 @@ public sealed class Configuration : IPluginConfiguration
     public bool UseAutomaticOutput { get; set; }
     public bool PreferFlip { get; set; } = true;
     public bool PreferGeneration { get; set; } = true;
+    public bool PreferStreamline {get;set;}
+    public int CudaFlow {get;set;}=1;
+    public int FgMultiplier {get;set;}=2;
     public bool PreferIntel { get; set; }
+    public DlssFgEngine DlssEngine { get; set; } = DlssFgEngine.Dlss;
     public bool ProtectHud { get; set; } = true;
     // UI recognition: 0 auto, 1 native mask, 2 colour difference. Older configs read as auto.
     public int UiDetection { get; set; }

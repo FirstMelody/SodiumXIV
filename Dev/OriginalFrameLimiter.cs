@@ -29,8 +29,8 @@ internal sealed class OriginalFrameLimiter : IDisposable
         // Keep the last estimate for partial busy windows, never for a stalled output.
         if(skipped>0 && accepted is >0 and <10 && submitted>0)return;
         if(accepted<10 || submitted<=accepted){ResetSample();return;}
-        float measured=Math.Clamp((float)submitted/accepted,1.6f,2f);
-        if(measured>1.97f)measured=2;
+        float measured=Math.Clamp((float)submitted/accepted,1.6f,4f);
+        if(Math.Abs(measured-MathF.Round(measured))<.03f)measured=MathF.Round(measured);
         float before=ratio;
         if(skipped>0)measured=Math.Max(measured,before>0?before:2f);
         ratio=before==0 ? measured : before+(measured-before)*.35f;
@@ -41,6 +41,8 @@ internal sealed class OriginalFrameLimiter : IDisposable
         var cap=settings.LimitOriginal?Math.Clamp(settings.OriginalLimit,30,360):0;
         float factor=ratio;
         if(!generating||!settings.AdaptiveOutput||factor==0)return cap;
+        if(settings.PreferStreamline&&settings.PreferFlip&&settings.FgMultiplier>2)
+            factor=Math.Min(factor,Math.Clamp(settings.FgMultiplier,2,4));
         float adaptive=Math.Clamp(settings.OutputTarget,60,480)/factor;
         return cap==0?adaptive:Math.Min(adaptive,cap);
     }

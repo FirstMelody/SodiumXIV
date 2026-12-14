@@ -1,24 +1,31 @@
 namespace FramePerfect;
 
-internal enum OutputMode { Native, Flip, Fsr, FsrFlip, IntelFlip }
+internal enum OutputMode { Native, Flip, Fsr, FsrFlip, IntelFlip, DlssFlip, CudaFlip }
 
 // Keep the saved startup choice separate from the live session and UI draft.
 internal record struct OutputSettings
 {
+    internal bool Streamline,Cuda;
+    internal int Multiplier,Flow;
     internal bool Flip,Generation,Intel,Adaptive,Protect,Limit,StopSlow;
     internal int Target,Original,UiDetect,FsrUi;
     internal FrameCadence Cadence;
     internal readonly OutputMode Mode=>Flip
-        ? Generation ? Intel ? OutputMode.IntelFlip : OutputMode.FsrFlip : OutputMode.Flip
+        ? Generation ? Streamline ? (Cuda?OutputMode.CudaFlip:OutputMode.DlssFlip) : Intel ? OutputMode.IntelFlip : OutputMode.FsrFlip : OutputMode.Flip
         : Generation ? OutputMode.Fsr : OutputMode.Native;
 
+    internal static bool IsStreamline(OutputMode mode)=>mode is OutputMode.DlssFlip or OutputMode.CudaFlip;
     internal static int SavedFsrUi(Configuration c)=>c.FsrUi is >=0 and <=3?c.FsrUi:c.ProtectHud?0:3;
     internal static OutputMode SavedMode(Configuration c)=>new OutputSettings{
-        Flip=c.PreferFlip,Generation=c.PreferGeneration,Intel=c.PreferIntel
+        Flip=c.PreferFlip,Generation=c.PreferGeneration,Intel=c.PreferIntel,Streamline=c.PreferStreamline,Cuda=c.DlssEngine==DlssFgEngine.XeSS
     }.Mode;
     internal static OutputSettings Read(Configuration c,OutputMode mode)=>new(){
-        Flip=mode is OutputMode.Flip or OutputMode.FsrFlip or OutputMode.IntelFlip,
-        Generation=mode is OutputMode.Fsr or OutputMode.FsrFlip or OutputMode.IntelFlip,
+        Flip=mode is OutputMode.Flip or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip,
+        Generation=mode is OutputMode.Fsr or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip,
+        Streamline=IsStreamline(mode)||((mode is OutputMode.Native or OutputMode.Flip or OutputMode.Fsr)&&c.PreferStreamline),
+        Cuda=mode==OutputMode.CudaFlip||(!IsStreamline(mode)&&c.DlssEngine==DlssFgEngine.XeSS),
+        Flow=Math.Clamp(c.CudaFlow,0,3),
+        Multiplier=Math.Clamp(c.FgMultiplier,2,4),
         Intel=mode is OutputMode.IntelFlip || (mode!=OutputMode.FsrFlip && c.PreferIntel),
         StopSlow=c.StopSlowGeneration,Cadence=c.Cadence,Adaptive=c.AdaptiveOutput,Protect=c.ProtectHud,Limit=c.LimitOriginal,
         Target=c.OutputTarget,Original=c.OriginalLimit,UiDetect=Math.Clamp(c.UiDetection,0,2),FsrUi=SavedFsrUi(c)
@@ -26,6 +33,10 @@ internal record struct OutputSettings
     internal readonly void Write(Configuration c){
         c.UseAutomaticOutput=false;
         c.PreferFlip=Flip;c.PreferGeneration=Generation;c.PreferIntel=Intel;
+        c.PreferStreamline=Streamline;
+        c.DlssEngine=Cuda?DlssFgEngine.XeSS:DlssFgEngine.Dlss;
+        c.CudaFlow=Math.Clamp(Flow,0,3);
+        c.FgMultiplier=Math.Clamp(Multiplier,2,4);
         c.StopSlowGeneration=StopSlow;
         c.Cadence=Cadence;c.AdaptiveOutput=Adaptive;c.ProtectHud=Protect;c.LimitOriginal=Limit;
         c.OutputTarget=Target;c.OriginalLimit=Original;c.UiDetection=UiDetect;c.FsrUi=FsrUi;
@@ -63,7 +74,7 @@ internal sealed unsafe partial class FrameGeneration
     }
     private OutputMode? pendingMode;
     private bool pendingTrial;
-    private OutputMode ActiveMode=>Combined ? IntelActive ? OutputMode.IntelFlip : OutputMode.FsrFlip
+    private OutputMode ActiveMode=>Combined ? DlssActive ? NvMode : IntelActive ? OutputMode.IntelFlip : OutputMode.FsrFlip
         : Flip ? OutputMode.Flip : Enabled ? OutputMode.Fsr : OutputMode.Native;
     internal OutputMode SelectedMode=>pendingMode??ActiveMode;
     internal OutputMode SettingsMode(Configuration c)=>deferredOutput??(!autoFlipDone&&!c.UseAutomaticOutput&&!Changing
@@ -73,7 +84,7 @@ internal sealed unsafe partial class FrameGeneration
     internal volatile bool Paused;
     internal bool CaptureConflict { get; private set; }
     internal const string CaptureWarning="CleanWindow 兼容检查失败，为避免崩溃已暂停补帧。请先停用 CleanWindow 再试。";
-    private static bool Generates(OutputMode mode)=>mode is OutputMode.Fsr or OutputMode.FsrFlip or OutputMode.IntelFlip;
+    private static bool Generates(OutputMode mode)=>mode is OutputMode.Fsr or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip;
 
     internal void SetCaptureConflict(bool loaded){
         if(CaptureConflict==loaded)return;
@@ -126,12 +137,16 @@ internal sealed unsafe partial class FrameGeneration
                 ?OutputMode.Fsr:OutputMode.Native;
         }
         verifyManualFlip=WantsFlip(mode);
+        DlssError="";
         LastRequest=mode;
         resizeAfter=0;
+        if(OutputSettings.IsStreamline(mode)){
+            test=false;
+            if(!CanReuseNv(mode))CheckDlss(mode);
+        }
         pendingMode=mode;
         pendingTrial=test;
     }
-
     // Run at the framework boundary. The standalone renderer owns its worker
     // until Present releases it. Never join it or wait for a render callback here.
     private void ApplyPending(){
@@ -152,9 +167,10 @@ internal sealed unsafe partial class FrameGeneration
                 }
                 resizeAfter=0;
             }
-            if(Runtimes.Missing(mode)!=null)return;
+            if(OutputSettings.IsStreamline(mode)&&!CanReuseNv(mode)&&!DlssReady(mode))return;
+            if(!KeepsFlip(mode)&&Runtimes.Missing(mode)!=null)return;
             if(engine!=0&&appliedCadence!=Cadence)ApplyCadence();
-            if(mode==ActiveMode){
+            if(mode==ActiveMode&&(!OutputSettings.IsStreamline(mode)||CanReuseNv(mode))){
                 if(!pendingTrial){
                     trialRequested=false;
                     trialEnd=combinedDeadline=0;
@@ -172,6 +188,7 @@ internal sealed unsafe partial class FrameGeneration
             switch(mode){
                 case OutputMode.Flip:ToggleOutput(true,pendingTrial);break;
                 case OutputMode.Fsr:Set(true,pendingTrial);break;
+                case OutputMode.DlssFlip:case OutputMode.CudaFlip:StartDlss(mode);break;
                 case OutputMode.FsrFlip:SetCombined(true,pendingTrial);break;
                 case OutputMode.IntelFlip:StartIntel(pendingTrial);break;
             }

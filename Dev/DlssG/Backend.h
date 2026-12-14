@@ -1,0 +1,222 @@
+#pragma once
+#include <DirectXMath.h>
+#include <cmath>
+#include <limits>
+
+namespace sodium {
+struct Frame {
+    // D3D12 resources in COMMON (back buffer in PRESENT), retained through Present.
+    ID3D12Resource *depth, *motion, *scene, *ui, *back;
+    unsigned rw, rh, width, height;
+    float mx, my, jitterX, jitterY;
+    const float* camera; // row-major view followed by unjittered projection
+    bool reset;
+};
+
+struct History {
+    DirectX::XMFLOAT4X4 previous{};
+    unsigned width{}, height{}, outputW{}, outputH{};
+    static void store(sl::float4x4& dst, DirectX::FXMMATRIX m) {
+        DirectX::XMFLOAT4X4 tmp;
+        DirectX::XMStoreFloat4x4(&tmp,m);
+        memcpy(&dst,&tmp,sizeof(tmp));
+    }
+    bool prepare(const Frame& f, sl::Constants& c) {
+        using namespace DirectX;
+        if (!f.camera || !f.rw || !f.rh || !f.width || !f.height ||
+            !std::isfinite(f.mx) || !std::isfinite(f.my) ||
+            !std::isfinite(f.jitterX) || !std::isfinite(f.jitterY)) return false;
+        XMFLOAT4X4 v,p;
+        memcpy(&v,f.camera,64);
+        memcpy(&p,f.camera+16,64);
+        if (fabsf(p._34)!=1 || p._44!=0 || !p._11 || !p._22) return false;
+        auto view=XMLoadFloat4x4(&v), proj=XMLoadFloat4x4(&p);
+        auto vp=view*proj;
+        auto inverse=XMMatrixInverse(nullptr,vp);
+        if (XMMatrixIsNaN(inverse) || XMMatrixIsInfinite(inverse)) return false;
+        bool reset=f.reset || width!=f.rw || height!=f.rh || outputW!=f.width || outputH!=f.height;
+        auto delta=reset ? XMMatrixIdentity() : inverse*XMLoadFloat4x4(&previous);
+        store(c.cameraViewToClip,proj);
+        store(c.clipToCameraView,XMMatrixInverse(nullptr,proj));
+        store(c.clipToPrevClip,delta);
+        store(c.prevClipToClip,XMMatrixInverse(nullptr,delta));
+        XMFLOAT4X4 world;
+        XMStoreFloat4x4(&world,XMMatrixInverse(nullptr,view));
+        c.cameraPos={world._41,world._42,world._43};
+        c.cameraRight={world._11,world._12,world._13};
+        c.cameraUp={world._21,world._22,world._23};
+        c.cameraFwd={world._31*p._34,world._32*p._34,world._33*p._34};
+        auto distance=[&](float z) {
+            float d=z*p._34-p._33;
+            return d ? fabsf(p._43/d) : std::numeric_limits<float>::infinity();
+        };
+        float a=distance(0), b=distance(1);
+        c.cameraNear=std::min(a,b);
+        c.cameraFar=std::max(a,b);
+        if (!(c.cameraNear>0 && c.cameraFar>c.cameraNear)) return false;
+        c.depthInverted=a>b ? sl::eTrue : sl::eFalse;
+        c.cameraFOV=2*atanf(1/fabsf(p._22));
+        c.cameraAspectRatio=fabsf(p._22/p._11);
+        c.cameraPinholeOffset={0,0};
+        c.mvecScale={f.mx/f.rw,f.my/f.rh};
+        c.jitterOffset={f.jitterX,f.jitterY};
+        c.reset=reset ? sl::eTrue : sl::eFalse;
+        c.cameraMotionIncluded=sl::eTrue;
+        c.motionVectors3D=sl::eFalse;
+        XMStoreFloat4x4(&previous,vp);
+        width=f.rw;
+        height=f.rh;
+        outputW=f.width;
+        outputH=f.height;
+        return true;
+    }
+};
+
+class Backend {
+    using R=sl::Result;
+    using Marker=sl::PCLMarker;
+    sl::ViewportHandle viewport{0};
+    History history{};
+    PFun_slGetNewFrameToken* acquire{};
+    PFun_slSetConstants* constants{};
+    PFun_slSetTagForFrame* tag{};
+    PFun_slDLSSGSetOptions* configure{};
+    PFun_slDLSSGGetState* state{};
+    PFun_slReflexSetOptions* latency{};
+    PFun_slReflexSleep* sleep{};
+    PFun_slPCLSetMarker* mark{};
+    sl::FrameToken* token{};
+    bool enabled{}, bound{}, recorded{};
+    unsigned current=2;
+    R setMultiplier(unsigned n){
+        sl::DLSSGOptions opt{};
+        opt.mode=sl::DLSSGMode::eOn;
+        opt.numFramesToGenerate=n-1;
+        opt.queueParallelismMode=sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
+        opt.enableUserInterfaceRecomposition=sl::eTrue;
+        auto rc=configure(viewport,opt);
+        if(rc==R::eOk)current=n;
+        return rc;
+    }
+public:
+    // Diagnostic detail for the last record() failure: stage in the high word,
+    // sl::Result in the low word.
+    unsigned lastFailure{};
+    // One session per isolated Streamline host. Call only after the LUID support check.
+    R bind(HMODULE dll, ID3D12Device* device, ComPtr<IDXGIFactory2>& factory) {
+        auto bindDevice=(PFun_slSetD3DDevice*)GetProcAddress(dll,"slSetD3DDevice");
+        auto upgrade=(PFun_slUpgradeInterface*)GetProcAddress(dll,"slUpgradeInterface");
+        auto get=(PFun_slGetFeatureFunction*)GetProcAddress(dll,"slGetFeatureFunction");
+        acquire=(PFun_slGetNewFrameToken*)GetProcAddress(dll,"slGetNewFrameToken");
+        constants=(PFun_slSetConstants*)GetProcAddress(dll,"slSetConstants");
+        tag=(PFun_slSetTagForFrame*)GetProcAddress(dll,"slSetTagForFrame");
+        if (!device || !factory || !bindDevice || !upgrade || !get || !acquire || !constants || !tag)
+            return R::eErrorInvalidIntegration;
+        R r=bindDevice(device);
+        if (r!=R::eOk) return r;
+        auto load=[&](auto& fn,sl::Feature id,const char* name) {
+            void* ptr{};
+            if (get(id,name,ptr)!=R::eOk || !ptr) return false;
+            fn=reinterpret_cast<std::remove_reference_t<decltype(fn)>>(ptr);
+            return true;
+        };
+        if (!load(configure,sl::kFeatureDLSS_G,"slDLSSGSetOptions") ||
+            !load(state,sl::kFeatureDLSS_G,"slDLSSGGetState") ||
+            !load(latency,sl::kFeatureReflex,"slReflexSetOptions") ||
+            !load(sleep,sl::kFeatureReflex,"slReflexSleep") ||
+            !load(mark,sl::kFeaturePCL,"slPCLSetMarker")) return R::eErrorInvalidIntegration;
+        r=upgrade(reinterpret_cast<void**>(factory.GetAddressOf()));
+        bound=r==R::eOk;
+        return r;
+    }
+    R enable() {
+        if (!bound || !latency || !configure || !mark || enabled) return R::eErrorInvalidState;
+        sl::ReflexOptions reflex{};
+        reflex.mode=sl::ReflexMode::eLowLatency;
+        R r=latency(reflex);
+        if (r!=R::eOk) return r;
+        r=setMultiplier(2);
+        enabled=r==R::eOk;
+        if (!enabled) latency(sl::ReflexOptions{});
+        return r;
+    }
+    unsigned multiplier()const{return current;}
+    bool pending()const{return token!=nullptr;}
+    R update(unsigned n){
+        if(!enabled||recorded)return R::eErrorInvalidState;
+        if(n==current)return R::eOk;
+        return setMultiplier(n);
+    }
+    R begin() {
+        if (!enabled || token) return R::eErrorInvalidState;
+        R r=acquire(token,nullptr);
+        if (r!=R::eOk) return r;
+        if (!token) return R::eErrorInvalidState;
+        r=sleep(*token);
+        return r==R::eOk ? mark(Marker::eSimulationStart,*token) : r;
+    }
+    R record(const Frame& f, ID3D12GraphicsCommandList* cmd) {
+        lastFailure=0;
+        if (!enabled || !token || recorded || !cmd || !f.depth || !f.motion || !f.scene || !f.ui || !f.back)
+            return R::eErrorInvalidParameter;
+        sl::Constants c{};
+        History next=history;
+        if (!next.prepare(f,c)) {
+            lastFailure=(1u<<16)|static_cast<unsigned>(R::eErrorInvalidParameter);
+            return R::eErrorInvalidParameter;
+        }
+        R r=mark(Marker::eSimulationEnd,*token);
+        if (r!=R::eOk) {
+            lastFailure=(2u<<16)|static_cast<unsigned>(r);
+            return r;
+        }
+        r=mark(Marker::eRenderSubmitStart,*token);
+        if (r!=R::eOk) {
+            lastFailure=(3u<<16)|static_cast<unsigned>(r);
+            return r;
+        }
+        r=constants(c,*token,viewport);
+        if (r!=R::eOk) {
+            lastFailure=(4u<<16)|static_cast<unsigned>(r);
+            return r;
+        }
+        auto texture=[](ID3D12Resource* res) {
+            return sl::Resource{sl::ResourceType::eTex2d,res,nullptr,nullptr,D3D12_RESOURCE_STATE_COMMON};
+        };
+        auto d=texture(f.depth),m=texture(f.motion),h=texture(f.scene),u=texture(f.ui),b=texture(f.back);
+        sl::Extent low{0,0,f.rw,f.rh},full{0,0,f.width,f.height};
+        constexpr auto life=sl::ResourceLifecycle::eValidUntilPresent;
+        const sl::ResourceTag tags[]{
+            {&d,sl::kBufferTypeDepth,life,&low},{&m,sl::kBufferTypeMotionVectors,life,&low},
+            {&h,sl::kBufferTypeHUDLessColor,life,&full},{&u,sl::kBufferTypeUIColorAndAlpha,life,&full},
+            {&b,sl::kBufferTypeBackbuffer,life,&full}};
+        r=tag(*token,viewport,tags,std::size(tags),cmd);
+        if (r==R::eOk) { history=next; recorded=true; }
+        else lastFailure=(5u<<16)|static_cast<unsigned>(r);
+        return r;
+    }
+    R present(IDXGISwapChain* chain,sl::DLSSGState& out) {
+        if (!enabled || !token || !recorded || !chain) return R::eErrorInvalidState;
+        R r=mark(Marker::eRenderSubmitEnd,*token);
+        if (r==R::eOk) r=mark(Marker::ePresentStart,*token);
+        if (r!=R::eOk) return r;
+        HRESULT hr=chain->Present(0,DXGI_PRESENT_ALLOW_TEARING);
+        r=mark(Marker::ePresentEnd,*token);
+        recorded=false;
+        token=nullptr;
+        if (hr!=S_OK) return R::eErrorInvalidState;
+        return r==R::eOk ? state(viewport,out,nullptr) : r;
+    }
+    bool active() const { return enabled; }
+    void stop() {
+        if (enabled) {
+            configure(viewport,sl::DLSSGOptions{});
+            latency(sl::ReflexOptions{});
+        }
+        enabled=false;
+        recorded=false;
+        token=nullptr;
+        history={};
+    }
+};
+}
