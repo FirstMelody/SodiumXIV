@@ -11,6 +11,10 @@ struct IntelFG{
     decltype(&::xefgSwapChainSetLatencyReduction) xefgSwapChainSetLatencyReduction{};
     decltype(&::xefgSwapChainD3D12InitFromSwapChainDesc) xefgSwapChainD3D12InitFromSwapChainDesc{};
     decltype(&::xefgSwapChainD3D12GetSwapChainPtr) xefgSwapChainD3D12GetSwapChainPtr{};
+    decltype(&::xefgSwapChainSetUiCompositionState) setUiComposition{};
+#ifdef FPCN_COMBO_TEST
+    UINT pairedInputs{};
+#endif
     decltype(&::xefgSwapChainSetEnabled) xefgSwapChainSetEnabled{};
     decltype(&::xefgSwapChainDestroy) xefgSwapChainDestroy{};
     decltype(&::xefgSwapChainTagFrameConstants) xefgSwapChainTagFrameConstants{};
@@ -35,6 +39,8 @@ struct IntelFG{
         RESOLVE(fg,xefgSwapChainD3D12InitFromSwapChainDesc);
         RESOLVE(fg,xefgSwapChainD3D12GetSwapChainPtr);
         RESOLVE(fg,xefgSwapChainSetEnabled);
+        // Older runtimes already default to interpolation and may lack this entry point.
+        setUiComposition=reinterpret_cast<decltype(setUiComposition)>(GetProcAddress(fg,"xefgSwapChainSetUiCompositionState"));
         RESOLVE(fg,xefgSwapChainDestroy);
         RESOLVE(fg,xefgSwapChainTagFrameConstants);
         RESOLVE(fg,xefgSwapChainD3D12TagFrameResource);
@@ -58,6 +64,9 @@ struct IntelFG{
         p.initFlags=XEFG_SWAPCHAIN_INIT_FLAG_INVERTED_DEPTH;p.uiMode=XEFG_SWAPCHAIN_UI_MODE_AUTO;
         INTEL_OK(xefgSwapChainD3D12InitFromSwapChainDesc(handle,win,&d,nullptr,queue,factory,&p));
         INTEL_OK(xefgSwapChainD3D12GetSwapChainPtr(handle,IID_PPV_ARGS(&chain)));
+        // AUTO selects a composition algorithm only when composition is enabled.
+        // Interpolate the final backbuffer, with matching HUD-less and UI hints.
+        if(setUiComposition)INTEL_OK(setUiComposition(handle,XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_DISABLED));
         xell_sleep_params_t params{};params.bLowLatencyMode=1;
         int sleepMode=xellSetSleepMode(latency,&params);
         if(sleepMode!=XELL_RESULT_SUCCESS){fail(sleepMode,0,-3);return -2000+sleepMode;}
@@ -70,6 +79,14 @@ struct IntelFG{
     }
     std::atomic<int> markerError{};
     std::atomic_flag failed=ATOMIC_FLAG_INIT;
+    int tagHud(ID3D12GraphicsCommandList* cmd,UINT id,ID3D12Resource* clean,ID3D12Resource* ui,UINT w,UINT h){
+        INTEL_OK(tag(cmd,id,clean,XEFG_SWAPCHAIN_RES_HUDLESS_COLOR,w,h));
+        INTEL_OK(tag(cmd,id,ui,XEFG_SWAPCHAIN_RES_UI,w,h));
+#ifdef FPCN_COMBO_TEST
+        ++pairedInputs;
+#endif
+        return 0;
+    }
     UINT errorId{};
     int errorStage{};
     void fail(int rc,UINT id,int stage){

@@ -232,6 +232,7 @@ internal sealed unsafe partial class FrameGeneration
         try{
             int status=stageLayers(1);
             LayerStatus=status switch{
+                4 when IntelActive=>"ReShade · 缺少游戏 UI 前画面，XeFG 使用完整画面插值",
                 4=>"ReShade · 仅保护叠加层，缺少游戏 UI 前画面",
                 3=>"ReShade · 特效与界面分层",
                 2=>"ReShade · 已捕获叠加层",

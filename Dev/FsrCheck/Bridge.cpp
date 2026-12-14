@@ -225,10 +225,13 @@ struct Engine {
         auto& s=layers::current;
         s.context=ctx;s.back=back;s.finalImage=input[0].image;
         if(!plain&&protect&&!gotScene&&maskReady){
-            // No pre-game-HUD pass was observed. Still protect later overlays,
-            // but never count this partial snapshot as a game HUD capture.
+            // The game HUD is already visible. XeFG needs only the final image
+            // in this case. Skip all three full-size layer copies for this frame.
+            s.partial=true;
+            if(useIntel)return true;
+            // FSR can still protect overlays drawn after the game HUD.
             ctx->CopyResource(input[5].image.Get(),back.Get());
-            gotScene=s.partial=true;
+            gotScene=true;
         }
         if(!plain&&gotScene&&maskReady){
             s.before=maskFx.before;s.after=maskFx.after;
@@ -363,7 +366,7 @@ struct Engine {
                     D3D11_SUBRESOURCE_DATA sd{k};
                     CHECK(a->CreateBuffer(&bd,&sd,&maskParams));
                 }
-                const char mask[]=R"(
+                const std::string mask=std::string(layers::straightAlpha)+R"(
                     cbuffer P:register(b0){float4 k;};
                     Texture2D<float4> scene:register(t0);
                     Texture2D<float4> finalColor:register(t1);
@@ -388,20 +391,14 @@ struct Engine {
                                 nearby=max(nearby,abs(scene[q].rgb-finalColor[q].rgb));
                             }
                             if(all(nearby<32.0/255)){
-                                // Bound alpha so that straight RGB stays in gamut.
-                                // Round up to RGBA8 before reconstructing the layer.
-                                float3 room=lerp(a.rgb,1-a.rgb,step(0,delta));
-                                float3 bound=diff/max(room,1.0/255);
-                                float opacity=max(smoothstep(0,20.0/255,peak),max(bound.r,max(bound.g,bound.b)));
-                                opacity=ceil(saturate(opacity)*255)/255;
-                                ui[id.xy]=float4(saturate(a.rgb+delta/opacity),opacity);
+                                ui[id.xy]=encodeUi(a.rgb,b,smoothstep(0,20.0/255,peak));
                                 return;
                             }
                         }
                         ui[id.xy]=float4(b,1);
                     })";
                 ComPtr<ID3DBlob> codeMask;ComPtr<ID3D11ComputeShader> extract;
-                CHECK(D3DCompile(mask,sizeof(mask)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&codeMask,nullptr));
+                CHECK(D3DCompile(mask.data(),mask.size(),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&codeMask,nullptr));
                 CHECK(a->CreateComputeShader(codeMask->GetBufferPointer(),codeMask->GetBufferSize(),nullptr,&extract));
                 for(auto surfaces:{input,work}){
                     ComPtr<ID3D11ShaderResourceView> scene,finalColor;
@@ -906,6 +903,9 @@ struct Engine {
         if(!staged)ctx->CopyResource(input[0].image.Get(),image.Get());
         const bool maskPath=isolated&&staged&&s.pair&&maskReady;
         const bool native=uiChoose(maskPath&&uiDone&&!s.partial);
+        // Without a matched effect pair the difference may include a full-frame
+        // post-process. Only use the edge estimate on the direct game path.
+        if(hasLayers&&!native)acrylicEdges=false;
         pushMaskParams(native,native&&uiEnded,native&&uiBgTaken);
         uiEnded=uiBgTaken=false;
         if(maskPath){
@@ -1114,8 +1114,7 @@ struct Engine {
             INTEL_OK(intel.tag(cmd.Get(),id,input[1].shared.Get(),XEFG_SWAPCHAIN_RES_DEPTH,rw,rh));
             INTEL_OK(intel.tag(cmd.Get(),id,input[2].shared.Get(),XEFG_SWAPCHAIN_RES_MOTION_VECTOR,rw,rh));
             if(isolated){
-                INTEL_OK(intel.tag(cmd.Get(),id,input[5].shared.Get(),XEFG_SWAPCHAIN_RES_HUDLESS_COLOR,W,H));
-                INTEL_OK(intel.tag(cmd.Get(),id,input[3].shared.Get(),XEFG_SWAPCHAIN_RES_UI,W,H));
+                if(int rc=intel.tagHud(cmd.Get(),id,input[5].shared.Get(),input[3].shared.Get(),W,H))return rc;
             }
             INTEL_OK(intel.xefgSwapChainSetPresentId(intel.handle,id));
             return presentUnified(frame,false,dt,reset);
@@ -1290,7 +1289,7 @@ API int capture(Engine** ptr,const wchar_t* path,ID3D11Texture2D* z,ID3D11Textur
     } catch(...){return -__LINE__;}
 }
 API int finishHud(Engine* e,IDXGISwapChain* sc,int acrylic=0){
-    if(e)e->acrylicEdges=acrylic&&e->unified&&!e->useIntel&&!e->hasLayers;
+    if(e)e->acrylicEdges=acrylic&&e->unified&&!e->useIntel;
     return e?e->finishHud(sc):0;
 }
 API int saveOffscreen(Engine* e,ID3D11Texture2D* texture){

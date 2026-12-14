@@ -20,6 +20,12 @@
 - **兼容模式** 适合使用 AcrylicXIV 等毛玻璃效果时补帧看起来没有变化的情况。需要 Flip 和支持完整插件的 ReShade。重放 UI 绘制会增加开销。缺少绘制事件或无法取得分层画面时，插件会回退到画面差异。
 - **原方式** 仅比较画面差异，跳过覆盖率抽查和绘制重放。未安装 ReShade 也可以使用。
 
+### 补帧时的 UI 处理
+
+同时开启补帧和 Flip 时，XeFG 默认对完整画面插值。开启 UI 分离后，插件会在取得游戏 UI 绘制前画面的帧上额外提供同一帧的底图和 UI 纹理。若只捕获到卫月绘制前的画面，XeFG 会继续使用完整画面插值。
+
+FSR FG 在取得底图后对场景插值，再合成 UI。加载 AcrylicXIV 时，未使用 ReShade 的差异模式会对细微色差估计透明度。ReShade 原生遮罩可用时，插件按实际绘制覆盖率合成半透明区域。两种处理都不会在生成帧上重新执行 AcrylicXIV 的模糊效果。
+
 ## 构建
 
 在 Windows x64 使用 .NET 10、Dalamud API 15、Visual Studio C++ Build Tools 和 PowerShell 7。进入 Dev 目录，依次运行 Xe/Prepare.ps1、FsrCheck/Test-Fsr.ps1、FsrCheck/BuildBridge.cmd 和 Pack.ps1。按本机环境调整脚本中的代理和 SDK 路径。运行 FlipTest/TestSwitches.ps1 检查打包产物。在仓库根目录运行 `dotnet run --project tests/CoreTests.csproj -c Release` 可检查性能统计、回调和日志。

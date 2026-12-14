@@ -162,6 +162,19 @@ struct Coverage {
         return SUCCEEDED(dc->FinishCommandList(FALSE,&list));
     }
 };
+// Straight-alpha FSR UI. Choose the least additional opacity needed to
+// reproduce the final RGB without clipping even after colour grading.
+// Quantize alpha *before* reconstructing RGB to match the RGBA8 texture.
+inline constexpr char straightAlpha[]=R"(
+    float4 encodeUi(float3 base,float3 finalRgb,float coverage){
+        float3 delta=finalRgb-base;
+        float3 room=lerp(base,1-base,step(0,delta));
+        float3 bound=abs(delta)/max(room,1.0/255);
+        float opacity=max(coverage,max(bound.r,max(bound.g,bound.b)));
+        opacity=max(1.0,ceil(saturate(opacity)*255.0-0.00001))/255.0;
+        return float4(saturate(base+delta/opacity),opacity);
+    }
+)";
 struct Mask {
     ComPtr<ID3D11Texture2D> before,after,scene,gameEnd,uiBg;
     ComPtr<ID3D11CommandList> dispatch[2];
@@ -172,7 +185,7 @@ struct Mask {
         // instead of colour differences. m.y: binary UI layer (XeFG). m.z: pixels changed between
         // the end of the game frame (t5) and Present are overlays too (Dalamud ImGui text, icons).
         // m.w: t6 holds the target as the first HUD draw found it.
-        const char shader[]=R"(
+        const std::string shader=std::string(straightAlpha)+R"(
             cbuffer P:register(b0){float4 k;float4 m;};
             Texture2D<float4> scene:register(t0), pre:register(t1), post:register(t2), last:register(t3);
             Texture2D<float> trans:register(t4);
@@ -190,15 +203,15 @@ struct Mask {
                     // b and c already contain that overlay, so the HUD-less image takes the pre-HUD scene
                     // there: an overlay left in it would be warped along with the scene (ghost text).
                     if(m.z>0.5&&any(abs(ended[p.xy].rgb-b.rgb)>0.5/255.0)){clean[p.xy]=a;ui[p.xy]=float4(d.rgb,1);return;}
-                    if(late){clean[p.xy]=c;ui[p.xy]=float4(d.rgb,1);return;}
+                    if(late){clean[p.xy]=cover>=0.5/255.0?a:c;ui[p.xy]=float4(d.rgb,1);return;}
                     if(cover<0.5/255.0){clean[p.xy]=c;ui[p.xy]=0;return;}
                     clean[p.xy]=a;
-                    // Where the HUD background is not the saved scene (AcrylicXIV blurs behind game
-                    // windows), the HUD covers something else: keep the final pixel.
-                    if(m.w>0.5&&any(abs(bg[p.xy].rgb-raw)>3.0/255.0)){ui[p.xy]=float4(d.rgb,1);return;}
+                    // For Acrylic, retain measured coverage and let the bounded
+                    // reconstruction account for the difference in backgrounds.
+                    // Unknown replacement passes still require an opaque layer.
+                    if(k.y<0.5&&m.w>0.5&&any(abs(bg[p.xy].rgb-raw)>3.0/255.0)){ui[p.xy]=float4(d.rgb,1);return;}
                     if(m.y>0.5||cover>254.5/255.0){ui[p.xy]=float4(d.rgb,1);return;}
-                    // Straight alpha: lerp(scene, u, cover) reproduces the final pixel.
-                    ui[p.xy]=float4(saturate((d.rgb-t*a.rgb)/cover),cover);
+                    ui[p.xy]=encodeUi(a.rgb,d.rgb,cover);
                     return;
                 }
                 bool early=gameHud||any(abs(a.rgb-b.rgb)>k.w);
@@ -208,7 +221,7 @@ struct Mask {
         ComPtr<ID3DBlob> code;
         ComPtr<ID3D11ComputeShader> cs;
         ComPtr<ID3D11DeviceContext> deferred;
-        if(FAILED(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&code,nullptr))||
+        if(FAILED(D3DCompile(shader.data(),shader.size(),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&code,nullptr))||
            FAILED(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs))||
            FAILED(dev->CreateDeferredContext(0,&deferred)))return false;
         D3D11_TEXTURE2D_DESC d{};first[0].image->GetDesc(&d);

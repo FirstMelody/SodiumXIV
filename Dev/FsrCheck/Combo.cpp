@@ -372,7 +372,9 @@ int main(int argc,char** argv){
                 float4 vs(uint id:SV_VertexID):SV_Position{
                     return float4(id==2?3:-1,id==1?3:-1,0,1);
                 }
-                float4 ps():SV_Target{return float4(.6,.4,.2,1);}
+                float4 ps(float4 p:SV_Position):SV_Target{
+                    return p.x>500?float4(.6,.4,.2,.25):float4(.6,.4,.2,1);
+                }
             )";
             ComPtr<ID3DBlob> vs,ps;
             CHECK(D3DCompile(shaders,sizeof(shaders)-1,nullptr,nullptr,nullptr,"vs","vs_5_0",0,0,&vs,nullptr));
@@ -470,7 +472,10 @@ int main(int argc,char** argv){
                         float ungraded[]={.7f,.6f,.5f,1};
                         ctx->ClearRenderTargetView(color.Get(),ungraded);
                     }
-                    if(glass||offscreen||bench||cycle!=1){
+                    // Drop a pair of HUD captures mid-session to exercise XeFG
+                    // recovery with no stale tags and no swap-chain rebuild.
+                    const bool missing=fx&&e->useIntel&&cycle==0&&(i==100||i==101);
+                    if(!missing&&(glass||offscreen||bench||cycle!=1)){
                         if(offscreen){
                             ctx->ClearRenderTargetView(sceneView.Get(),bg);
                             if(saveOffscreen(e,v.Get())!=-8||saveOffscreen(e,sceneColor.Get())!=1)return 110;
@@ -506,6 +511,11 @@ int main(int argc,char** argv){
                             ctx->VSSetShader(hudVs.Get(),nullptr,0);
                             ctx->PSSetShader(hudPs.Get(),nullptr,0);
                             ctx->Draw(3,0);
+                            if(i<120){
+                                vp.TopLeftX=520;
+                                ctx->RSSetViewports(1,&vp);
+                                ctx->Draw(3,0);
+                            }
                             if(!limited&&e->uiOpen&&!e->uiAccepted){printf("Draw event missing at %d\n",i);return 114;}
                             ctx->OMSetRenderTargets(0,nullptr,nullptr);
                             e->coverage.next=0; // accelerate the automatic transition in both directions
@@ -513,7 +523,7 @@ int main(int argc,char** argv){
                                 printf("Auto mask at %d = %d\n",i,uiStatus(e));
                                 if(uiStatus(e)!=(i==100?(limited?7:6):0))return 113;
                             }
-                            if(finishHud(e,sc.Get())!=1)return 115;
+                            if(finishHud(e,sc.Get(),1)!=1)return 115;
                         }else ctx1->ClearView(color.Get(),panel,&badge,1);
                         if(glass){
                             // Simulate an eight-code-value blur fringe on the left of a moving panel.
@@ -532,7 +542,8 @@ int main(int argc,char** argv){
                         CHECK(sc->Present(0,0));
                         lateContext=nullptr;
                         auto status=stageLayers(1);
-                        if(cycle==1&&status!=4)return 106;
+                        if((cycle==1||missing)&&status!=4)return 106;
+                        if(e->useIntel&&(cycle==1||missing)&&(e->gotScene||layers::current.before))return 127;
                         pairs+=status==3;overlays+=status>=2;
                     }
                     if(e->enqueue(sc.Get())!=1)return 18;
@@ -548,7 +559,28 @@ int main(int argc,char** argv){
                         auto alpha=[&](int x){return static_cast<BYTE*>(m.pData)[440*m.RowPitch+x*4+3];};
                         bool ok=alpha(172)==255&&alpha(710)==(limited?255:0);
                         printf("Active mask badge %u background %u\n",alpha(172),alpha(710));
+                        BYTE layer[4]{};
+                        memcpy(layer,static_cast<BYTE*>(m.pData)+440*m.RowPitch+532*4,4);
                         ctx->Unmap(read.Get(),0);
+                        if(!limited){
+                            // The original alpha of 0.25 would clip the reconstructed
+                            // RGB after the background was replaced. Keep some motion
+                            // while preserving the actual graded frame within one code.
+                            if(layer[3]<=64||layer[3]>=255)return 123;
+                            BYTE pixels[2][4]{};
+                            for(int j=0;j<2;j++){
+                                ctx->CopyResource(read.Get(),e->work[j?0:5].image.Get());
+                                CHECK(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&m));
+                                memcpy(pixels[j],static_cast<BYTE*>(m.pData)+440*m.RowPitch+532*4,4);
+                                ctx->Unmap(read.Get(),0);
+                            }
+                            printf("Glass alpha %u, clean %u, final %u\n",layer[3],pixels[0][0],pixels[1][0]);
+                            if(pixels[0][0]>30)return 124;
+                            for(int c=0;c<3;c++){
+                                float expected=pixels[0][c]+(layer[c]-pixels[0][c])*layer[3]/255.f;
+                                if(fabsf(expected-pixels[1][c])>1.01f)return 125;
+                            }
+                        }
                         if(!ok)return 121;
                     }
                     accepted++;
@@ -566,6 +598,11 @@ int main(int argc,char** argv){
             CloseHandle(timer);
             if(!accepted)return 38;
             if(offscreen)printf("Offscreen %s %d/%d\n",cycle?"BGRA":"RGBA",saved,accepted);
+            if(e->useIntel){
+                printf("XeFG paired hints %u/%d, explicit interpolation %d\n",
+                       e->intel.pairedInputs,saved,int(e->intel.setUiComposition!=nullptr));
+                if(e->intel.pairedInputs!=UINT(saved))return 126;
+            }
             if(hudProbe){
                 printf("HUD scene %d/%d, isolated %d, generated %u, presented %u\n",saved,accepted,int(e->isolated),e->generatedCount.load(),e->displayCount.load());
                 if(saved!=(cycle==1?0:accepted)||e->isolated!=(cycle!=1))return 107;
