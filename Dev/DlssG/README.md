@@ -6,6 +6,10 @@
 
 ## 运行库
 
+从 0.14.1 起，首次启动或从旧版升级时会按显卡检查插件配置目录，缺件时提示下载。也可以进入「运行库与状态」点击「检查全部」后补装。安装只写入缺失或校验失败的组件，旧文件保留为 .bak。安装完成后请完全重启游戏。
+
+RTX 40/50 默认推荐官方 Streamline。RTX 20/30 可手动勾选第三方兼容组件，包含 CUDA XeFG 内核。上游仅建议在离线环境使用。下载直接来自对应项目的固定版本，按 SHA-256 校验每个目标文件，不安装代理 DLL。
+
 [单独下载 NVIDIA Streamline 2.14.16 SDK](https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip)。完全退出游戏后，从 `bin/x64` 选取下列六个生产版文件，放入 `%APPDATA%\XIVLauncherCN\pluginConfigs\SodiumXIV\DLSSG`。其他客户端请使用对应的插件配置目录。
 
 [第三方兼容后端的适用范围与限制](https://github.com/sdli1995/dlssg_for_sm86#readme)。官方 SDK 不含第三方兼容后端。

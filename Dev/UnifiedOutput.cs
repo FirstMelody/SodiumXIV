@@ -161,6 +161,7 @@ internal sealed unsafe partial class FrameGeneration
         (@"dlssg_sm86\runtime\nvngx_dlssg.dll","CADEE1AA6DB3907BABDC3285DA2AEBC4553D92B89C38BA3EAE8ABD8BBA1BEA72"),
     ];
     private static void VerifyDlssFile(string folder,string name,string hash){
+        if(!File.Exists(Path.Combine(folder,name)))throw new IOException($"缺少 {name}，请在「运行库与状态」中补装");
         using var file=File.OpenRead(Path.Combine(folder,name));
         if(!StringComparer.OrdinalIgnoreCase.Equals(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file)),hash))
             throw new IOException($"DLSS FG 校验失败 · {name}");
@@ -193,12 +194,13 @@ internal sealed unsafe partial class FrameGeneration
     private long nvStarted;
     private void CheckDlss(OutputMode mode){
         DlssError="";checkingMode=mode;
-        var folder=Path.Combine(flipDirectory,"DLSSG");
         bool xefg=mode==OutputMode.CudaFlip;
         bool compatible=CompatibleGpu(AdapterName);
-        var official=Path.Combine(folder,"official");
-        if(!compatible&&Directory.Exists(official))folder=official;
+        var folder=StreamlineInstaller.Folder(flipDirectory,compatible);
         dlssCheck=Task.Run(()=>{
+            if(Streamline.Installing)throw new IOException("运行库正在安装，请稍后重试");
+            if(compatible&&!Directory.Exists(Path.Combine(folder,"sm86")))
+                throw new IOException("请在「运行库与状态」中安装 RTX 20/30 兼容包");
             if(xefg&&!compatible)throw new IOException("CUDA XeFG 需要受支持的 RTX 20/30 显卡");
             if(!compatible&&Directory.Exists(Path.Combine(folder,"sm86")))
                 throw new IOException("请将 NVIDIA 官方运行库放入 DLSSG/official，不能混用 SM86 文件");

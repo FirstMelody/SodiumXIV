@@ -204,6 +204,11 @@ public sealed partial class Plugin
                     draft.Cuda=selected==3;
                 }
                 if(draft.Streamline){
+                    if(gen.AdapterReady&&gen.Rtx){
+                        if(draft.Cuda&&!FrameGeneration.CompatibleGpu(gen.AdapterName))
+                            ImGui.TextWrapped("CUDA XeFG 仅适用于受支持的 RTX 20/30。请使用 DLSS FG。");
+                        else if(!gen.Streamline.Installed)DrawStreamline(gen.Streamline);
+                    }
                     if(ImGui.SmallButton("运行库下载与安装说明")){
                         try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/FirstMelody/SodiumXIV/blob/main/Dev/DlssG/README.md"){UseShellExecute=true});}
                         catch(Exception ex){error="无法打开运行库说明 · "+ex.Message;}

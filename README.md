@@ -14,7 +14,7 @@
 
 ## 使用
 
-DLSS FG 和 CUDA XeFG 需要 Flip 和额外的运行库。[运行库与倍率说明](https://github.com/FirstMelody/SodiumXIV/blob/main/Dev/DlssG/README.md)。关闭补帧并保留 Flip 可复用当前输出会话。
+DLSS FG 和 CUDA XeFG 需要 Flip 和额外的运行库。首次启动或升级时会检查缺件，也可在「运行库与状态」补装。RTX 40/50 推荐官方 NVIDIA Streamline。RTX 20/30 的第三方兼容包需手动勾选，上游仅建议离线使用。[运行库与倍率说明](https://github.com/FirstMelody/SodiumXIV/blob/main/Dev/DlssG/README.md)。关闭补帧并保留 Flip 可复用当前输出会话。
 
 在「补帧与 Flip」页选择引擎和 UI 处理方式，点击「应用」。底图计数表示成功取得 UI 绘制前画面的帧数，无法单独证明遮罩正确。
 

@@ -182,15 +182,23 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         DrawHud();
         if(!promptChecked&&librariesScanned&&fg is {AdapterReady:true}){
-            promptChecked=true;
-            offerDlss=wantDlss=!quality.DlssPromptSeen&&fg.Rtx&&DllUpdater.NeedsUpgrade(original,DllUpdater.Compatible);
-            wantIntel=!fg.Rtx;
-            offerRuntimes=offerDlss||(!quality.RuntimePromptSeen&&(!fg.Runtimes.Fsr.Installed||!fg.Runtimes.Intel.Installed));
+            var sl=fg.Streamline;
+            if(fg.Rtx&&!sl.Checked&&!sl.Busy)sl.Check(FrameGeneration.CompatibleGpu(fg.AdapterName));
+            if(!fg.Rtx||sl.Checked)PreparePrompt(fg);
         }
         if(restartNotice)DrawRestartNotice();
         if(offerRuntimes&&fg!=null)DrawRuntimePrompt(fg.Runtimes);
         if (!visible) return;
         DrawWindow();
+    }
+    private void PreparePrompt(FrameGeneration fg){
+            var sl=fg.Streamline;
+            promptChecked=true;
+            offerDlss=wantDlss=!quality.DlssPromptSeen&&fg.Rtx&&DllUpdater.NeedsUpgrade(original,DllUpdater.Compatible);
+            wantIntel=!fg.Rtx;
+            offerStreamline=fg.Rtx&&!sl.Installed&&quality.StreamlinePromptSeen!=(sl.Compatible?2:1);
+            wantStreamline=offerStreamline&&!sl.Compatible;
+            offerRuntimes=offerStreamline||offerDlss||(!quality.RuntimePromptSeen&&(!fg.Runtimes.Fsr.Installed||!fg.Runtimes.Intel.Installed));
     }
     private static bool GameUiHidden() => GameGui.GameUiHidden || ClientState.IsGPosing ||
         Condition[ConditionFlag.OccupiedInCutSceneEvent] || Condition[ConditionFlag.WatchingCutscene] ||
@@ -227,7 +235,8 @@ public sealed partial class Plugin : IDalamudPlugin
     }
 
     private bool offerRuntimes,checkedLibraries,librariesScanned,promptChecked,offerDlss;
-    private bool wantDlss,wantFsr=true,wantIntel;
+    private bool wantDlss,wantFsr=true,wantIntel,offerStreamline,wantStreamline;
+    private const string ThirdPartyWarning="第三方兼容后端会改变 NVAPI 行为，上游仅建议离线使用。";
     private void DrawRuntimePrompt(RuntimeManager manager){
         ImGui.SetNextWindowSize(new System.Numerics.Vector2(30*Em,0),ImGuiCond.Always);
         bool open=true;
@@ -235,7 +244,7 @@ public sealed partial class Plugin : IDalamudPlugin
             ImGuiWindowFlags.AlwaysAutoResize|ImGuiWindowFlags.NoCollapse|ImGuiWindowFlags.NoFocusOnAppearing);
         try{
             if(draw){
-                ImGui.TextWrapped("已按显卡推荐组件。下载后会校验文件哈希和厂商签名。");
+                ImGui.TextWrapped("已按显卡推荐组件。下载后会校验文件哈希。");
                 if(offerDlss){
                     Switch($"DLSS · {original} → {DllUpdater.Compatible}（约 56 MB）",ref wantDlss);
                     if(wantDlss){
@@ -247,13 +256,20 @@ public sealed partial class Plugin : IDalamudPlugin
                 var intel=manager.Intel;
                 if(!amd.Installed)Switch(amd.Description,ref wantFsr);
                 if(!intel.Installed)Switch(intel.Description,ref wantIntel);
+                var sl=fg!.Streamline;
+                if(offerStreamline){
+                    Switch(sl.Description,ref wantStreamline);
+                    if(sl.Compatible)ImGui.TextWrapped(ThirdPartyWarning);
+                    if(wantStreamline)ImGui.TextWrapped("仅安装到插件配置目录。完成后请完全重启游戏。");
+                }
                 ImGui.Separator();
                 bool installAmd=wantFsr&&!amd.Installed,installIntel=wantIntel&&!intel.Installed;
-                if((wantDlss||installAmd||installIntel)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy){
+                if((wantDlss||installAmd||installIntel||wantStreamline)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy&&!sl.Busy){
                     if(Primary("下载并安装")){
                         if(wantDlss)Install(null,DllUpdater.Compatible);
                         if(installAmd)amd.InstallCompatible();
                         if(installIntel)intel.InstallCompatible();
+                        if(wantStreamline)sl.Install();
                         visible=true;page=2;Refresh();
                         open=false;
                     }
@@ -267,6 +283,7 @@ public sealed partial class Plugin : IDalamudPlugin
             offerRuntimes=false;
             quality.RuntimePromptSeen=true;
             if(offerDlss)quality.DlssPromptSeen=true;
+            if(offerStreamline)quality.StreamlinePromptSeen=fg!.Streamline.Compatible?2:1;
             quality.Save();
         }
     }
@@ -294,6 +311,7 @@ public sealed partial class Plugin : IDalamudPlugin
         if(manager!=null){
             DrawBundle(manager.Fsr,["FSR FG"]);
             DrawBundle(manager.Intel,["XeSS","XeFG","XeLL"]);
+            if(fg is {AdapterReady:true,Rtx:true})DrawStreamline(fg.Streamline);
         }
         if(ImGui.CollapsingHeader("DLSS 下载、安装与恢复"))DrawDlssLibrary();
         if(error.Length>0)ImGui.TextWrapped(error);
@@ -306,6 +324,15 @@ public sealed partial class Plugin : IDalamudPlugin
         if(fg==null)return;
         if(all||fg.Runtimes.Fsr.Installed)fg.Runtimes.Fsr.Check();
         if(all||fg.Runtimes.Intel.Installed)fg.Runtimes.Intel.Check();
+        if(all&&fg is {AdapterReady:true,Rtx:true})fg.Streamline.Check(FrameGeneration.CompatibleGpu(fg.AdapterName));
+    }
+    private static void DrawStreamline(StreamlineInstaller sl){
+        ImGui.TextWrapped(sl.Description);
+        ImGui.TextWrapped(sl.Status);
+        if(sl.Checked&&!sl.Installed&&!sl.Busy){
+            if(sl.Compatible)ImGui.TextWrapped(ThirdPartyWarning);
+            if(ImGui.SmallButton(sl.Compatible?"下载并安装第三方兼容包":"下载并补装 DLSS FG"))sl.Install();
+        }
     }
     private void DrawBundle(RuntimeManager.Bundle bundle,ReadOnlySpan<string> labels)
     {
