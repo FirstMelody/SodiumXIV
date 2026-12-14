@@ -40,6 +40,46 @@ internal sealed unsafe partial class FrameGeneration
         return true;
     }
     private nint session,sessionSource;
+    private delegate* unmanaged<nint,int,int,uint*,int> latencyStart;
+    internal bool WantsXeLL=>IntelActive&&Combined&&InWorld&&!Paused;
+    internal int LatencyResult {get;private set;}
+    internal string LatencyStats {get;private set;}="";
+    private long latencyTicks,nextLatencyStats;
+    private int latencyCalls;
+    internal string LatencyLabel=>LatencyResult switch{
+        1=>"XeLL 开",2=>"Anti-Lag 2 开",-1=>"XeLL 异常",-2=>"Anti-Lag 2 不可用",
+        _=>WantsXeLL?"XeLL 等待中":"低延迟待机"
+    };
+    internal static bool WantsAntiLag(bool enabled,bool radeon,bool combined,bool intel,bool world,bool paused)=>
+        enabled&&radeon&&combined&&!intel&&world&&!paused;
+    internal void BeginLatency(bool amd,bool reflexReleased){
+        bool request=WantsAntiLag(amd,Radeon,Combined,IntelActive,InWorld,Paused);
+        if(session==0||(!IntelActive&&!Radeon)){
+            LatencyResult=0;LatencyStats="";latencyCalls=0;latencyTicks=0;nextLatencyStats=0;return;
+        }
+        if(!Monitor.TryEnter(gate))return;
+        try{
+            if(disposed||session==0||engine==0||latencyStart==null)return;
+            uint us=0;
+            long start=System.Diagnostics.Stopwatch.GetTimestamp();
+            int result=latencyStart(engine,(WantsXeLL||request)&&reflexReleased?1:0,request?1:0,&us);
+            long ticks=System.Diagnostics.Stopwatch.GetTimestamp()-start;
+            if(result!=LatencyResult){
+                LatencyResult=result;
+                LatencyStats="";latencyCalls=0;latencyTicks=0;nextLatencyStats=0;
+                log("低延迟 · "+LatencyLabel);
+            }
+            if(result<=0)return;
+            latencyTicks+=ticks;latencyCalls++;
+            long now=Environment.TickCount64;
+            if(now<nextLatencyStats)return;
+            nextLatencyStats=now+1000;
+            var ms=1000.0*latencyTicks/System.Diagnostics.Stopwatch.Frequency/latencyCalls;
+            LatencyStats=$"{LatencyLabel} · 帧首调用平均 {ms:F2} ms"+
+                (result==1&&us>0?$" · 最近标记至 Present 返回 {us/1000.0:F2} ms":"");
+            latencyTicks=0;latencyCalls=0;
+        }finally{Monitor.Exit(gate);}
+    }
     private ImDrawCallback? submitCallback;
     internal volatile bool Combined;
     internal volatile bool IntelActive;

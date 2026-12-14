@@ -54,6 +54,7 @@ foreach($item in @{
     if((Get-FileHash $path).Hash -ne $item.Value){throw "Intel runtime mismatch"}
 }
 Copy-Item "$root\AMD-LICENSE.md" $fg
+Copy-Item "$root\FsrCheck\ANTILAG-LICENSE.txt" $fg
 Copy-Item "$root\..\assets\icon.png" $stage
 Copy-Item "$root\..\README.md" $stage
 $zip = Join-Path $root 'bin\Release\SodiumXIV.zip'

@@ -5,6 +5,25 @@
 #include "../Xe/Xe.cpp"
 static std::atomic<int> stage{},tick{};
 static std::atomic<ULONGLONG> heartbeat{};
+// Substitute only the driver endpoint. The real FSR swap chain must call
+// the SDK for each original and interpolated present.
+struct AntiProbe final: al2::IAmdExtAntiLagApi{
+    std::atomic<UINT> updates{},ends{},real{},generated{};
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void**) override{return E_NOINTERFACE;}
+    ULONG STDMETHODCALLTYPE AddRef() override{return 2;}
+    ULONG STDMETHODCALLTYPE Release() override{return 1;}
+    HRESULT UpdateAntiLagState(VOID* raw) override{
+        if(!raw){updates++;return S_OK;}
+        auto* d=static_cast<al2::APIData_v2*>(raw);
+        if(static_cast<UINT*>(raw)[1]==2){
+            if(d->flags.signalEndOfFrameIdx)ends++;
+            if(d->flags.signalFgFrameType){
+                if(d->flags.isInterpolatedFrame)generated++;else real++;
+            }
+        }
+        return S_OK;
+    }
+};
 static Borderless* output;
 static ID3D11Texture2D* buffer;
 static UINT presents;
@@ -308,6 +327,7 @@ int main(int argc,char** argv){
             legacyPacing=cadenceTest&&profiles[cycle]==3;
             for(auto& t:timings)t=0;
             peakPending=0;
+            AntiProbe probe;
             UnifiedSession session;
             auto e=session.e.get();
             e->useIntel=mode=="intel"||mode=="focus-intel"||mode=="cadence-intel";
@@ -321,6 +341,9 @@ int main(int argc,char** argv){
             e->worker=std::thread([=]{e->run(a.Get(),path,W,H);});
             int accepted=0,backpressure=0,lastBadge=-1;
             while(!e->initialized&&!e->fault)Sleep(1);
+            if(mode=="anti-test"&&e->initialized){
+                e->amdAdapter=true;e->anti.m_pAntiLagAPI=&probe;e->antiReady=true;
+            }
             benchStart=steady_clock::now();
             auto timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
             bool recovering=false;
@@ -351,6 +374,8 @@ int main(int argc,char** argv){
                     if(status==2){Sleep(3);continue;}
                     if(status){printf("spatial failed %d\n",status);return 51;}
                 }
+                if(mode=="anti-test"&&e->startLatency(true,true)<0)return 97;
+                if(e->useIntel&&e->startLatency(true,false)<0)return 95;
                 auto rc=e->capture(z.Get(),v.Get(),xe?1280:W,xe?720:H,0,0,W,H,i==180);
                 if(rc<0){printf("failed %d %x phase %d\n",rc,detail(e),stage.load());return 16;}
                 if(rc==0){
@@ -408,12 +433,20 @@ int main(int argc,char** argv){
             for(double t:timings)printf(" %.3f",t/accepted);
             printf("\n");
             printf("unified %d accepted %d real %u generated %u presents %u backpressure %d fault %d\n",cycle,accepted,e->realCount.load(),e->generatedCount.load(),e->displayCount.load(),backpressure,e->fault.load());
+            if(e->useIntel){
+                printf("XeLL sample %u us, marker status %d\n",e->submitUs.load(),e->intel.markerError.load());
+                if(e->intel.markerError||!e->sampleComplete)return 96;
+            }
             bool ok=accepted>70&&e->realCount==accepted&&e->generatedCount>accepted*0.8&&e->displayCount>accepted*1.8&&!e->fault;
             if(focus){
                 printf("resumed %d/2 with same worker\n",resumed);
                 ok&=resumed==2;
             }
             stage=10;release(session.e.release());DestroyWindow(out);
+            if(mode=="anti-test"){
+                printf("Anti-Lag calls %u end %u originals %u generated %u\n",probe.updates.load(),probe.ends.load(),probe.real.load(),probe.generated.load());
+                ok&=probe.updates>=accepted&&probe.ends==accepted&&probe.real>=accepted-2&&probe.generated>accepted*.8;
+            }
             if(!ok)return 19;
         }
         closeXe(sr);

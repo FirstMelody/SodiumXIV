@@ -23,6 +23,7 @@ internal sealed unsafe partial class FrameGeneration
     private long nextAdapterProbe;
     private byte currentChannel;
     internal bool NeedsXeAttention=>xeUnavailable || (UseXe&&!XeActive);
+    internal bool Radeon {get;private set;}
     internal bool AdapterReady=>hasAdapter;
     internal string AutoLabel=>!hasAdapter?"自动  ·  检测中":
         ChooseXe(false,Rtx,currentChannel)?"自动  ·  XeSS":currentChannel==2?"自动  ·  DLSS":"自动  ·  等待输入";
@@ -137,6 +138,7 @@ internal sealed unsafe partial class FrameGeneration
                     }
                     nextAdapterProbe=0;
                     AdapterName=new string((char*)&info.Description);
+                    Radeon=info.VendorId==0x1002;
                     Rtx=IsRtx(info.VendorId,AdapterName);
                     log($"DXGI 渲染设备 · {AdapterName} · {info.VendorId:X4}:{info.DeviceId:X4} · RTX={Rtx}");
                     hasAdapter=true;adapterSource=(nint)sc;

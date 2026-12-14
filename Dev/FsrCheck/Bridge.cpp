@@ -63,6 +63,12 @@ static void markTime(int i){
 }
 #endif
 #include "IntelFG.h"
+#include <mutex>
+#include "ffx_antilag2_dx12.h"
+namespace al2=AMD::AntiLag2DX12;
+// GPUOpen AntiLag2-SDK 390aa4a8, FSR swap chain frame classification.
+static constexpr GUID antiLagGuid={0x5083ae5b,0x8070,0x4fca,{0x8e,0xe5,0x35,0x82,0xdd,0x36,0x7d,0x13}};
+struct AntiLagData { al2::Context* context; bool enabled; };
 enum class Cadence : UINT { LowLatency, Balanced, Smooth };
 struct Engine {
     std::atomic<Cadence> cadence{Cadence::Balanced};
@@ -74,6 +80,62 @@ struct Engine {
     UINT backlog{};
     bool useIntel{};
     IntelFG intel;
+    // Sleep belongs to the producer. Only shutdown waits for an outstanding
+    // call. The worker never holds this mutex while rendering or presenting.
+    std::mutex latencyLifetime;
+    al2::Context anti{};
+    bool amdAdapter{};
+    std::atomic<bool> antiReady{};
+    std::atomic<bool> antiOn{},antiFailed{},sampleComplete{};
+    UINT nextMarker{},openMarker{},queuedMarker{},workMarker{};
+    steady_clock::time_point beginTime{},queuedBegin{},workBegin{};
+    std::atomic<UINT> submitUs{};
+    int startLatency(bool active,bool requestAmd){
+        std::unique_lock lock(latencyLifetime,std::try_to_lock);
+        if(!lock||!initialized||stopping||fault||!unified)return 0;
+        if(useIntel){
+            if(!active){openMarker=0;sampleComplete=false;return 0;}
+            if(intel.markerError)return -1;
+            if(busy)return sampleComplete?1:0;
+            // An input gap (loading/GPose) must not turn into a multi-second
+            // simulation sample once the first real frame arrives.
+            if(openMarker&&steady_clock::now()-beginTime>milliseconds(250)){
+                openMarker=0;sampleComplete=false;
+            }
+            if(!openMarker){
+                UINT id=++nextMarker;
+                int rc=intel.xellSleep(intel.latency,id);
+                if(rc!=XELL_RESULT_SUCCESS){intel.markerError=rc;return -1;}
+                beginTime=steady_clock::now();
+                intel.mark(id,XELL_SIMULATION_START);
+                openMarker=id;
+            }
+            return intel.markerError?-1:sampleComplete?1:0;
+        }
+        bool enable=active&&requestAmd&&amdAdapter&&!antiFailed;
+        if(enable&&!antiReady){
+            antiReady=al2::Initialize(&anti,b.Get())==S_OK;
+            if(!antiReady){antiFailed=true;return -2;}
+        }
+        if(antiReady&&(enable||antiOn)){
+            if(FAILED(al2::Update(&anti,enable,0))){
+                antiFailed=true;enable=false;
+                al2::Update(&anti,false,0);
+            }
+            antiOn=enable;
+            if(!enable)sampleComplete=false;
+        }
+        return requestAmd&&antiFailed?-2:enable&&sampleComplete?2:0;
+    }
+    void latencyBeforePresent(){
+        if(!antiReady)return;
+        const bool on=antiOn&&!plainOutput&&!antiFailed;
+        AntiLagData data{&anti,on};
+        if(FAILED(chain->SetPrivateData(antiLagGuid,sizeof(data),&data))||
+           (on&&FAILED(al2::MarkEndOfFrameRendering(&anti)))){
+            antiFailed=true;sampleComplete=false;
+        }else sampleComplete=on;
+    }
     float camera[32]{},workCamera[32]{};
     std::atomic<unsigned> error{};
     unsigned W{},H{};
@@ -126,6 +188,8 @@ struct Engine {
         for(auto h:{wake,completed,timer})if(h)CloseHandle(h);
     }
     void cleanup(){
+        std::lock_guard lock(latencyLifetime);
+        initialized=false;
         if(model){
             ffxConfigureDescFrameGeneration stop{};
             stop.header.type=FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
@@ -135,6 +199,7 @@ struct Engine {
         chain.Reset();
         if(useIntel)intel.close();
         if(swap)f.DestroyContext(&swap,nullptr);
+        if(antiReady){al2::Update(&anti,false,0);al2::DeInitialize(&anti);}
         if(window&&!unified)DestroyWindow(window);
         if(lib)FreeLibrary(lib);
     }
@@ -150,6 +215,8 @@ struct Engine {
         ComPtr<IDXGIDevice> dxDevice;CHECK(a.As(&dxDevice));
         ComPtr<IDXGIAdapter> adapter;CHECK(dxDevice->GetAdapter(&adapter));
         ComPtr<IDXGIFactory4> fac;CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&fac)));
+        DXGI_ADAPTER_DESC gpu{};
+        amdAdapter=SUCCEEDED(adapter->GetDesc(&gpu))&&gpu.VendorId==0x1002;
         CHECK(createOutputDevice(adapter.Get(),b.GetAddressOf()));
 #ifdef FPCN_COMBO_TEST
         printf(" device %.1f",duration<double,std::milli>(steady_clock::now()-startTime).count());
@@ -322,6 +389,14 @@ struct Engine {
         if(!w||!h||w>W||h>H)return -__LINE__;
         ComPtr<ID3D11Device> device;v->GetDevice(&device);
         if(device.Get()!=a.Get())return -__LINE__;
+        if(useIntel){queuedMarker=0;queuedBegin={};}
+        if(useIntel&&openMarker){
+            std::unique_lock lock(latencyLifetime,std::try_to_lock);
+            if(!lock||!initialized||fault||stopping)return 1;
+            intel.mark(openMarker,XELL_SIMULATION_END);
+            intel.mark(openMarker,XELL_RENDERSUBMIT_START);
+            queuedMarker=openMarker;queuedBegin=beginTime;openMarker=0;
+        }
         reset|=cut||rw!=w||rh!=h;rw=w;rh=h;jx=x;jy=y;mx=sx;my=sy;
         D3D11_BOX area{0,0,0,w,h,1};
         if(zd.Width==W&&zd.Height==H)ctx->CopyResource(depth.Get(),z);
@@ -425,7 +500,10 @@ struct Engine {
         Snapshot data{frame,rw,rh,jx,jy,mx,my,dt,reset,isolated,queuedPlain};
         for(int i:{0,1,2,3,5})std::swap(work[i],input[i]);
         workConvert.Swap(convert);
-        if(useIntel)memcpy(workCamera,camera,sizeof(camera));
+        if(useIntel){
+            memcpy(workCamera,camera,sizeof(camera));
+            workMarker=queuedPlain?0:queuedMarker;workBegin=queuedBegin;
+        }
         workAt=queuedAt;
         rendering=true;
         busy=false;
@@ -447,6 +525,10 @@ struct Engine {
             gotScene=false;
             skipped=true; // Reset temporal history on the next generated frame.
         }else if(!ready)return 0;
+        if(useIntel){
+            if(plain){openMarker=queuedMarker=0;}
+            else if(!queuedMarker)queuedMarker=++nextMarker;
+        }
         queuedPlain=plain;
         ready=false;
         if(busy||!unified||!sc)return -__LINE__;
@@ -543,12 +625,23 @@ struct Engine {
         queue->ExecuteCommandLists(1,work);
         phase=4;
         if(!plainOutput)smoothBurst(delta,cut);
-        if(useIntel&&!plainOutput){intel.mark(UINT(frame),XELL_RENDERSUBMIT_END);intel.mark(UINT(frame),XELL_PRESENT_START);}
+        if(useIntel&&!plainOutput&&workBegin.time_since_epoch().count()){
+            intel.mark(workMarker,XELL_RENDERSUBMIT_END);
+            intel.mark(workMarker,XELL_PRESENT_START);
+        }
+        else if(!useIntel)latencyBeforePresent();
 #ifdef FPCN_COMBO_TEST
         submitTimes[(frame-1)%512]=duration<double,std::milli>(steady_clock::now()-benchStart).count();
 #endif
         auto hr=chain->Present(0,DXGI_PRESENT_ALLOW_TEARING);
-        if(useIntel&&!plainOutput)intel.mark(UINT(frame),XELL_PRESENT_END);
+        if(useIntel&&!plainOutput){
+            if(workBegin.time_since_epoch().count())intel.mark(workMarker,XELL_PRESENT_END);
+            if(!workBegin.time_since_epoch().count())sampleComplete=false;
+            else if(!intel.markerError&&SUCCEEDED(hr)){
+                submitUs=UINT(duration_cast<microseconds>(steady_clock::now()-workBegin).count());
+                sampleComplete=true;
+            }
+        }
         CHECK(queue->Signal(displayFence.Get(),frame*2));
         submitted=frame*2;
         if(FAILED(hr)){error=hr;return -__LINE__;}
@@ -640,15 +733,11 @@ struct Engine {
         }
         if(plain)return presentUnified(frame,false,dt,true);
         if(useIntel){
-            UINT id=UINT(frame);
-            INTEL_OK(intel.xellSleep(intel.latency,id));
-            intel.mark(id,XELL_SIMULATION_START);
+            UINT id=workMarker;
             xefg_swapchain_frame_constant_data_t c{};
             memcpy(c.viewMatrix,workCamera,64);memcpy(c.projectionMatrix,workCamera+16,64);
             c.motionVectorScaleX=mx;c.motionVectorScaleY=my;c.jitterOffsetX=jx;c.jitterOffsetY=jy;
             c.resetHistory=reset;c.frameRenderTime=reset?16.67f:dt;
-            intel.mark(id,XELL_SIMULATION_END);
-            intel.mark(id,XELL_RENDERSUBMIT_START);
             INTEL_OK(intel.xefgSwapChainTagFrameConstants(intel.handle,id,&c));
             INTEL_OK(intel.tag(cmd.Get(),id,input[1].shared.Get(),XEFG_SWAPCHAIN_RES_DEPTH,rw,rh));
             INTEL_OK(intel.tag(cmd.Get(),id,input[2].shared.Get(),XEFG_SWAPCHAIN_RES_MOTION_VECTOR,rw,rh));
@@ -753,6 +842,11 @@ struct Engine {
     }
 };
 #define API extern "C" __declspec(dllexport)
+API int latencyStart(Engine* e,int active,int amd,UINT* us){
+    if(!e||!us)return 0;
+    *us=e->submitUs;
+    return e->startLatency(active!=0,amd!=0);
+}
 API void setCadence(Engine* e,UINT mode){
     if(e)e->cadence.store(mode<=2?Cadence(mode):Cadence::Balanced,std::memory_order_relaxed);
 }

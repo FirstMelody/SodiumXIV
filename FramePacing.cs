@@ -72,9 +72,10 @@ internal sealed class FramePacing : IDisposable
         sleepTicks=0;
         if(!HookOk)return;
         long now=Environment.TickCount64;
-        var mode=EffectiveMode(config.Reflex,Generation?.IntelActive==true);
+        var mode=EffectiveMode(Generation?.Rtx==true?config.Reflex:ReflexMode.Off,Generation?.WantsXeLL==true);
         if(mode!=applied && (mode!=attempted || now>=nextProbe))
             Configure(mode,now);
+        Generation?.BeginLatency(config.AntiLag2,reflex==null||applied==ReflexMode.Off);
         var r=reflex;
         if(!reflexLive || r==null || mode==ReflexMode.Off)return;
         if(now>=nextReport){

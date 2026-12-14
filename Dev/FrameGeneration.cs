@@ -102,6 +102,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         flipEligible=(delegate* unmanaged<nint,int>)NativeLibrary.GetExport(module,"flipEligible");
         setCadence=(delegate* unmanaged<nint,uint,void>)NativeLibrary.GetExport(module,"setCadence");
         readCadence=(delegate* unmanaged<nint,uint*,ulong>)NativeLibrary.GetExport(module,"readCadence");
+        latencyStart=(delegate* unmanaged<nint,int,int,uint*,int>)NativeLibrary.GetExport(module,"latencyStart");
         LoadUnified();
         release=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(module,"release");
     }

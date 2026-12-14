@@ -22,6 +22,12 @@ if(Get-ChildItem $package -Recurse -File|Where-Object Name -Match '^(amd_|libxe|
 $actualHash=$blob.Invoke($null,@("$fixture/FSR/amd_fidelityfx_framegeneration_dx12.dll",[Threading.CancellationToken]::None))
 if($actualHash -ne '445674331676665f18b5acd1b3c8621629cb0e75'){throw 'Streaming Git blob mismatch'}
 'PASS: streaming hash against AMD SDK v2.4.0'
+$anti=$type.GetMethod("WantsAntiLag",$static)
+foreach($mask in 0..63){
+    [object[]]$bits=foreach($b in 0..5){[bool]($mask -band (1 -shl $b))}
+    if($anti.Invoke($null,$bits) -ne ($mask -eq 23)){throw "Anti-Lag routing $mask"}
+}
+'PASS: 64 Anti-Lag routing combinations'
 $modeType=$asm.GetType('FramePerfect.ReflexMode',$true)
 $effective=$asm.GetType('FramePerfect.FramePacing',$true).GetMethod('EffectiveMode',$static)
 foreach($mode in [Enum]::GetValues($modeType)){
@@ -137,6 +143,10 @@ if($intelActive.GetValue($live) -or $active.GetValue($live)){throw "XeFG stop fa
 $limiterType=$asm.GetType("FramePerfect.OriginalFrameLimiter",$true)
 $limiter=[Activator]::CreateInstance($limiterType,$true)
 $settings=[Activator]::CreateInstance($asm.GetType("FramePerfect.Configuration",$true))
+if(!$settings.AntiLag2 -or $settings.Reflex.ToString() -ne 'On'){throw 'Latency defaults'}
+$loaded=[System.Text.Json.JsonSerializer]::Deserialize('{"AntiLag2":false,"Reflex":0}',$settings.GetType(),[System.Text.Json.JsonSerializerOptions]::Default)
+if($loaded.AntiLag2 -or [int]$loaded.Reflex -ne 0){throw 'Explicit latency opt-out lost'}
+'PASS: latency defaults and saved opt-out'
 $modes=$asm.GetType("FramePerfect.OutputMode",$true)
 $options=$asm.GetType("FramePerfect.OutputSettings",$true)
 $readOptions=$options.GetMethod("Read",$static)

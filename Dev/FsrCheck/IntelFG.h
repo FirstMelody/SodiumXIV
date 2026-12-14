@@ -66,7 +66,11 @@ struct IntelFG{
         r.validity=XEFG_SWAPCHAIN_RV_ONLY_NOW;r.incomingState=D3D12_RESOURCE_STATE_COMMON;
         return xefgSwapChainD3D12TagFrameResource(handle,cmd,id,&r);
     }
-    void mark(UINT id,xell_latency_marker_type_t type){xellAddMarkerData(latency,id,type);}
+    std::atomic<int> markerError{};
+    void mark(UINT id,xell_latency_marker_type_t type){
+        const int rc=xellAddMarkerData(latency,id,type);
+        if(rc!=XELL_RESULT_SUCCESS)markerError=rc;
+    }
     void close(){
         if(enabled)xefgSwapChainSetEnabled(handle,0);
         if(handle)xefgSwapChainDestroy(handle);
