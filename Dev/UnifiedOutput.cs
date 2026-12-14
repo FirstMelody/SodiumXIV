@@ -204,6 +204,7 @@ internal sealed unsafe partial class FrameGeneration
         uiReported=s;
         UiStatusText=s switch{
             1=>"UI 识别 · 原生遮罩",
+            7=>"UI 识别 · 画面差异（未收到绘制事件，请检查 ReShade 完整插件支持）",
             6=>"UI 识别 · 原生遮罩（画面差异覆盖过大，已自动切换）",
             0=>"UI 识别 · 画面差异",
             2=>"UI 识别 · 画面差异（没有 ReShade 分层）",
@@ -312,7 +313,8 @@ internal sealed unsafe partial class FrameGeneration
         Flip=false;
         var old=session;
         hasReShade=false;
-        LayerStatus=HudReport="";
+        uiReported=-1;
+        UiStatusText=LayerStatus=HudReport="";
         hudWindow.Reset();
         session=engine=sessionSource=0;
         Rate="";

@@ -96,6 +96,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
     private void BindBridge()
     {
         capture=(delegate* unmanaged<nint*,char*,void*,void*,uint,uint,float,float,float,float,int,int>)NativeLibrary.GetExport(module,"capture");
+        finishHud=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"finishHud");
         saveOffscreen=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"saveOffscreen");
         saveScene=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"saveScene");
         present=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"presentPair");
@@ -147,6 +148,11 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         // No native state to advance when generation and spatial tracking are idle.
         if(!Enabled&&!Combined&&!UseXe&&engine==0&&session==0&&!afterEval)return;
         lock(gate)try{
+            if(!disposed&&!inside&&gotHud&&engine!=0&&finishHud!=null){
+                var game=(SwapChain*)swapChain;
+                int result=finishHud(engine,game==null?null:game->DXGISwapChain);
+                if(result!=1){gotHud=false;hudProbe.Result=result;}
+            }
             ResetScene();
             afterEval=false;
             if(disposed||inside||session!=0||Combined)return;

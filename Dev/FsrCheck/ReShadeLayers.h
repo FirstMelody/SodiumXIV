@@ -1,29 +1,30 @@
 #pragma once
-// ReShade add-on ABI. Only observe the game thread's scoped D3D11 Present.
+// ReShade add-on ABI. Learn runtime and command list inside the scoped game Present.
 // The DX12 output, other threads and Present calls outside this scope are ignored.
 namespace layers {
 struct Frame {
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11Texture2D> back,finalImage,before,after;
     void* runtime{};
+    void* commands{};
     bool pair{},captured{},overlay{},partial{};
     void copy(){
         if(back){context->CopyResource(finalImage.Get(),back.Get());captured=true;}
     }
 };
 inline thread_local Frame current;
-inline void beginEffects(void* runtime,void*,UINT64,UINT64){
+inline void beginEffects(void* runtime,void* cmd,UINT64,UINT64){
     auto& s=current;
     if(!s.before||s.runtime)return;
-    s.runtime=runtime;
+    s.runtime=runtime;s.commands=cmd;
     s.context->CopyResource(s.before.Get(),s.back.Get());
 }
 // Effects rendered mid-frame (Shader Toggler "before UI" groups) arrive outside
 // the Present scope. The bridge refreshes its pre-HUD snapshot from that target.
-inline void (*lateEffects)(UINT64 rtv)=nullptr;
+inline void (*lateEffects)(void* runtime,UINT64 rtv)=nullptr;
 inline void finishEffects(void* runtime,void*,UINT64 rtv,UINT64){
     auto& s=current;
-    if(!s.back){if(lateEffects)lateEffects(rtv);return;}
+    if(!s.back){if(lateEffects)lateEffects(runtime,rtv);return;}
     if(!s.after||s.runtime!=runtime)return;
     s.context->CopyResource(s.after.Get(),s.back.Get());
     s.pair=true;
@@ -40,6 +41,7 @@ inline void afterOverlay(void* runtime){
     auto& s=current;
     if(!s.back||(s.runtime&&s.runtime!=runtime))return;
     s.copy();
+    s.runtime=runtime;
     s.overlay=true;
 }
 // The ReShade module this bridge is registered with, and whether the pin below is already held.
@@ -59,15 +61,8 @@ inline bool attach(HMODULE mod){
     if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|(pinned?GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT:0),addr,&self))return false;
     const bool hadPin=pinned;pinned=true;
     NAME="SodiumXIV";
-    // ReShade reads the exported NAME at registration and rejects duplicates. An earlier
-    // copy of this bridge (plugin reload without a game restart) still holds "SodiumXIV".
+    // A rejected registration can reflect a user-disabled add-on.
     bool registered=reg(self,1);
-    static char retryName[32];
-    for(int i=2;!registered&&i<=9;i++){
-        snprintf(retryName,sizeof retryName,"SodiumXIV #%d",i);
-        NAME=retryName;
-        registered=reg(self,1);
-    }
     if(!registered){if(!hadPin){FreeLibrary(self);pinned=false;}return false;}
     host=mod;
     event(76,reinterpret_cast<void*>(&beginEffects));
@@ -80,8 +75,8 @@ inline bool attach(HMODULE mod){
 // On plugin unload: leave ReShade's add-on list and event tables, so a reload registers under the
 // same name again instead of piling up "SodiumXIV #n" entries. The module itself stays mapped.
 inline void detach(){
-    if(!attached.exchange(false))return;
     tried=false;
+    if(!attached.exchange(false))return;
     auto removeEvent=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(host,"ReShadeUnregisterEvent"));
     auto removeAddon=reinterpret_cast<void(*)(HMODULE)>(GetProcAddress(host,"ReShadeUnregisterAddon"));
     HMODULE self{};
@@ -114,12 +109,65 @@ inline bool connect(IDXGISwapChain* source){
     attached=active;
     return active;
 }
+// One 256-thread group at most once per second. Read a single counter
+// asynchronously, never full-size staging textures on the render thread.
+struct Coverage {
+    ComPtr<ID3D11CommandList> list;
+    ComPtr<ID3D11Buffer> read;
+    UINT64 next{},due{};
+    bool init(ID3D11Device* dev,ID3D11Texture2D* scene,ID3D11Texture2D* before,ID3D11Buffer* params){
+        const char shader[]=R"(
+            cbuffer P:register(b0){float4 k;};
+            Texture2D<float4> scene:register(t0),pre:register(t1);
+            RWBuffer<uint> count:register(u0);
+            groupshared uint hits;
+            [numthreads(256,1,1)] void main(uint i:SV_GroupIndex){
+                if(i==0)hits=0;
+                GroupMemoryBarrierWithGroupSync();
+                uint w,h;scene.GetDimensions(w,h);
+                uint n=0;
+                for(uint j=i;j<2304;j+=256){
+                    uint2 p=(uint2(j%64,j/64)*2+1)*uint2(w,h)/uint2(128,72);
+                    float4 a=scene[p];
+                    if((k.x>0&&a.a<.5)||any(abs(a.rgb-pre[p].rgb)>k.w))n++;
+                }
+                InterlockedAdd(hits,n);
+                GroupMemoryBarrierWithGroupSync();
+                if(i==0)count[0]=hits;
+            })";
+        ComPtr<ID3DBlob> code;
+        ComPtr<ID3D11ComputeShader> cs;
+        ComPtr<ID3D11DeviceContext> dc;
+        ComPtr<ID3D11Buffer> result;
+        D3D11_BUFFER_DESC d{};d.ByteWidth=4;d.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC u{};u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;
+        u.Format=DXGI_FORMAT_R32_UINT;u.Buffer.NumElements=1;
+        ComPtr<ID3D11UnorderedAccessView> out;
+        ComPtr<ID3D11ShaderResourceView> a,b;
+        if(FAILED(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&code,nullptr))||
+           FAILED(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs))||
+           FAILED(dev->CreateDeferredContext(0,&dc))||FAILED(dev->CreateBuffer(&d,nullptr,&result))||
+           FAILED(dev->CreateUnorderedAccessView(result.Get(),&u,&out))||
+           FAILED(dev->CreateShaderResourceView(scene,nullptr,&a))||
+           FAILED(dev->CreateShaderResourceView(before,nullptr,&b)))return false;
+        d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        if(FAILED(dev->CreateBuffer(&d,nullptr,&read)))return false;
+        ID3D11ShaderResourceView* views[]={a.Get(),b.Get()};
+        dc->CSSetShader(cs.Get(),nullptr,0);
+        dc->CSSetConstantBuffers(0,1,&params);
+        dc->CSSetShaderResources(0,2,views);
+        dc->CSSetUnorderedAccessViews(0,1,out.GetAddressOf(),nullptr);
+        dc->Dispatch(1,1,1);
+        dc->CopyResource(read.Get(),result.Get());
+        return SUCCEEDED(dc->FinishCommandList(FALSE,&list));
+    }
+};
 struct Mask {
     ComPtr<ID3D11Texture2D> before,after,scene,gameEnd,uiBg;
     ComPtr<ID3D11CommandList> dispatch[2];
     bool init(ID3D11Device* dev,Surface* first,Surface* second,ID3D11Buffer* params,ID3D11ShaderResourceView* transmittance){
         // Compare only within each colour space. A full-screen effect is not UI.
-        // k.rgb: the game's final brightness curve (out=in^k), k.w: tolerance.
+        // k.x: offscreen HUD coverage stored in scene alpha, k.w: tolerance.
         // m.x: take the early layer from the native UI mask (t4, transmittance of the HUD draws)
         // instead of colour differences. m.y: binary UI layer (XeFG). m.z: pixels changed between
         // the end of the game frame (t5) and Present are overlays too (Dalamud ImGui text, icons).
@@ -133,7 +181,7 @@ struct Mask {
             [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){
                 float4 a=scene[p.xy], b=pre[p.xy], c=post[p.xy], d=last[p.xy];
                 const float3 raw=a.rgb;
-                a.rgb=pow(saturate(a.rgb),k.rgb);
+                bool gameHud=k.x>0&&a.a<.5; a.a=1;
                 bool late=any(abs(c.rgb-d.rgb)>0.5/255.0);
                 if(m.x>0.5){
                     float t=trans[p.xy], cover=1-t;
@@ -153,7 +201,7 @@ struct Mask {
                     ui[p.xy]=float4(saturate((d.rgb-t*a.rgb)/cover),cover);
                     return;
                 }
-                bool early=any(abs(a.rgb-b.rgb)>k.w);
+                bool early=gameHud||any(abs(a.rgb-b.rgb)>k.w);
                 clean[p.xy]=early?a:c;
                 ui[p.xy]=(early||late)?float4(d.rgb,1):0;
             })";

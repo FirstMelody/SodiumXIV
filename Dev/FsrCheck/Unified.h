@@ -116,6 +116,8 @@ static void pauseUnified(UnifiedSession& s){
     if(s.shown)ShowWindow(s.popup,SW_HIDE);
     s.shown=false;
     s.paused=true;
+    s.e->closeEvents();
+    s.e->offscreen.Reset();
     s.e->ready=false;
     s.e->skipped=true;
 }
@@ -200,6 +202,7 @@ API HANDLE unifiedCloseAsync(UnifiedRef* ref){
     if(s.shown)ShowWindowAsync(s.popup,SW_HIDE);
     HANDLE worker=s.worker;
     s.worker=nullptr;
+    s.e->closeEvents();
     s.e->stopping=true;
     SetEvent(s.e->wake);
     delete ref;

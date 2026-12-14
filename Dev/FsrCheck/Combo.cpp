@@ -72,6 +72,21 @@ int main(int argc,char** argv){
         UnifiedSession s;
         UINT info[4]{};
         const auto start=GetTickCount64();
+        // Never hand an unverified runtime or command list to a D3D11 cast.
+        auto& probe=*s.e;
+        probe.hasLayers=true;probe.runtime=&s;probe.commands=&probe;
+        probe.uiBegin();
+        onLateEffects(&probe,1);
+        onDraw(&s,0,3,1,0,0,0);
+        probe.closeEvents();
+        probe.uiDiffTick(.9f);probe.uiDiffTick(.9f);
+        if(!probe.uiWanted())return 117;
+        probe.uiDiffTick(.1f);probe.uiDiffTick(.1f);
+        probe.uiDiffTick(.1f);probe.uiDiffTick(.1f);
+        if(!probe.uiWanted())return 118;
+        probe.uiDiffTick(.1f);
+        if(probe.uiWanted())return 119;
+        probe.hasLayers=false;
         UnifiedSession idle;
         idle.e->initialized=true;
         if(progressStatus(idle,info,start+30000)!=0)return 74;
@@ -339,19 +354,42 @@ int main(int argc,char** argv){
         const std::string_view mode(argv[1]);
         const bool offscreen=mode=="offscreen"||mode=="offscreen-intel";
         const bool hudProbe=mode=="hud-probe"||mode=="hud-probe-intel";
-        bool fx=mode=="layers"||mode=="layers-intel";
+        const bool limited=mode=="layers-limited";
+        const bool replay=mode=="layers-native"||limited;
+        bool fx=replay||mode=="layers"||mode=="layers-intel";
         if(fx&&!layers::connect(sc.Get())){printf("ReShade not registered\n");return 101;}
         if(fx){
             auto event=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(GetModuleHandleW(L"dxgi.dll"),"ReShadeRegisterEvent"));
             if(!event)return 105;
             event(75,reinterpret_cast<void*>(&simulateLateUi));
         }
+        ComPtr<ID3D11VertexShader> hudVs;
+        ComPtr<ID3D11PixelShader> hudPs;
+        ComPtr<ID3D11BlendState> hudBlend;
+        if(replay){
+            const char shaders[]=R"(
+                float4 vs(uint id:SV_VertexID):SV_Position{
+                    return float4(id==2?3:-1,id==1?3:-1,0,1);
+                }
+                float4 ps():SV_Target{return float4(.6,.4,.2,1);}
+            )";
+            ComPtr<ID3DBlob> vs,ps;
+            CHECK(D3DCompile(shaders,sizeof(shaders)-1,nullptr,nullptr,nullptr,"vs","vs_5_0",0,0,&vs,nullptr));
+            CHECK(D3DCompile(shaders,sizeof(shaders)-1,nullptr,nullptr,nullptr,"ps","ps_5_0",0,0,&ps,nullptr));
+            CHECK(a->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,&hudVs));
+            CHECK(a->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&hudPs));
+            D3D11_BLEND_DESC blend{};auto& r=blend.RenderTarget[0];
+            r.BlendEnable=true;r.SrcBlend=r.SrcBlendAlpha=D3D11_BLEND_SRC_ALPHA;
+            r.DestBlend=r.DestBlendAlpha=D3D11_BLEND_INV_SRC_ALPHA;
+            r.BlendOp=r.BlendOpAlpha=D3D11_BLEND_OP_ADD;r.RenderTargetWriteMask=15;
+            CHECK(a->CreateBlendState(&blend,&hudBlend));
+        }
         bool cadenceTest=mode=="cadence"||mode=="cadence40"||mode=="cadence-intel";
         bool bench=mode=="bench"||cadenceTest;
         int periodMs=mode=="cadence40"?25:10;
         const int profiles[]={3,0,1,2,2,1,0,3};
         bool focus=mode=="focus-fsr"||mode=="focus-intel";
-        for(int cycle=0;cycle<(cadenceTest?8:bench?4:3);cycle++){
+        for(int cycle=0;cycle<(replay?1:cadenceTest?8:bench?4:3);cycle++){
             serialTest=!cadenceTest&&bench&&(cycle==0||cycle==3);
             legacyPacing=cadenceTest&&profiles[cycle]==3;
             for(auto& t:timings)t=0;
@@ -427,6 +465,10 @@ int main(int argc,char** argv){
                 auto rc=e->capture(z.Get(),v.Get(),xe?1280:W,xe?720:H,0,0,W,H,i==180);
                 if(rc<0){printf("failed %d %x phase %d\n",rc,detail(e),stage.load());return 16;}
                 if(rc==0){
+                    if(replay&&i>=160){
+                        float ungraded[]={.7f,.6f,.5f,1};
+                        ctx->ClearRenderTargetView(color.Get(),ungraded);
+                    }
                     if(offscreen||bench||cycle!=1){
                         if(offscreen){
                             ctx->ClearRenderTargetView(sceneView.Get(),bg);
@@ -438,7 +480,41 @@ int main(int argc,char** argv){
                         if(!hudProbe||cycle!=1)lastBadge=i;
                         D3D11_RECT badge{64+i,fx?432:32,100+i,fx?456:56};
                         float panel[]={.6f,.4f,.2f,1};
-                        ctx1->ClearView(color.Get(),panel,&badge,1);
+                        if(offscreen){
+                            ctx1->ClearView(sceneView.Get(),panel,&badge,1);
+                            // A non-identity final blit, varied every frame. No
+                            // calibration interval should be necessary.
+                            float corrected[]={i%2?.25f:.75f,.4f,.6f,1};
+                            ctx->ClearRenderTargetView(color.Get(),corrected);
+                        }
+                        if(replay){
+                            // Simulate a full-screen background pass followed by an alpha HUD draw.
+                            float altered[]={.55f,.5f,.45f,1};
+                            if(i<120)ctx->ClearRenderTargetView(color.Get(),altered);
+                            if(i>=160){
+                                // Shader Toggler finishes on the game target before UI.
+                                ctx->ClearRenderTargetView(color.Get(),bg);
+                                layers::finishEffects(e->runtime,e->commands,UINT64(color.Get()),0);
+                                layers::finishEffects(e->runtime,e->commands,UINT64(motion.Get()),0);
+                            }
+                            D3D11_VIEWPORT vp{float(badge.left),float(badge.top),36,24,0,1};
+                            ctx->RSSetViewports(1,&vp);
+                            ctx->OMSetRenderTargets(1,color.GetAddressOf(),nullptr);
+                            ctx->OMSetBlendState(hudBlend.Get(),nullptr,~0u);
+                            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                            ctx->VSSetShader(hudVs.Get(),nullptr,0);
+                            ctx->PSSetShader(hudPs.Get(),nullptr,0);
+                            ctx->Draw(3,0);
+                            if(!limited&&e->uiOpen&&!e->uiAccepted){printf("Draw event missing at %d\n",i);return 114;}
+                            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                            e->coverage.next=0; // accelerate the automatic transition in both directions
+                            if(i==100||i==240){
+                                printf("Auto mask at %d = %d\n",i,uiStatus(e));
+                                if(uiStatus(e)!=(i==100?(limited?7:6):0))return 113;
+                            }
+                            if(finishHud(e,sc.Get())!=1)return 115;
+                        }else ctx1->ClearView(color.Get(),panel,&badge,1);
+                        if(offscreen&&finishHud(e,sc.Get())!=1)return 111;
                     }
                     if(fx){
                         if(!e->beginLayers(sc.Get(),false,true))return 102;
@@ -453,6 +529,20 @@ int main(int argc,char** argv){
                     }
                     if(e->enqueue(sc.Get())!=1)return 18;
                     if(fx)stageLayers(2);
+                    if(replay&&i==100){
+                        while(e->busy&&!e->fault)Sleep(1);
+                        if(e->fault)return 120;
+                        D3D11_TEXTURE2D_DESC rd{};e->work[3].image->GetDesc(&rd);
+                        rd.BindFlags=rd.MiscFlags=0;rd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;rd.Usage=D3D11_USAGE_STAGING;
+                        ComPtr<ID3D11Texture2D> read;CHECK(a->CreateTexture2D(&rd,nullptr,&read));
+                        ctx->CopyResource(read.Get(),e->work[3].image.Get());
+                        D3D11_MAPPED_SUBRESOURCE m{};CHECK(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&m));
+                        auto alpha=[&](int x){return static_cast<BYTE*>(m.pData)[440*m.RowPitch+x*4+3];};
+                        bool ok=alpha(172)==255&&alpha(710)==(limited?255:0);
+                        printf("Active mask badge %u background %u\n",alpha(172),alpha(710));
+                        ctx->Unmap(read.Get(),0);
+                        if(!ok)return 121;
+                    }
                     accepted++;
                 }else if(rc==2)backpressure++;
                 if(!fx||rc!=0)CHECK(sc->Present(0,0));
@@ -474,7 +564,7 @@ int main(int argc,char** argv){
             }
             if(fx){
                 printf("ReShade overlay %d/%d effects %d mask %d\n",overlays,accepted,pairs,int(e->maskReady));
-                if(overlays!=accepted||!e->maskReady||(cycle!=1&&!pairs))return 103;
+                if(overlays!=accepted||!e->coverage.list||!e->maskReady||(cycle!=1&&!pairs))return 103;
             }
             if(lastBadge>=0){
                 D3D11_TEXTURE2D_DESC rd{};e->work[3].image->GetDesc(&rd);
@@ -502,6 +592,13 @@ int main(int argc,char** argv){
                     auto red=[&](int x,int y){return *((unsigned char*)mapped.pData+y*mapped.RowPitch+x*4);};
                     printf("clean scene behind badge %d late %d background %d\n",red(72+lastBadge,440),red(130,130),red(710,710));
                     if(red(72+lastBadge,440)>30||abs(int(red(710,710))-22)>1||red(130,130)>30)errors++;
+                    ctx->Unmap(read.Get(),0);
+                }
+                if(offscreen){
+                    ctx->CopyResource(read.Get(),e->work[5].image.Get());
+                    CHECK(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&mapped));
+                    auto px=static_cast<const BYTE*>(mapped.pData);
+                    if(px[0]!=(lastBadge%2?64:191)||px[1]!=102||px[2]!=153)errors++;
                     ctx->Unmap(read.Get(),0);
                 }
                 if(!fx)printf("UI mask %d/40000 incorrect\n",errors);
@@ -549,6 +646,11 @@ int main(int argc,char** argv){
                 ok&=probe.updates>=accepted&&probe.ends==accepted&&probe.real>=accepted-2&&probe.generated>accepted*.8;
             }
             if(!ok)return 19;
+        }
+        if(replay){
+            detachLayers();
+            if(!layers::connect(sc.Get()))return 116;
+            detachLayers();
         }
         closeXe(sr);
         return 0;

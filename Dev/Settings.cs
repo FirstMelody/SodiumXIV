@@ -222,8 +222,8 @@ public sealed partial class Plugin
                 int detect=draft.UiDetect;
                 if(Segments("uidetect",["自动","兼容模式","原方式"],ref detect,hints:[
                     "平时按画面差异识别 UI；差异盖住大半个画面时（例如开着 UI 毛玻璃），自动改按游戏实际绘制识别。",
-                    "总是按游戏实际绘制识别 UI（需要 ReShade）。毛玻璃、ReShade 调色、游戏亮度不影响判断。",
-                    "按画面差异识别 UI，与以前版本相同，没有额外开销。"]))
+                    "优先按游戏绘制识别 UI，需要 Flip 和支持完整插件的 ReShade。收不到绘制事件时使用画面差异。",
+                    "仅比较画面差异，不重放 UI 绘制，也不采样覆盖率。"]))
                     draft.UiDetect=detect;
                 if(gen.UiStatusText.Length>0&&gen.Combined)ImGui.TextColored(Subtle,gen.UiStatusText);
             }
