@@ -76,6 +76,7 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>CAS sharpening applied to the DLSS output (0 = off, 1 = strongest).</summary>
     public float Sharpness { get; set; } = 0f;
 
+    public bool EarlyFrameWait { get; set; } = true;
     public bool AntiLag2 { get; set; } = true;
     public ReflexMode Reflex { get; set; } = ReflexMode.On;
 

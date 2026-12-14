@@ -19,7 +19,7 @@ public sealed partial class Plugin
     private FrameGeneration? fg;
     private FramePacing? pacing;
     private Configuration quality = new();
-    private bool fixedScale=true,applyQuality,antiLag2;
+    private bool fixedScale=true,applyQuality,antiLag2,earlyWait;
     private int mode,preset,reflexMode,superResolution;
     private float scale=66.7f,sharp;
     private string qualityInfo="", inputInfo="";
@@ -36,6 +36,7 @@ public sealed partial class Plugin
             mode=Math.Max(0,Array.IndexOf(Modes,quality.Mode));
             preset=Math.Max(0,Array.IndexOf(Presets,quality.Preset));
             antiLag2=quality.AntiLag2;
+            earlyWait=quality.EarlyFrameWait;
             reflexMode=Math.Clamp((int)quality.Reflex,0,2);
             superResolution=quality.ForceXeSS?1:0;
             quality.Mode=Modes[mode];
@@ -68,8 +69,8 @@ public sealed partial class Plugin
         {
             // Earliest framework callback available here, before plugin rendering work.
             fg.UpdateGameplay(ClientState.IsLoggedIn,PlayerState.IsLoaded,quality.StopSlowGeneration,ClientState.IsGPosing);
-            fg.LimitOriginalFrame(quality);
-            pacing?.FrameStart();
+            if(pacing!=null)pacing.FrameStart();
+            else fg.LimitOriginalFrame(quality);
             if(Interlocked.Exchange(ref checkCapturePlugins,0)!=0){
                 bool loaded=pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName=="CleanWindow");
                 if(loaded)cleanWindow??=new CleanWindowCompat(Write);
@@ -88,6 +89,7 @@ public sealed partial class Plugin
                 quality.Mode=Modes[mode];quality.Preset=Presets[preset];quality.LockResolution=fixedScale;
                 quality.CustomScalePercent=scale;quality.Sharpness=sharp/100f;
                 quality.AntiLag2=antiLag2;
+                quality.EarlyFrameWait=earlyWait;
                 quality.Reflex=(ReflexMode)reflexMode;
                 if(quality.ForceXeSS!=(superResolution==1)){
                     quality.ForceXeSS=superResolution==1;
@@ -156,13 +158,14 @@ public sealed partial class Plugin
             ImGui.TextWrapped(gen.XeStatus);
             if(ImGui.SmallButton("重新检测输入"))gen.RetryXe();
         }
-        if(pacing!=null&&(gen.Rtx||gen.Radeon||gen.WantsXeLL)){
+        if(pacing!=null){
             Section("低延迟");
+            Switch("输入前等待",ref earlyWait);
             if(gen.WantsXeLL)ImGui.TextUnformatted(gen.LatencyLabel);
             else if(gen.Radeon){
                 Switch("Anti-Lag 2（实验）",ref antiLag2);
                 ImGui.TextWrapped("FSR FG + Flip 时自动启用。请勿与驱动 Anti-Lag 同时开启。");
-            }else{
+            }else if(gen.Rtx){
                 Row("NVIDIA Reflex");
                 Segments("latency",["关闭","开启","Boost"],ref reflexMode);
             }
@@ -173,9 +176,9 @@ public sealed partial class Plugin
         if(Primary("应用设置"))applyQuality=true;
         ImGui.SameLine();
         if(ImGui.Button("恢复默认",new System.Numerics.Vector2(Em*7,Em*1.95f))){
-            antiLag2=true;reflexMode=(int)ReflexMode.On;superResolution=mode=preset=0;fixedScale=true;sharp=0;scale=66.7f;applyQuality=true;
+            earlyWait=antiLag2=true;reflexMode=(int)ReflexMode.On;superResolution=mode=preset=0;fixedScale=true;sharp=0;scale=66.7f;applyQuality=true;
         }
-        bool dirty=antiLag2!=quality.AntiLag2||quality.Mode!=Modes[mode]||quality.Preset!=Presets[preset]||quality.LockResolution!=fixedScale||
+        bool dirty=earlyWait!=quality.EarlyFrameWait||antiLag2!=quality.AntiLag2||quality.Mode!=Modes[mode]||quality.Preset!=Presets[preset]||quality.LockResolution!=fixedScale||
             quality.ForceXeSS!=(superResolution==1)||quality.Reflex!=(ReflexMode)reflexMode||
             Math.Abs(quality.Sharpness*100-sharp)>.01f||Math.Abs(quality.CustomScalePercent-scale)>.01f;
         if(dirty||qualityInfo=="已保存"){
@@ -195,6 +198,7 @@ public sealed partial class Plugin
             ImGui.TextWrapped(s.EvalsPerSecond>0?$"DLSS   {s.RenderW} × {s.RenderH} → {s.OutputW} × {s.OutputH}    {s.NgxMode}    {s.EvalsPerSecond:F1} 帧/秒":"未检测到近期 DLSS 帧，请检查游戏图形设置。");
             ImGui.TextWrapped("CAS  "+dlss.SharpenState);
         }
+        if(pacing!=null)ImGui.TextWrapped(pacing.WaitStatus);
         if(fg is {} output&&(output.WantsXeLL||output.Radeon&&quality.AntiLag2))
             ImGui.TextWrapped(output.LatencyStats.Length>0?output.LatencyStats:output.LatencyLabel);
         else if(pacing!=null&&fg?.Rtx==true)ImGui.TextWrapped($"Reflex  {pacing.ReflexState}  {pacing.ReflexLatency}");

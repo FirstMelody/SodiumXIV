@@ -51,6 +51,15 @@ int main(int argc,char** argv){
         }
     }).detach();
     if(argc>1 && std::string_view(argv[1])=="focus"){
+        for(int fps:{30,60,90,120,144,240,360,480}){
+            const float interval=1000.f/fps;
+            SubmitBudget budget;
+            budget.observe(interval);
+            if(budget.spare(interval,0)>0)return 91;
+            for(int i=0;i<20;i++)budget.observe(interval*.25f);
+            if(budget.spare(interval,interval*.25f)<interval*.4f)return 92;
+            if(budget.spare(interval,interval)>0)return 93;
+        }
         UnifiedSession s;
         UINT info[4]{};
         const auto start=GetTickCount64();

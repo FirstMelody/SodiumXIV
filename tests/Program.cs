@@ -5,6 +5,21 @@ static void Check(bool ok,string reason)
     if(!ok)throw new InvalidOperationException(reason);
 }
 
+var routing=new FrameBoundary();
+Check(routing.Update(1,true),"first frame");
+for(int i=0;i<10000;i++){
+    Check(!routing.Enter(2),"foreign thread");
+    bool early=routing.Enter(1);
+    Check(early==(i>=8)&&early!=routing.Update(1,true),"one wait per frame");
+}
+Check(routing.Enter(1)&&!routing.Enter(1)&&!routing.Update(1,true),"skipped update");
+Check(routing.Update(1,true)&&!routing.Active,"missing loop");
+Check(routing.Update(2,false)&&!routing.Enter(2),"opt out");
+for(int i=0;i<9;i++){
+    Check(!routing.Enter(2)&&routing.Update(2,true),"re-arm");
+}
+Check(routing.Enter(2)&&!routing.Update(2,false)&&!routing.Enter(2),"disable after early wait");
+Console.WriteLine("PASS early wait pairing, missing ticks, thread changes and opt-out");
 var history=new PresentHistory();
 var scratch=new float[512];
 var fixture=new List<float>();

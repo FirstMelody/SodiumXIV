@@ -143,9 +143,9 @@ if($intelActive.GetValue($live) -or $active.GetValue($live)){throw "XeFG stop fa
 $limiterType=$asm.GetType("FramePerfect.OriginalFrameLimiter",$true)
 $limiter=[Activator]::CreateInstance($limiterType,$true)
 $settings=[Activator]::CreateInstance($asm.GetType("FramePerfect.Configuration",$true))
-if(!$settings.AntiLag2 -or $settings.Reflex.ToString() -ne 'On'){throw 'Latency defaults'}
-$loaded=[System.Text.Json.JsonSerializer]::Deserialize('{"AntiLag2":false,"Reflex":0}',$settings.GetType(),[System.Text.Json.JsonSerializerOptions]::Default)
-if($loaded.AntiLag2 -or [int]$loaded.Reflex -ne 0){throw 'Explicit latency opt-out lost'}
+if(!$settings.EarlyFrameWait -or !$settings.AntiLag2 -or $settings.Reflex.ToString() -ne 'On'){throw 'Latency defaults'}
+$loaded=[System.Text.Json.JsonSerializer]::Deserialize('{"EarlyFrameWait":false,"AntiLag2":false,"Reflex":0}',$settings.GetType(),[System.Text.Json.JsonSerializerOptions]::Default)
+if($loaded.EarlyFrameWait -or $loaded.AntiLag2 -or [int]$loaded.Reflex -ne 0){throw 'Explicit latency opt-out lost'}
 'PASS: latency defaults and saved opt-out'
 $modes=$asm.GetType("FramePerfect.OutputMode",$true)
 $options=$asm.GetType("FramePerfect.OutputSettings",$true)
@@ -448,6 +448,17 @@ try{
         if($actual -lt $fps*.85 -or $actual -gt $fps*1.04){throw "Frame timer $fps measured $actual"}
         "PASS: standalone timer {0} -> {1:N2} Hz" -f $fps,$actual
     }
+    # Simulate a 6ms driver wait inside a 16.67ms frame budget.
+    $pace.Invoke($limiter,@([float]0))
+    $pace.Invoke($limiter,@([float]60))
+    $watch.Restart()
+    for($i=0;$i -lt 60;$i++){
+        [Threading.Thread]::Sleep(6)
+        $pace.Invoke($limiter,@([float]60))
+    }
+    $actual=60/$watch.Elapsed.TotalSeconds
+    if($actual -lt 51 -or $actual -gt 63){throw "Overlapping wait measured $actual"}
+    "PASS: 60 Hz with simulated driver wait -> {0:N2} Hz" -f $actual
 }finally{$limiter.Dispose()}
 if($Csv){
     $analyze=$asm.GetType("FramePerfect.Presentation").GetMethod("Analyze",[Reflection.BindingFlags]'NonPublic,Static')

@@ -4,7 +4,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace FramePerfect;
 
-// One wait per framework update. Never wait in a DXGI callback or the FG worker.
+// One deadline per original frame, checked after driver pacing. Never wait in a DXGI callback or the FG worker.
 internal sealed class OriginalFrameLimiter : IDisposable
 {
     private SafeWaitHandle? timer;

@@ -7,7 +7,7 @@ using Dalamud.Hooking;
 namespace FramePerfect;
 
 // One source of original-frame timings. Only OriginalFrameLimiter determines the plugin cap.
-internal sealed class FramePacing : IDisposable
+internal sealed partial class FramePacing : IDisposable
 {
     internal FrameGeneration? Generation;
     private long sleepTicks;
@@ -69,13 +69,21 @@ internal sealed class FramePacing : IDisposable
     public void FrameStart()
     {
         mainThreadId=Environment.CurrentManagedThreadId;
-        sleepTicks=0;
-        if(!HookOk)return;
+        if(!HookOk){Generation?.LimitOriginalFrame(config);return;}
         long now=Environment.TickCount64;
         var mode=EffectiveMode(Generation?.Rtx==true?config.Reflex:ReflexMode.Off,Generation?.WantsXeLL==true);
+        bool early=config.EarlyFrameWait&&(mode!=ReflexMode.Off||Generation?.WantsXeLL==true||
+            (config.AntiLag2&&Generation?.Radeon==true&&Generation.Combined)||
+            config.LimitOriginal||config.AdaptiveOutput);
+        if(early&&!probed)ProbeLoop();
         if(mode!=applied && (mode!=attempted || now>=nextProbe))
             Configure(mode,now);
-        Generation?.BeginLatency(config.AntiLag2,reflex==null||applied==ReflexMode.Off);
+        if(boundary.Update(mainThreadId,early&&loopLive))
+            WaitForFrame();
+        else if(!reportedEarly){
+            reportedEarly=true;
+            log.Info("帧首等待 · 消息分发前，连续 8 帧配对校验通过");
+        }
         var r=reflex;
         if(!reflexLive || r==null || mode==ReflexMode.Off)return;
         if(now>=nextReport){
@@ -91,6 +99,17 @@ internal sealed class FramePacing : IDisposable
                     }
             ReflexLatency=count==0?"":$"模拟至 GPU 完成 {sum/count/1000:F1} ms";
         }
+    }
+
+    private void WaitForFrame()
+    {
+        sleepTicks=0;
+        Generation?.BeginLatency(config.AntiLag2,reflex==null||applied==ReflexMode.Off);
+        var r=reflex;
+        if(!reflexLive||r==null){
+            Generation?.LimitOriginalFrame(config);
+            return;
+        }
         // With a separate render thread the game thread's work for the previous frame ends here.
         // (On a single thread SIMULATION_END is sent at present instead, so the markers stay in order.)
         var prev = (ulong)Interlocked.Read(ref this.simFrameId);
@@ -102,6 +121,7 @@ internal sealed class FramePacing : IDisposable
         this.sleepTicks = Stopwatch.GetTimestamp()-sleepStart;
         if (st != 0 && this.sleepErrors++ < 3)
             this.log.Warn($"Reflex: NvAPI_D3D_Sleep returned {st}");
+        Generation?.LimitOriginalFrame(config);
         var id = (ulong)Interlocked.Increment(ref this.simFrameId);
         r.Marker(id, Reflex.SimulationStart);
     }
@@ -191,9 +211,12 @@ internal sealed class FramePacing : IDisposable
     public void Dispose()
     {
         HookOk=false;
+        loopLive=false;
+        loopHook?.Disable();
         presentHook?.Disable();
         reflexLive=false;
         callbacks.Close(()=>{
+            loopHook?.Dispose();
             presentHook?.Dispose();
             reflex?.Dispose();
         });

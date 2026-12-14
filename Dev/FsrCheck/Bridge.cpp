@@ -70,7 +70,19 @@ namespace al2=AMD::AntiLag2DX12;
 static constexpr GUID antiLagGuid={0x5083ae5b,0x8070,0x4fca,{0x8e,0xe5,0x35,0x82,0xdd,0x36,0x7d,0x13}};
 struct AntiLagData { al2::Context* context; bool enabled; };
 enum class Cadence : UINT { LowLatency, Balanced, Smooth };
+// Worker only. Reserve time for Present + GPU completion based on recent
+// actual costs. React to spikes immediately, release the reserve gradually.
+struct SubmitBudget {
+    float tailMs{};
+    void observe(float cost){
+        tailMs=std::min(50.f,std::max(cost,tailMs*.875f));
+    }
+    float spare(float interval,float age)const{
+        return std::max(0.f,interval*.95f-age-tailMs);
+    }
+};
 struct Engine {
+    SubmitBudget budget;
     std::atomic<Cadence> cadence{Cadence::Balanced};
     Cadence lastCadence=Cadence::Balanced;
     steady_clock::time_point queuedAt{},workAt{};
@@ -583,6 +595,7 @@ struct Engine {
             const bool smooth=mode==Cadence::Smooth;
             float delay=std::min({smooth?2.5f:.85f,period*(smooth?.93f:.76f)-gap,
                                   period*(smooth?.85f:.55f)-age});
+            delay=std::min(delay,budget.spare(std::min(period,delta),age));
             if(backlog>=3)delay=0;
 #ifdef FPCN_COMBO_TEST
             if(legacyPacing)delay=std::min(1.25f,period*.78f-gap);
@@ -652,7 +665,9 @@ struct Engine {
         CHECK(displayFence->SetEventOnCompletion(submitted,completed));
         if(WaitForSingleObject(completed,500)!=WAIT_OBJECT_0)return -__LINE__;
         if(!plainOutput){
-            const auto us=duration_cast<microseconds>(steady_clock::now()-workAt).count();
+            const auto finished=steady_clock::now();
+            budget.observe(duration<float,std::milli>(finished-previousSubmit).count());
+            const auto us=duration_cast<microseconds>(finished-workAt).count();
             latencySamples.fetch_add((UINT64(us)<<20)+1,std::memory_order_relaxed);
         }
         // FG uses the game queue (async compute disabled). Its fence protects
@@ -796,7 +811,10 @@ struct Engine {
         if(delay<.25f||busy||stopping)return;
         due.QuadPart=-static_cast<LONGLONG>(delay*10000);
         if(SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))
-            WaitForSingleObject(timer,12);
+        {
+            HANDLE events[]={wake,timer};
+            WaitForMultipleObjects(2,events,FALSE,12);
+        }
     }
     void run(ID3D11Device* dev,const wchar_t* path,UINT width,UINT height){
         workerId=GetCurrentThreadId();
