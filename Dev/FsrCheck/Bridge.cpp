@@ -69,6 +69,8 @@ extern "C" __declspec(dllexport) const char* DESCRIPTION="SodiumXIV frame genera
 static std::atomic<DWORD> g_uiPhase{};
 // UI recognition: 0 auto, 1 always the native mask, 2 colour difference only (the original path).
 static std::atomic<int> g_uiMode{};
+// 0 automatic, 1 AMD HUD-less input, 2 separate UI surface, 3 full frame.
+static std::atomic<int> g_fsrUi{};
 #include "ReShadeLayers.h"
 #include "HudResolve.h"
 #include "IntelFG.h"
@@ -228,7 +230,7 @@ struct Engine {
             // The game HUD is already visible. XeFG needs only the final image
             // in this case. Skip all three full-size layer copies for this frame.
             s.partial=true;
-            if(useIntel)return true;
+            if(useIntel||requestDual)return true;
             // FSR can still protect overlays drawn after the game HUD.
             ctx->CopyResource(input[5].image.Get(),back.Get());
             gotScene=true;
@@ -531,6 +533,11 @@ struct Engine {
         else ctx->CopySubresourceRegion(input[2].image.Get(),0,0,0,0,v,0,&area);
         ctx->ExecuteCommandList(convert.Get(),TRUE);
         gotScene=false;sceneSource=nullptr;acrylicEdges=false;
+        // Freeze the decision before any HUD callbacks or resource copies.
+        const int choice=g_fsrUi.load();
+        if(fsrChoice!=choice){dualFailed=false;fsrChoice=choice;}
+        requestDual=unified&&!useIntel&&!dualFailed&&
+            (choice==1||(choice==0&&!hasLayers&&g_uiMode==0));
         uiOpen=uiEnded=uiBgTaken=resolved=false;offscreen.Reset();
         uiAccepted=uiRejected=0;
         ready=true;return 0;
@@ -606,7 +613,7 @@ struct Engine {
         std::lock_guard fx(fxLock);
         renderThread=GetCurrentThreadId();
         fxEngine=this;armed=true;
-        if(!commands)return;
+        if(!commands||requestDual)return;
         drawSeen=false;
         if(uiOpen||!uiWanted()||!uiSrv||!maskReady)return;
         uiOpen=true;uiLastRtv=nullptr;uiBgTaken=uiBgStale=false;uiBgCopies=0;
@@ -838,11 +845,11 @@ struct Engine {
         UINT64 id;
         UINT width,height;
         float x,y,sx,sy,delta;
-        bool cut,hud,plain;
+        bool cut,hud,plain,dual;
     };
     std::atomic<bool> rendering{};
     Snapshot takeFrame(){
-        Snapshot data{frame,rw,rh,jx,jy,mx,my,dt,reset,isolated,queuedPlain};
+        Snapshot data{frame,rw,rh,jx,jy,mx,my,dt,reset,isolated,queuedPlain,queuedDual};
         for(int i:{0,1,2,3,5})std::swap(work[i],input[i]);
         workConvert.Swap(convert);
         if(useIntel){
@@ -898,11 +905,18 @@ struct Engine {
         if(dev.Get()!=a.Get())return -__LINE__;
         auto now=steady_clock::now();
         dt=duration<float,std::milli>(now-last).count();last=now;
-        reset|=dt>100||isolated!=gotScene;
+        const bool dual=!plain&&requestDual&&gotScene;
+        reset|=dt>100||isolated!=gotScene||queuedDual!=dual;
+        queuedDual=dual;
         isolated=gotScene;
         if(!staged)ctx->CopyResource(input[0].image.Get(),image.Get());
         const bool maskPath=isolated&&staged&&s.pair&&maskReady;
-        const bool native=uiChoose(maskPath&&uiDone&&!s.partial);
+        const bool native=!dual&&uiChoose(maskPath&&uiDone&&!s.partial);
+        if(!plain&&!useIntel){
+            if(dual)uiState=8;
+            else if(!gotScene)uiState=9;
+            else if(dualFailed)uiState=10;
+        }
         // Without a matched effect pair the difference may include a full-frame
         // post-process. Only use the edge estimate on the direct game path.
         if(hasLayers&&!native)acrylicEdges=false;
@@ -911,8 +925,8 @@ struct Engine {
         if(maskPath){
             ctx->CopyResource(maskFx.scene.Get(),input[5].image.Get());
             ctx->ExecuteCommandList(maskFx.dispatch[firstSlot!=input[0].image.Get()].Get(),TRUE);
-            if(!s.partial&&g_uiMode==0)sampleCoverage();
-        }else if(isolated){
+            if(!dual&&!s.partial&&g_uiMode==0)sampleCoverage();
+        }else if(isolated&&!dual){
             ctx->ExecuteCommandList(input[0].overlay.Get(),TRUE);
         }
         queuedAt=steady_clock::now();
@@ -969,6 +983,12 @@ struct Engine {
         previousSubmit=steady_clock::now();
     }
     bool registeredUi{};
+    bool requestDual{},queuedDual{};
+    int fsrChoice=-1;
+    std::atomic<bool> dualFailed{};
+#ifdef FPCN_COMBO_TEST
+    UINT dualFrames{},surfaceFrames{},wholeFrames{};
+#endif
     int presentUnified(UINT64 frame,bool cleanBack,float delta,bool cut){
         ComPtr<ID3D12Resource> back;
         CHECK(chain->GetBuffer(chain->GetCurrentBackBufferIndex(),IID_PPV_ARGS(&back)));
@@ -1073,7 +1093,7 @@ struct Engine {
         return recordPair(data,unified?work:input);
     }
     int recordPair(Snapshot data,Surface* input){
-        auto [frame,rw,rh,jx,jy,mx,my,dt,reset,isolated,plain]=data;
+        auto [frame,rw,rh,jx,jy,mx,my,dt,reset,isolated,plain,dual]=data;
         if(frame>3&&!wait((frame-3)*2))return -__LINE__;
         CHECK(b->GetDeviceRemovedReason());
         auto& alloc=allocators[frame%3];
@@ -1124,24 +1144,45 @@ struct Engine {
         if(unified){
             cfg.frameGenerationCallback=interpolate;
             cfg.frameGenerationCallbackUserContext=this;
-            if(isolated||registeredUi){
+            // AMD extraction takes the *final* backbuffer and a clean reference.
+            // Never leave the separate UI surface registered in this mode.
+            if(dual)cfg.HUDLessColor=ffxApiGetResourceDX12(input[5].shared.Get(),FFX_API_RESOURCE_STATE_COMMON);
+            const bool surface=isolated&&!dual;
+            if(surface||registeredUi){
                 ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12 ui{};
                 ui.header.type=FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_REGISTERUIRESOURCE_DX12;
-                if(isolated){
+                if(surface){
                     ui.uiResource=ffxApiGetResourceDX12(input[3].shared.Get(),FFX_API_RESOURCE_STATE_COMMON);
                     ui.flags=FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_ENABLE_INTERNAL_UI_DOUBLE_BUFFERING;
                 }
                 CHECK(f.Configure(&swap,&ui.header));
-                registeredUi=isolated;
+                registeredUi=surface;
             }
         }
-        CHECK(f.Configure(&model,&cfg.header));
+        if(dual&&f.Configure(&model,&cfg.header)!=FFX_API_RETURN_OK){
+            // No overlay was built for this frame. Keep the complete image
+            // and fall back to surface composition from the next capture.
+            dualFailed=true;uiState=10;
+            cfg.HUDLessColor={};reset=true;
+            CHECK(f.Configure(&model,&cfg.header));
+        }else if(!dual){
+            CHECK(f.Configure(&model,&cfg.header));
+        }
+#ifdef FPCN_COMBO_TEST
+        if(unified){
+            if(cfg.HUDLessColor.resource){
+                if(registeredUi||cfg.HUDLessColor.resource!=input[5].shared.Get())return -__LINE__;
+                ++dualFrames;
+            }else if(registeredUi)++surfaceFrames;
+            else ++wholeFrames;
+        }
+#endif
         ffxDispatchDescFrameGenerationPrepareV2 pre{};pre.header.type=FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_V2;pre.commandList=cmd.Get();pre.frameID=frame;pre.renderSize={rw,rh};pre.motionVectorScale={mx,my};pre.jitterOffset={jx,jy};pre.frameTimeDelta=reset?16.67f:dt;pre.cameraNear=.1f;pre.cameraFar=1000;pre.cameraFovAngleVertical=1;pre.viewSpaceToMetersFactor=1;pre.reset=reset;
         pre.cameraUp[1]=pre.cameraRight[0]=pre.cameraForward[2]=1;
         pre.depth=ffxApiGetResourceDX12(input[1].shared.Get(),FFX_API_RESOURCE_STATE_COMMON);
         pre.motionVectors=ffxApiGetResourceDX12(input[2].shared.Get(),FFX_API_RESOURCE_STATE_COMMON);
         CHECK(f.Dispatch(&model,&pre.header));
-        if(unified)return presentUnified(frame,isolated,dt,reset);
+        if(unified)return presentUnified(frame,isolated&&!dual,dt,reset);
         ffxDispatchDescFrameGeneration gen{};gen.header.type=FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION;gen.commandList=cmd.Get();gen.frameID=frame;gen.reset=reset;gen.generationRect=cfg.generationRect;
         gen.presentColor=ffxApiGetResourceDX12(input[isolated?5:0].shared.Get(),FFX_API_RESOURCE_STATE_COMMON);gen.outputs[0]=ffxApiGetResourceDX12(input[3].shared.Get(),FFX_API_RESOURCE_STATE_COMMON);
         gen.numGeneratedFrames=1;gen.backbufferTransferFunction=FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;gen.minMaxLuminance[1]=80;
@@ -1304,6 +1345,7 @@ API int presentPair(Engine* e,IDXGISwapChain* sc){
 API unsigned detail(Engine* e){return e?e->error.load():0;}
 // UI recognition: 0 auto, 1 native mask, 2 colour difference. Applies to every engine, now and later.
 API void uiSetMode(int mode){g_uiMode=mode<0||mode>2?0:mode;}
+API void fsrUiMode(int mode){g_fsrUi=mode<0||mode>3?0:mode;}
 API int uiStatus(Engine* e){return e?e->uiState.load():-1;}
 // Called by the plugin right before it frees this library.
 API void detachLayers(){layers::detach();}

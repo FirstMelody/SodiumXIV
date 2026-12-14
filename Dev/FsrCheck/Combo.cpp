@@ -354,6 +354,8 @@ int main(int argc,char** argv){
         const std::string_view mode(argv[1]);
         const bool offscreen=mode=="offscreen"||mode=="offscreen-intel";
         const bool hudProbe=mode=="hud-probe"||mode=="hud-probe-intel";
+        const bool dualTest=mode=="dual";
+        fsrUiMode(dualTest?0:2); // Existing mask tests explicitly exercise separate composition.
         const bool glass=mode=="glass";
         const bool limited=mode=="layers-limited";
         const bool replay=mode=="layers-native"||limited;
@@ -465,6 +467,7 @@ int main(int argc,char** argv){
                     continue;
                 }
                 if(e->useIntel&&e->startLatency(true,false)<0)return 95;
+                if(dualTest)fsrUiMode(cycle==0?0:cycle==1?1:(i/60)%2?2:1);
                 auto rc=e->capture(z.Get(),v.Get(),xe?1280:W,xe?720:H,0,0,W,H,i==180);
                 if(rc<0){printf("failed %d %x phase %d\n",rc,detail(e),stage.load());return 16;}
                 if(rc==0){
@@ -475,14 +478,14 @@ int main(int argc,char** argv){
                     // Drop a pair of HUD captures mid-session to exercise XeFG
                     // recovery with no stale tags and no swap-chain rebuild.
                     const bool missing=fx&&e->useIntel&&cycle==0&&(i==100||i==101);
-                    if(!missing&&(glass||offscreen||bench||cycle!=1)){
+                    if(!missing&&(dualTest?!(cycle==1&&i>=100&&i<120):(glass||offscreen||bench||cycle!=1))){
                         if(offscreen){
                             ctx->ClearRenderTargetView(sceneView.Get(),bg);
                             if(saveOffscreen(e,v.Get())!=-8||saveOffscreen(e,sceneColor.Get())!=1)return 110;
                         }else if(e->saveScene(sc.Get())!=1)return 17;
                         saved++;
                     }
-                    if(glass||offscreen||hudProbe||cadenceTest||cycle!=1){
+                    if(dualTest||glass||offscreen||hudProbe||cadenceTest||cycle!=1){
                         if(!hudProbe||cycle!=1)lastBadge=i;
                         D3D11_RECT badge{64+i,fx?432:32,100+i,fx?456:56};
                         float panel[]={.6f,.4f,.2f,1};
@@ -611,7 +614,12 @@ int main(int argc,char** argv){
                 printf("ReShade overlay %d/%d effects %d mask %d\n",overlays,accepted,pairs,int(e->maskReady));
                 if(overlays!=accepted||!e->coverage.list||!e->maskReady||(cycle!=1&&!pairs))return 103;
             }
-            if(lastBadge>=0){
+            if(dualTest){
+                printf("AMD dual %u separate %u full %u accepted %d\n",e->dualFrames,e->surfaceFrames,e->wholeFrames,accepted);
+                if(e->dualFailed||e->dualFrames<70||e->dualFrames+e->surfaceFrames!=UINT(saved)||
+                   e->wholeFrames!=UINT(accepted-saved)||(cycle==2)!=(e->surfaceFrames>0))return 128;
+            }
+            if(lastBadge>=0&&!dualTest){
                 D3D11_TEXTURE2D_DESC rd{};e->work[3].image->GetDesc(&rd);
                 rd.BindFlags=rd.MiscFlags=0;rd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;rd.Usage=D3D11_USAGE_STAGING;
                 ComPtr<ID3D11Texture2D> read;CHECK(a->CreateTexture2D(&rd,nullptr,&read));

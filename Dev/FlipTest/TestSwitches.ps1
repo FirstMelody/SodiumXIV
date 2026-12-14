@@ -276,6 +276,19 @@ $pref.LockResolution=$false
 $pref.LimitOriginal=$true
 $pref.AdaptiveOutput=$true
 $pref.ProtectHud=$false
+$pref.FsrUi=-1
+$fsrFlip=[Enum]::Parse($modes,'FsrFlip')
+$legacy=$readOptions.Invoke($null,@($pref,$fsrFlip))
+if($options.GetField('FsrUi',$flags).GetValue($legacy) -ne 3){throw 'Lost old UI opt-out'}
+foreach($choice in 0,1,2,3){
+    $pref.FsrUi=$choice
+    $draft=$readOptions.Invoke($null,@($pref,$fsrFlip))
+    $pref.FsrUi=-1
+    $writeOptions.Invoke($draft,@($pref))
+    if($pref.FsrUi -ne $choice -or $pref.ProtectHud){throw 'FSR UI mode changed XeFG preference'}
+}
+'PASS: FSR auto, dual input, separate and full interpolation preserve XeFG preference'
+$pref.FsrUi=1
 $pref.StopSlowGeneration=$true
 $pref.Cadence=[Enum]::Parse($cadences,'Smooth')
 foreach($name in 'Native','Flip','Fsr','FsrFlip','IntelFlip'){
@@ -285,7 +298,7 @@ foreach($name in 'Native','Flip','Fsr','FsrFlip','IntelFlip'){
     $json=[Text.Json.JsonSerializer]::Serialize($pref,$pref.GetType(),[Text.Json.JsonSerializerOptions]::Default)
     $copy=[Text.Json.JsonSerializer]::Deserialize($json,$pref.GetType(),[Text.Json.JsonSerializerOptions]::Default)
     if($copy.UseAutomaticOutput -or $savedMode.Invoke($null,@($copy)) -ne $wanted){throw "Restart lost $name"}
-    foreach($key in 'ShowPerformance','CompactPerformance','ForceXeSS','LockResolution','AdaptiveOutput','LimitOriginal','ProtectHud','StopSlowGeneration','Cadence','PreferIntel','PreferFlip','PreferGeneration'){
+    foreach($key in 'ShowPerformance','CompactPerformance','ForceXeSS','LockResolution','AdaptiveOutput','LimitOriginal','ProtectHud','FsrUi','StopSlowGeneration','Cadence','PreferIntel','PreferFlip','PreferGeneration'){
         if($copy.$key -ne $pref.$key){throw "Restart lost $key"}
     }
     $probe=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))

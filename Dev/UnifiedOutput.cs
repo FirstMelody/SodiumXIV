@@ -189,6 +189,12 @@ internal sealed unsafe partial class FrameGeneration
     // ---- UI recognition: native UI mask (the game's HUD draws) or colour difference ----
     private delegate* unmanaged<int,void> uiSetMode;
     private delegate* unmanaged<nint,int> uiStatus;
+    private delegate* unmanaged<int,void> fsrUiMode;
+    private volatile int fsrUi;
+    internal int FsrUi{
+        get=>fsrUi;
+        set{fsrUi=Math.Clamp(value,0,3);if(fsrUiMode!=null)fsrUiMode(fsrUi);}
+    }
     private int uiDetect;
     /// <summary>0 auto, 1 always the native mask, 2 colour difference only.</summary>
     internal int UiDetect{
@@ -203,6 +209,9 @@ internal sealed unsafe partial class FrameGeneration
         if(s==uiReported)return;
         uiReported=s;
         UiStatusText=s switch{
+            8=>"FSR FG · AMD 双输入（完整画面 + 无 UI 底图）",
+            9=>"FSR FG · 底图缺失，本帧使用完整画面",
+            10=>"FSR FG · 双输入不可用，回退独立合成",
             1=>"UI 识别 · 原生遮罩",
             7=>"UI 识别 · 画面差异（未收到绘制事件，请检查 ReShade 完整插件支持）",
             6=>"UI 识别 · 原生遮罩（画面差异覆盖过大，已自动切换）",
@@ -232,6 +241,7 @@ internal sealed unsafe partial class FrameGeneration
         try{
             int status=stageLayers(1);
             LayerStatus=status switch{
+                4 when !IntelActive&&FsrUi==1=>"ReShade · 缺少底图，FSR FG 使用完整画面",
                 4 when IntelActive=>"ReShade · 缺少游戏 UI 前画面，XeFG 使用完整画面插值",
                 4=>"ReShade · 仅保护叠加层，缺少游戏 UI 前画面",
                 3=>"ReShade · 特效与界面分层",
@@ -259,6 +269,8 @@ internal sealed unsafe partial class FrameGeneration
         if(NativeLibrary.TryGetExport(module,"uiSetMode",out var mode))uiSetMode=(delegate* unmanaged<int,void>)mode;
         if(NativeLibrary.TryGetExport(module,"uiStatus",out var state))uiStatus=(delegate* unmanaged<nint,int>)state;
         if(uiSetMode!=null)uiSetMode(uiDetect);
+        fsrUiMode=(delegate* unmanaged<int,void>)NativeLibrary.GetExport(module,"fsrUiMode");
+        fsrUiMode(fsrUi);
     }
     private void ComboNote(string value){ComboStatus=value;log("联合输出 · "+value);}
     internal void SetCombined(bool enable,bool test=true){
@@ -469,7 +481,8 @@ internal sealed unsafe partial class FrameGeneration
                 Rate=$"{(IntelActive?"XeFG":"FSR FG")} +{(info[1]-lastGenerated)*k:F0}/s";
                 ComboHud=$"输入 {(submittedInputs+missed)*k:F0}  ·  {Rate}  ·  提交 {(info[2]-lastDisplay)*k:F0}/s";
                 ComboStatus=$"{ComboHud} · 跳过 {missed}";
-                if(SeparateHud){ComboStatus+=$" · UI 分离 {hudCaptured}/{submittedInputs}";ReportUiStatus();}
+                if(SeparateHud){ComboStatus+=$" · 底图 {hudCaptured}/{submittedInputs}";ReportUiStatus();}
+                else if(!IntelActive)ComboStatus+=" · 完整插值";
                 hudCaptured=submittedInputs=0;hudWindow.Reset();
                 if(trialRequested || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · XeSS 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')}");
                 // Exclude startup. Compare complete one-second windows only.

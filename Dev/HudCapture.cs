@@ -27,7 +27,11 @@ internal sealed unsafe partial class FrameGeneration
             log("HUD · "+HudReport);
         }
     }
-    internal volatile bool SeparateHud=true;
+    private volatile bool protectHud=true;
+    internal bool SeparateHud{
+        get=>Combined&&!IntelActive?FsrUi!=3:protectHud;
+        set=>protectHud=value;
+    }
     internal void InitHud()
     {
         try{

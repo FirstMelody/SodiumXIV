@@ -93,6 +93,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool ProtectHud { get; set; } = true;
     // UI recognition: 0 auto, 1 native mask, 2 colour difference. Older configs read as auto.
     public int UiDetection { get; set; }
+    public int FsrUi { get; set; } = -1; // Migrate the old shared ProtectHud switch on first read.
     public FrameCadence Cadence { get; set; } = FrameCadence.Balanced;
     public bool StopSlowGeneration { get; set; }
     public bool AdaptiveOutput { get; set; }

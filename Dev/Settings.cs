@@ -216,8 +216,19 @@ public sealed partial class Plugin
                 FpsSlider("目标提交帧率",ref draft.Target,60,480);
                 if(ImGui.IsItemHovered())ImGui.SetTooltip("按插帧提交比例调整原始帧上限，最高 ×2。不会跟随显示器刷新率。Ctrl + 点击输入数值。");
             }
-            Switch("分离游戏 UI，减少重影",ref draft.Protect);
-            if(draft.Protect){
+            bool fsrFlip=draft.Flip&&!draft.Intel;
+            if(fsrFlip){
+                Row("UI 处理");
+                int method=draft.FsrUi;
+                if(Segments("fsrui",["自动","AMD 双输入","独立合成","完整插值"],ref method,hints:[
+                    "默认用 AMD 双输入。启用 ReShade 分层或指定识别方式时用独立合成。",
+                    "实验功能。提交完整画面和无 UI 底图，由 AMD 识别界面，缺少底图时使用完整画面。",
+                    "只插值场景，再叠加单独的 UI 图层。",
+                    "仅插值最终画面。关闭 UI 分离，文字或图标可能扭曲。"])){
+                    draft.FsrUi=method;
+                }
+            }else Switch("分离游戏 UI，减少重影",ref draft.Protect);
+            if(fsrFlip?draft.FsrUi is 0 or 2:draft.Protect){
                 Row("UI 识别");
                 int detect=draft.UiDetect;
                 if(Segments("uidetect",["自动","兼容模式","原方式"],ref detect,hints:[
@@ -225,8 +236,9 @@ public sealed partial class Plugin
                     "优先按游戏绘制识别 UI，需要 Flip 和支持完整插件的 ReShade。收不到绘制事件时使用画面差异。",
                     "仅比较画面差异，不重放 UI 绘制，也不采样覆盖率。"]))
                     draft.UiDetect=detect;
-                if(gen.UiStatusText.Length>0&&gen.Combined)ImGui.TextColored(Subtle,gen.UiStatusText);
             }
+            if(gen.SeparateHud&&gen.UiStatusText.Length>0&&gen.Combined&&draft.Mode==current.Mode)
+                ImGui.TextColored(Subtle,gen.UiStatusText);
             if(draft.Flip){
                 Switch("连续 2 秒提交低于输入时停止补帧",ref draft.StopSlow);
                 if(ImGui.IsItemHovered())ImGui.SetTooltip("默认关闭。开启后仅停止补帧，保留Flip。");
@@ -281,6 +293,7 @@ public sealed partial class Plugin
             draft.Write(quality);
             gen.SeparateHud=draft.Protect;
             gen.UiDetect=draft.UiDetect;
+            gen.FsrUi=draft.FsrUi;
             gen.Cadence=draft.Cadence;
             gen.RequestMode(draft.Mode);
             outputDraft=null;
