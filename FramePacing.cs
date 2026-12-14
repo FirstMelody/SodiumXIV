@@ -71,7 +71,7 @@ internal sealed partial class FramePacing : IDisposable
         mainThreadId=Environment.CurrentManagedThreadId;
         if(!HookOk){Generation?.LimitOriginalFrame(config);return;}
         long now=Environment.TickCount64;
-        var mode=EffectiveMode(Generation?.Rtx==true?config.Reflex:ReflexMode.Off,Generation?.WantsXeLL==true);
+        var mode=EffectiveMode(Generation?.Rtx==true?config.Reflex:ReflexMode.Off,Generation?.ReserveLatency==true);
         bool early=config.EarlyFrameWait&&(mode!=ReflexMode.Off||Generation?.WantsXeLL==true||
             (config.AntiLag2&&Generation?.Radeon==true&&Generation.Combined)||
             config.LimitOriginal||config.AdaptiveOutput);
@@ -195,7 +195,11 @@ internal sealed partial class FramePacing : IDisposable
 
         this.Generation?.Present(swapChain);
         long originalStart=Stopwatch.GetTimestamp();
-        this.presentHook!.Original(swapChain);
+        var output=Generation;
+        if(output?.BeginOutputLayers()==true){
+            try{this.presentHook!.Original(swapChain);}
+            finally{output.EndOutputLayers();}
+        }else this.presentHook!.Original(swapChain);
 
         var t1 = Stopwatch.GetTimestamp();
         this.Generation?.Timings(this.sleepTicks,t1-originalStart);

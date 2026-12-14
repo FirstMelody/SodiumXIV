@@ -20,7 +20,8 @@ public sealed partial class Plugin : IDalamudPlugin
     private readonly FullscreenTrial trial;
     private readonly string devFile;
     private readonly DateTime loadedStamp;
-    private static readonly string BuildVersion=typeof(Plugin).Assembly.GetName().Version!.ToString(3);
+    private static readonly Version AssemblyVersion=typeof(Plugin).Assembly.GetName().Version!;
+    private static readonly string BuildVersion=AssemblyVersion.ToString(AssemblyVersion.Revision>0?4:3);
     private const string FullscreenHandoff="SodiumXIV.FullscreenHandoff";
     private readonly Dalamud.Plugin.Services.IFramework framework;
     private string modules = "", original = "", saved = "", error = "";
@@ -414,7 +415,10 @@ public sealed partial class Plugin : IDalamudPlugin
             HudSettings();
             ImGui.SameLine();
         }
-        if (ImGui.Button("复制诊断")) ImGui.SetClipboardText($"SodiumXIV {BuildVersion}\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.ScheduleStats}\n{fg?.AdapterName}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}");
+        if (ImGui.Button("复制诊断")) ImGui.SetClipboardText($"SodiumXIV {BuildVersion}\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.ScheduleStats}\n{fg?.LayerStatus}\n{fg?.HudReport}\n{fg?.XeLLDiagnostic}\n{fg?.AdapterName}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}");
+        if(fg is {SeparateHud:true,Paused:false} && (fg.Enabled||fg.Combined)&&fg.HudReport.Length>0)ImGui.TextWrapped(fg.HudReport);
+        if(fg?.XeLLDiagnostic is {Length:>0} ll)ImGui.TextWrapped("上次异常 · "+ll);
+        if(fg?.LayerStatus is {Length:>0} layers)ImGui.TextWrapped(layers);
         if(ImGui.CollapsingHeader("详细诊断与呈现测试"))DrawDiagnostics();
     }
     public void Dispose()

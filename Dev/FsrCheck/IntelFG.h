@@ -48,7 +48,8 @@ struct IntelFG{
 
 #undef RESOLVE
         INTEL_OK(xefgSwapChainD3D12CreateContext(device,&handle));
-        INTEL_OK(xellD3D12CreateContext(device,&latency));
+        int create=xellD3D12CreateContext(device,&latency);
+        if(create!=XELL_RESULT_SUCCESS){fail(create,0,-2);return -2000+create;}
         INTEL_OK(xefgSwapChainSetLatencyReduction(handle,latency));
         DXGI_SWAP_CHAIN_DESC1 d{};d.Width=w;d.Height=h;d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
         d.SampleDesc.Count=1;d.BufferCount=3;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -58,7 +59,8 @@ struct IntelFG{
         INTEL_OK(xefgSwapChainD3D12InitFromSwapChainDesc(handle,win,&d,nullptr,queue,factory,&p));
         INTEL_OK(xefgSwapChainD3D12GetSwapChainPtr(handle,IID_PPV_ARGS(&chain)));
         xell_sleep_params_t params{};params.bLowLatencyMode=1;
-        INTEL_OK(xellSetSleepMode(latency,&params));
+        int sleepMode=xellSetSleepMode(latency,&params);
+        if(sleepMode!=XELL_RESULT_SUCCESS){fail(sleepMode,0,-3);return -2000+sleepMode;}
         INTEL_OK(xefgSwapChainSetEnabled(handle,1));enabled=true;return 0;
     }
     int tag(ID3D12GraphicsCommandList* cmd,UINT id,ID3D12Resource* tex,xefg_swapchain_resource_type_t type,UINT w,UINT h){
@@ -67,9 +69,17 @@ struct IntelFG{
         return xefgSwapChainD3D12TagFrameResource(handle,cmd,id,&r);
     }
     std::atomic<int> markerError{};
+    std::atomic_flag failed=ATOMIC_FLAG_INIT;
+    UINT errorId{};
+    int errorStage{};
+    void fail(int rc,UINT id,int stage){
+        if(failed.test_and_set())return;
+        errorId=id;errorStage=stage;
+        markerError.store(rc);
+    }
     void mark(UINT id,xell_latency_marker_type_t type){
         const int rc=xellAddMarkerData(latency,id,type);
-        if(rc!=XELL_RESULT_SUCCESS)markerError=rc;
+        if(rc!=XELL_RESULT_SUCCESS)fail(rc,id,int(type));
     }
     void close(){
         if(enabled)xefgSwapChainSetEnabled(handle,0);

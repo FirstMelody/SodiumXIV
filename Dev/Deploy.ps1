@@ -33,6 +33,7 @@ foreach ($name in 'SodiumXIV.deps.json','SodiumXIV.json','SodiumXIV.dll') {
 }
 [IO.File]::SetLastWriteTimeUtc($dll,[DateTime]::UtcNow)
 $version = [Reflection.AssemblyName]::GetAssemblyName($dll).Version
+$displayVersion = if ($version.Revision -gt 0) { $version.ToString() } else { $version.ToString(3) }
 Write-Output "已部署 $version"
 if (Get-Process ffxiv_dx11 -ErrorAction SilentlyContinue) {
     for ($i=0; $i -lt 32; $i++) {
@@ -43,7 +44,7 @@ if (Get-Process ffxiv_dx11 -ErrorAction SilentlyContinue) {
                 $stream.Position=$start
                 $reader=[IO.StreamReader]::new($stream)
                 $recent=$reader.ReadToEnd()
-                if ($recent.Contains("SodiumXIV $($version.ToString(3)) ·") -and $recent -match '画质模块 True · Present True') { Write-Output $recent; return }
+                if ($recent.Contains("SodiumXIV $displayVersion ·") -and $recent -match '画质模块 True · Present True') { Write-Output $recent; return }
             } finally { $stream.Dispose() }
         }
     }

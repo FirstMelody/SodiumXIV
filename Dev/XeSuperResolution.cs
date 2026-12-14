@@ -270,7 +270,7 @@ internal sealed unsafe partial class FrameGeneration
                 if(!ReportXe(rc,w,h,true))return;
             }
             Capture(w,h,0,0,w,h,(byte)reset);
-            sceneBound=true;
+            sceneBound=hudProbe.Color=true;
         }
     }
 }

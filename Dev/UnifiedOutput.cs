@@ -15,6 +15,41 @@ internal sealed unsafe partial class FrameGeneration
     private SafeWaitHandle? retiringWorker;
     private long retirementStarted;
     private bool retirementWarned;
+    private volatile bool retiringIntel;
+    private long lastXeLLFailure;
+    private delegate* unmanaged<nint,uint*,int*,int> latencyError;
+    internal volatile string XeLLDiagnostic="";
+    internal bool ReserveLatency=>WantsXeLL||retiringIntel;
+    internal static OutputMode XeLLRecovery(bool repeated,bool fsrAvailable)=>
+        !repeated?OutputMode.IntelFlip:fsrAvailable?OutputMode.FsrFlip:OutputMode.Native;
+
+    private bool RecoverXeLL(long now){
+        if(!IntelActive||session==0||engine==0||pendingMode!=null||latencyError==null)return false;
+        uint id=0;int stage=0;
+        int code=latencyError(engine,&id,&stage);
+        if(code==0)return false;
+        string where=stage switch{-1=>"Sleep",-2=>"创建上下文",-3=>"启用等待",_=>$"标记 {stage}"};
+        bool repeated=lastXeLLFailure!=0&&now-lastXeLLFailure<60000;
+        lastXeLLFailure=now;
+        var next=trialRequested?OutputMode.Native:!Combined?OutputMode.Flip:
+            XeLLRecovery(repeated,Runtimes.Missing(OutputMode.FsrFlip)==null);
+        if(next==OutputMode.Flip&&Runtimes.Missing(next)!=null)next=OutputMode.Native;
+        string action=next switch{
+            OutputMode.IntelFlip=>"重建 XeFG 与 XeLL",
+            OutputMode.FsrFlip=>"本次改用 FSR FG + Flip",
+            OutputMode.Flip=>"恢复 Flip",
+            _=>"恢复游戏原生输出"
+        };
+        XeLLDiagnostic=$"XeLL {where} · 帧 {id} · 错误 {code} · {action}";
+        // XeFG owns the XeLL context until its worker exits. Never replace
+        // that context in place or enable a second latency provider alongside it.
+        CloseCombined();
+        if(next!=OutputMode.Native){
+            pendingMode=next;pendingTrial=false;resizeAfter=now+350;
+        }
+        ComboNote(XeLLDiagnostic);
+        return true;
+    }
 
     // Poll only at framework boundaries. The window thread must keep servicing
     // messages while the old DX12 chain drains and posts WM_CLOSE.
@@ -25,6 +60,7 @@ internal sealed unsafe partial class FrameGeneration
         if(result==0){
             retiringWorker.Dispose();
             retiringWorker=null;
+            retiringIntel=false;
             if(ComboStatus=="正在释放旧输出")ComboStatus="已关闭";
             log($"联合输出 · 工作线程已退出，耗时 {elapsed} ms");
             return true; // Give the window pump a turn before creating a new chain.
@@ -143,7 +179,46 @@ internal sealed unsafe partial class FrameGeneration
     }
     internal volatile string ComboHud="";
     internal volatile string ComboStatus="已关闭";
+    private volatile bool hasReShade;
+    private delegate* unmanaged<nint,int> hasLayers;
+    private delegate* unmanaged<nint,nint,int,int> beginLayers;
+    private delegate* unmanaged<int,int> stageLayers;
+    internal volatile string LayerStatus="";
+    [ThreadStatic] private static FrameGeneration? staging;
+
+    internal bool BeginOutputLayers(){
+        if(!hasReShade||staging!=null||Paused||(!Combined&&!SessionFlip)||!Monitor.TryEnter(gate))return false;
+        try{
+            var dev=Device.Instance();
+            if(disposed||dev==null||dev->SwapChain==null||(nint)dev->SwapChain->DXGISwapChain!=sessionSource||
+                session==0||engine==0||beginLayers==null||
+                beginLayers(engine,sessionSource,PlainFrames?1:SeparateHud?2:0)==0)return false;
+            staging=this;
+            return true;
+        }catch(Exception ex){ComboFail(ex.Message);return false;}
+        finally{Monitor.Exit(gate);}
+    }
+    internal void EndOutputLayers(){
+        try{
+            int status=stageLayers(1);
+            LayerStatus=status switch{
+                4=>"ReShade · 仅保护叠加层，缺少游戏 UI 前画面",
+                3=>"ReShade · 特效与界面分层",
+                2=>"ReShade · 已捕获叠加层",
+                1=>"ReShade · 仅收到卫月画面",
+                _=>"ReShade · 缺少画面"
+            };
+            if(status!=0)SubmitOutput();
+        }finally{
+            stageLayers(2);
+            staging=null;
+        }
+    }
     private void LoadUnified(){
+        latencyError=(delegate* unmanaged<nint,uint*,int*,int>)NativeLibrary.GetExport(module,"latencyError");
+        hasLayers=(delegate* unmanaged<nint,int>)NativeLibrary.GetExport(module,"hasLayers");
+        beginLayers=(delegate* unmanaged<nint,nint,int,int>)NativeLibrary.GetExport(module,"beginLayers");
+        stageLayers=(delegate* unmanaged<int,int>)NativeLibrary.GetExport(module,"stageLayers");
         unifiedOpen=(delegate* unmanaged<nint*,nint*,void*,char*,int>)NativeLibrary.GetExport(module,"unifiedOpen");
         intelSubmit=(delegate* unmanaged<nint,void*,float*,int>)NativeLibrary.GetExport(module,"intelSubmit");
         unifiedSubmit=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"unifiedSubmit");
@@ -198,11 +273,15 @@ internal sealed unsafe partial class FrameGeneration
         return true;
     }
     private void CloseCombined(){
+        if(session!=0)retiringIntel=IntelActive;
         IntelActive=false;Combined=false;combinedDeadline=0;showing=Paused=false;
         if(session==0)return;
         afterEval=gotHud=sceneBound=false;
         Flip=false;
         var old=session;
+        hasReShade=false;
+        LayerStatus=HudReport="";
+        hudWindow.Reset();
         session=engine=sessionSource=0;
         Rate="";
         retirementStarted=Environment.TickCount64;
@@ -210,7 +289,8 @@ internal sealed unsafe partial class FrameGeneration
         retiringWorker=new SafeWaitHandle(unifiedCloseAsync(old),true);
     }
     private void ComboFail(string reason){
-        IntelActive=false;Combined=false;
+        if(session==0)IntelActive=false;
+        Combined=false;
         if(Flip){Flip=false;FlipStatus=reason;}
         ComboNote(reason+"，已请求恢复游戏输出");
     }
@@ -286,11 +366,14 @@ internal sealed unsafe partial class FrameGeneration
                     return;
                 }
                 sessionSource=(nint)source;
+                hasReShade=hasLayers(engine)!=0;
+                if(hasReShade)log("ReShade · 已接入特效与叠加层回调");
                 ApplyCadence();
                 combinedSample=now;lastReal=lastGenerated=lastDisplay=0;skipped=slowSamples=0;
                 ComboNote("后台初始化 · 原生画面保持可用");
                 return;
             }
+            if(RecoverXeLL(now))return;
             if(sessionSource!=(nint)source){RestartWindowOutput(now);return;}
             uint* info=stackalloc uint[4]{0,0,0,0};
             int rc=unifiedPoll(session,info);
@@ -327,7 +410,7 @@ internal sealed unsafe partial class FrameGeneration
                 else ComboNote($"已切换 · 启动 {now-requestedAt} ms · 启动期间未插帧 {skipped} 次");
                 Interlocked.Exchange(ref skipped,0);
                 ResetScheduleStats();
-                hudCaptured=submittedInputs=0;
+                hudCaptured=submittedInputs=0;hudWindow.Reset();
                 return;
             }
             if(now-combinedSample>=1000){
@@ -341,9 +424,10 @@ internal sealed unsafe partial class FrameGeneration
                         log($"{FlipStatus} · 额外生成 {info[1]-lastGenerated}");
                     reportPlain=false;
                     combinedSample=now;lastReal=info[0];lastGenerated=info[1];lastDisplay=info[2];
-                    hudCaptured=submittedInputs=0;
+                    hudCaptured=submittedInputs=0;hudWindow.Reset();
                     return;
                 }
+                ReportHud(IntelActive,now);
                 UpdateScheduleStats(missed,locked);
                 Limiter.ObserveWindow(completed,submissions,missed);
                 double k=1000.0/(now-combinedSample);
@@ -351,7 +435,7 @@ internal sealed unsafe partial class FrameGeneration
                 ComboHud=$"输入 {(submittedInputs+missed)*k:F0}  ·  {Rate}  ·  提交 {(info[2]-lastDisplay)*k:F0}/s";
                 ComboStatus=$"{ComboHud} · 跳过 {missed}";
                 if(SeparateHud)ComboStatus+=$" · UI 分离 {hudCaptured}/{submittedInputs}";
-                hudCaptured=submittedInputs=0;
+                hudCaptured=submittedInputs=0;hudWindow.Reset();
                 if(trialRequested || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · XeSS 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')}");
                 // Exclude startup. Compare complete one-second windows only.
                 if(SlowGeneration(lastDisplay!=0&&submissions<completed+missed)){
@@ -372,6 +456,10 @@ internal sealed unsafe partial class FrameGeneration
         }catch(Exception ex){ComboFail(ex.Message);}
     }
     private void SubmitCombined(ImDrawList* list,ImDrawCmd* command){
+        if(staging==this){stageLayers(0);return;}
+        SubmitOutput();
+    }
+    private void SubmitOutput(){
         if(Paused||(!Combined&&!SessionFlip)||disposed)return;
         if(!Monitor.TryEnter(gate)){
             Interlocked.Increment(ref gateSkips);
@@ -387,7 +475,11 @@ internal sealed unsafe partial class FrameGeneration
                 if(captureBusy)busySkips++;
                 Interlocked.Increment(ref skipped);
             }
-            else {submittedInputs++;if(gotHud)hudCaptured++;}
+            else {
+                submittedInputs++;
+                if(gotHud)hudCaptured++;
+                if(SeparateHud&&!PlainFrames)hudWindow.Add(hudProbe,gotHud);
+            }
             captureBusy=false;
         }catch(Exception ex){ComboFail(ex.Message);}
         finally{Monitor.Exit(gate);}

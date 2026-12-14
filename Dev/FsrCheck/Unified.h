@@ -88,6 +88,7 @@ API HRESULT unifiedOpen(UnifiedRef** out,Engine** engine,IDXGISwapChain* source,
         if(FAILED(source->GetDevice(IID_PPV_ARGS(&dev))))return E_NOINTERFACE;
         s.popup=makeComboWindow(s.owner,s.bounds);
         if(!s.popup||SendMessageW(s.popup,WM_NCHITTEST,0,MAKELPARAM(s.bounds.left+4,s.bounds.top+4))!=HTTRANSPARENT)return E_FAIL;
+        s.e->hasLayers=layers::connect(source);
         s.e->useIntel=std::wstring_view(file).ends_with(L"libxess_fg.dll");
         HRESULT result=launchUnified(*handle,dev.Get(),w,h,file);
         if(FAILED(result))return result;

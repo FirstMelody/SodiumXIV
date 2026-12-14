@@ -4,6 +4,10 @@ namespace FramePerfect;
 // before advancing it. A missed update must never cause two waits.
 internal sealed class FrameBoundary
 {
+    internal static bool Matches(ReadOnlySpan<byte> current,ReadOnlySpan<byte> original,byte[]? previous) =>
+        current.Length==original.Length && (current.SequenceEqual(original) ||
+            previous!=null&&current.SequenceEqual(previous));
+
     private int owner, pairs;
     private bool seen, waited;
     internal bool Armed => owner!=0;

@@ -27,6 +27,15 @@ struct AntiProbe final: al2::IAmdExtAntiLagApi{
 static Borderless* output;
 static ID3D11Texture2D* buffer;
 static UINT presents;
+static thread_local ID3D11DeviceContext1* lateContext;
+static thread_local ID3D11RenderTargetView* lateTarget;
+static void simulateLateUi(void*){
+    if(!lateContext)return;
+    D3D11_RECT late{120,120,144,144};
+    float panel[]={1,0,1,1};
+    lateContext->ClearView(lateTarget,panel,&late,1);
+    stageLayers(0);
+}
 static void simulateUiPresent(){
     if(!output)return;
     stage=5;
@@ -215,6 +224,7 @@ int main(int argc,char** argv){
                 pump();
                 if(e->fault)return 71;
                 ctx->ClearRenderTargetView(color.Get(),bg);
+                if(toggleIntel&&e->startLatency(true,false)<0)return 95;
                 int rc=e->capture(z.Get(),v.Get(),W,H,0,0,W,H,false);
                 if(!rc&&unifiedSubmit(e,sc.Get())!=1)return 72;
                 CHECK(sc->Present(0,0));
@@ -232,6 +242,7 @@ int main(int argc,char** argv){
                         pump();
                         ctx->ClearRenderTargetView(color.Get(),bg);
                         int rc=0;
+                        if(toggleIntel&&e->startLatency(!plain,false)<0)return 95;
                         if(plain)rc=unifiedPlain(e,sc.Get());
                         else if(!e->capture(z.Get(),v.Get(),W,H,0,0,W,H,false)){
                             e->saveScene(sc.Get());
@@ -326,6 +337,15 @@ int main(int argc,char** argv){
             CHECK(a->CreateRenderTargetView(low.Get(),nullptr,&sceneTarget));
         }
         const std::string_view mode(argv[1]);
+        const bool offscreen=mode=="offscreen"||mode=="offscreen-intel";
+        const bool hudProbe=mode=="hud-probe"||mode=="hud-probe-intel";
+        bool fx=mode=="layers"||mode=="layers-intel";
+        if(fx&&!layers::connect(sc.Get())){printf("ReShade not registered\n");return 101;}
+        if(fx){
+            auto event=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(GetModuleHandleW(L"dxgi.dll"),"ReShadeRegisterEvent"));
+            if(!event)return 105;
+            event(75,reinterpret_cast<void*>(&simulateLateUi));
+        }
         bool cadenceTest=mode=="cadence"||mode=="cadence40"||mode=="cadence-intel";
         bool bench=mode=="bench"||cadenceTest;
         int periodMs=mode=="cadence40"?25:10;
@@ -339,7 +359,8 @@ int main(int argc,char** argv){
             AntiProbe probe;
             UnifiedSession session;
             auto e=session.e.get();
-            e->useIntel=mode=="intel"||mode=="focus-intel"||mode=="cadence-intel";
+            e->hasLayers=fx;
+            e->useIntel=mode=="offscreen-intel"||mode=="marker-gap"||mode=="hud-probe-intel"||mode=="layers-intel"||mode=="intel"||mode=="focus-intel"||mode=="cadence-intel";
             if(cadenceTest)setCadence(e,profiles[cycle]);
             if(e->useIntel){
                 GetFullPathNameW(L"..\\XeSS\\bin\\libxess_fg.dll",MAX_PATH,path,nullptr);
@@ -348,6 +369,17 @@ int main(int argc,char** argv){
             e->unified=true;e->window=makeComboWindow(window,RECT{0,0,W,H});
             HWND out=e->window;
             e->worker=std::thread([=]{e->run(a.Get(),path,W,H);});
+            ComPtr<ID3D11Texture2D> sceneColor;
+            ComPtr<ID3D11RenderTargetView> sceneView;
+            if(offscreen){
+                D3D11_TEXTURE2D_DESC sd{};back->GetDesc(&sd);
+                sd.Format=cycle==0?DXGI_FORMAT_R8G8B8A8_UNORM:DXGI_FORMAT_B8G8R8A8_UNORM;
+                sd.BindFlags=D3D11_BIND_RENDER_TARGET;sd.MiscFlags=0;
+                CHECK(a->CreateTexture2D(&sd,nullptr,&sceneColor));
+                CHECK(a->CreateRenderTargetView(sceneColor.Get(),nullptr,&sceneView));
+            }
+            int saved=0;
+            int pairs=0,overlays=0;
             int accepted=0,backpressure=0,lastBadge=-1;
             while(!e->initialized&&!e->fault)Sleep(1);
             if(mode=="anti-test"&&e->initialized){
@@ -384,21 +416,46 @@ int main(int argc,char** argv){
                     if(status){printf("spatial failed %d\n",status);return 51;}
                 }
                 if(mode=="anti-test"&&e->startLatency(true,true)<0)return 97;
+                if(mode=="marker-gap"&&i==55){
+                    while(e->busy)Sleep(1);
+                    auto id=e->nextMarker;
+                    if(e->capture(z.Get(),v.Get(),W,H,0,0,W,H,false)!=2||e->nextMarker!=id||e->ready)return 108;
+                    printf("Missing marker skipped at %u, next sleep %u\n",id,id+1);
+                    continue;
+                }
                 if(e->useIntel&&e->startLatency(true,false)<0)return 95;
                 auto rc=e->capture(z.Get(),v.Get(),xe?1280:W,xe?720:H,0,0,W,H,i==180);
                 if(rc<0){printf("failed %d %x phase %d\n",rc,detail(e),stage.load());return 16;}
                 if(rc==0){
-                    if((bench||cycle!=1)&&e->saveScene(sc.Get())!=1)return 17;
-                    if(cadenceTest||cycle!=1){
-                        lastBadge=i;
-                        D3D11_RECT badge{64+i,32,100+i,56};
+                    if(offscreen||bench||cycle!=1){
+                        if(offscreen){
+                            ctx->ClearRenderTargetView(sceneView.Get(),bg);
+                            if(saveOffscreen(e,v.Get())!=-8||saveOffscreen(e,sceneColor.Get())!=1)return 110;
+                        }else if(e->saveScene(sc.Get())!=1)return 17;
+                        saved++;
+                    }
+                    if(offscreen||hudProbe||cadenceTest||cycle!=1){
+                        if(!hudProbe||cycle!=1)lastBadge=i;
+                        D3D11_RECT badge{64+i,fx?432:32,100+i,fx?456:56};
                         float panel[]={.6f,.4f,.2f,1};
                         ctx1->ClearView(color.Get(),panel,&badge,1);
                     }
+                    if(fx){
+                        if(!e->beginLayers(sc.Get(),false,true))return 102;
+                        if(cycle!=2)stageLayers(0);
+                        lateContext=cycle==2?ctx1.Get():nullptr;
+                        lateTarget=color.Get();
+                        CHECK(sc->Present(0,0));
+                        lateContext=nullptr;
+                        auto status=stageLayers(1);
+                        if(cycle==1&&status!=4)return 106;
+                        pairs+=status==3;overlays+=status>=2;
+                    }
                     if(e->enqueue(sc.Get())!=1)return 18;
+                    if(fx)stageLayers(2);
                     accepted++;
                 }else if(rc==2)backpressure++;
-                CHECK(sc->Present(0,0));
+                if(!fx||rc!=0)CHECK(sc->Present(0,0));
                 if(!bench)Sleep(i%7==0?1:10);
                 else {
                     auto goal=benchStart+milliseconds((i+1)*periodMs-(i%4==0?periodMs/2:0));
@@ -410,6 +467,15 @@ int main(int argc,char** argv){
             while((e->busy||e->rendering)&&!e->fault)Sleep(1);
             CloseHandle(timer);
             if(!accepted)return 38;
+            if(offscreen)printf("Offscreen %s %d/%d\n",cycle?"BGRA":"RGBA",saved,accepted);
+            if(hudProbe){
+                printf("HUD scene %d/%d, isolated %d, generated %u, presented %u\n",saved,accepted,int(e->isolated),e->generatedCount.load(),e->displayCount.load());
+                if(saved!=(cycle==1?0:accepted)||e->isolated!=(cycle!=1))return 107;
+            }
+            if(fx){
+                printf("ReShade overlay %d/%d effects %d mask %d\n",overlays,accepted,pairs,int(e->maskReady));
+                if(overlays!=accepted||!e->maskReady||(cycle!=1&&!pairs))return 103;
+            }
             if(lastBadge>=0){
                 D3D11_TEXTURE2D_DESC rd{};e->work[3].image->GetDesc(&rd);
                 rd.BindFlags=rd.MiscFlags=0;rd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;rd.Usage=D3D11_USAGE_STAGING;
@@ -417,13 +483,28 @@ int main(int argc,char** argv){
                 ctx->CopyResource(read.Get(),e->work[3].image.Get());
                 D3D11_MAPPED_SUBRESOURCE mapped{};CHECK(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&mapped));
                 int errors=0;
-                for(int y=0;y<80;y++)for(int x=0;x<500;x++){
+                if(fx){
+                    auto pixel=[&](int x,int y){return (unsigned char*)mapped.pData+y*mapped.RowPitch+x*4;};
+                    auto badge=pixel(72+lastBadge,440);
+                    auto late=pixel(130,130);
+                    printf("badge %d %d %d %d late %d %d %d %d bg alpha %d\n",badge[0],badge[1],badge[2],badge[3],late[0],late[1],late[2],late[3],pixel(710,710)[3]);
+                    if(pixel(710,710)[3]||badge[3]!=255||abs(int(badge[0])-130)>1|| (cycle==2&&(!late[3]||late[0]!=255)))return 104;
+                }
+                for(int y=0;!fx&&y<80;y++)for(int x=0;x<500;x++){
                     auto p=(unsigned char*)mapped.pData+y*mapped.RowPitch+x*4;
                     bool inside=x>=64+lastBadge&&x<100+lastBadge&&y>=32&&y<56;
                     if(inside?(p[0]!=153||p[1]!=102||p[2]!=51||p[3]!=255):p[3]!=0)errors++;
                 }
                 ctx->Unmap(read.Get(),0);
-                printf("UI mask %d/40000 incorrect\n",errors);
+                if(fx){
+                    ctx->CopyResource(read.Get(),e->work[5].image.Get());
+                    CHECK(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&mapped));
+                    auto red=[&](int x,int y){return *((unsigned char*)mapped.pData+y*mapped.RowPitch+x*4);};
+                    printf("clean scene behind badge %d late %d background %d\n",red(72+lastBadge,440),red(130,130),red(710,710));
+                    if(red(72+lastBadge,440)>30||abs(int(red(710,710))-22)>1||red(130,130)>30)errors++;
+                    ctx->Unmap(read.Get(),0);
+                }
+                if(!fx)printf("UI mask %d/40000 incorrect\n",errors);
                 if(errors)return 39;
             }
             std::sort(gpuLatency,gpuLatency+accepted);
@@ -450,6 +531,17 @@ int main(int argc,char** argv){
             if(focus){
                 printf("resumed %d/2 with same worker\n",resumed);
                 ok&=resumed==2;
+            }
+            if(mode=="marker-gap"){
+                // Reproduce the legacy jump only inside this isolated test session.
+                // Do not rely on undocumented rejection behaviour in future SDKs.
+                UINT invalid=e->nextMarker+2;
+                e->nextMarker++;
+                if(e->startLatency(true,false)>=0)e->intel.fail(-4,invalid,-1);
+                e->intel.fail(-6,invalid+1,0);
+                UINT badId{};int badStage{};
+                if(latencyError(e,&badId,&badStage)!=-4||badId!=invalid||badStage!=-1||e->startLatency(true,false)!=-1)return 109;
+                printf("First fault retained: Sleep %u (-4), closing XeFG and XeLL together\n",badId);
             }
             stage=10;release(session.e.release());DestroyWindow(out);
             if(mode=="anti-test"){

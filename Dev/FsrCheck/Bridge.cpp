@@ -62,6 +62,7 @@ static void markTime(int i){
     timings[i]+=duration<double,std::milli>(now-stamp).count();stamp=now;
 }
 #endif
+#include "ReShadeLayers.h"
 #include "IntelFG.h"
 #include <mutex>
 #include "ffx_antilag2_dx12.h"
@@ -108,16 +109,18 @@ struct Engine {
         if(useIntel){
             if(!active){openMarker=0;sampleComplete=false;return 0;}
             if(intel.markerError)return -1;
-            if(busy)return sampleComplete?1:0;
+            // The worker may release its slot between frame start and capture.
+            // Keep one open marker even under backpressure, never synthesize an ID.
             // An input gap (loading/GPose) must not turn into a multi-second
             // simulation sample once the first real frame arrives.
             if(openMarker&&steady_clock::now()-beginTime>milliseconds(250)){
                 openMarker=0;sampleComplete=false;
             }
             if(!openMarker){
-                UINT id=++nextMarker;
+                UINT id=nextMarker+1;
                 int rc=intel.xellSleep(intel.latency,id);
-                if(rc!=XELL_RESULT_SUCCESS){intel.markerError=rc;return -1;}
+                if(rc!=XELL_RESULT_SUCCESS){intel.fail(rc,id,-1);return -1;}
+                nextMarker=id;
                 beginTime=steady_clock::now();
                 intel.mark(id,XELL_SIMULATION_START);
                 openMarker=id;
@@ -181,7 +184,26 @@ struct Engine {
     ComPtr<ID3D12CommandAllocator> allocators[3];
     ComPtr<ID3D12GraphicsCommandList> cmd;
     Surface input[6]; // 0/4 real images, 1 depth, 2 motion, 3 midpoint, 5 pre-HUD scene
-    bool gotScene{},isolated{};
+    bool gotScene{},isolated{},hasLayers{},maskReady{};
+    layers::Mask maskFx;
+    ID3D11Texture2D* firstSlot{};
+    bool beginLayers(IDXGISwapChain* sc,bool plain,bool protect){
+        if(!hasLayers||!initialized||busy||(!plain&&!ready)||!sc||layers::current.back)return false;
+        ComPtr<ID3D11Texture2D> back;
+        if(FAILED(sc->GetBuffer(0,IID_PPV_ARGS(&back))))return false;
+        D3D11_TEXTURE2D_DESC d{};back->GetDesc(&d);
+        if(d.Width!=W||d.Height!=H||d.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||d.SampleDesc.Count!=1)return false;
+        auto& s=layers::current;
+        s.context=ctx;s.back=back;s.finalImage=input[0].image;
+        if(!plain&&protect&&!gotScene&&maskReady){
+            // No pre-game-HUD pass was observed. Still protect later overlays,
+            // but never count this partial snapshot as a game HUD capture.
+            ctx->CopyResource(input[5].image.Get(),back.Get());
+            gotScene=s.partial=true;
+        }
+        if(!plain&&gotScene&&maskReady){s.before=maskFx.before;s.after=maskFx.after;}
+        return true;
+    }
     UINT64 frame{},submitted{};
     steady_clock::time_point last{};
     bool ready{},reset=true;
@@ -268,6 +290,12 @@ struct Engine {
             D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
             srv.Format=DXGI_FORMAT_R24_UNORM_X8_TYPELESS;srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;srv.Texture2D.MipLevels=1;
             CHECK(a->CreateShaderResourceView(depth.Get(),&srv,&view));
+            const char unpackSource[]=R"(Texture2D<float4> s:register(t0);
+                RWTexture2D<unorm float4> d:register(u0);
+                [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){d[p.xy]=s[p.xy];})";
+            ComPtr<ID3DBlob> unpackCode;
+            if(SUCCEEDED(D3DCompile(unpackSource,sizeof(unpackSource)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&unpackCode,nullptr)))
+                a->CreateComputeShader(unpackCode->GetBufferPointer(),unpackCode->GetBufferSize(),nullptr,&unpack);
             const char shader[]=R"(Texture2D<float> src : register(t0);
                 RWTexture2D<float> dst : register(u0);
                 [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){dst[p.xy]=src.Load(int3(p.xy,0));})";
@@ -308,6 +336,8 @@ struct Engine {
                     deferred->Dispatch((W+7)/8,(H+7)/8,1);
                     CHECK(deferred->FinishCommandList(FALSE,&surfaces[0].overlay));
                 }
+                firstSlot=input[0].image.Get();
+                if(hasLayers)maskReady=maskFx.init(a.Get(),input,work);
                 return 0;
             }
             // Keep the interpolated scene wherever the game did not draw the HUD.
@@ -402,6 +432,9 @@ struct Engine {
         ComPtr<ID3D11Device> device;v->GetDevice(&device);
         if(device.Get()!=a.Get())return -__LINE__;
         if(useIntel){queuedMarker=0;queuedBegin={};}
+        // Only IDs accepted by XeLL may reach TagFrameConstants / SetPresentId.
+        // A lost framework callback costs one input, not the rest of the session.
+        if(useIntel&&(!openMarker||intel.markerError)){ready=false;skipped=true;return 2;}
         if(useIntel&&openMarker){
             std::unique_lock lock(latencyLifetime,std::try_to_lock);
             if(!lock||!initialized||fault||stopping)return 1;
@@ -419,14 +452,72 @@ struct Engine {
         gotScene=false;
         ready=true;return 0;
     }
-    int saveScene(IDXGISwapChain* sc){
-        if(!ready||gotScene||!sc)return 0;
-        ComPtr<ID3D11Texture2D> color;
-        if(FAILED(sc->GetBuffer(0,IID_PPV_ARGS(&color))))return 0;
-        D3D11_TEXTURE2D_DESC desc{};color->GetDesc(&desc);
-        if(desc.Width!=W||desc.Height!=H||desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||desc.SampleDesc.Count!=1)return 0;
+    // The game's 0x1450 label is not a DXGI format. Inspect the resource.
+    // Copy RGBA directly. For BGRA, read a private copy through an UNORM view
+    // to swizzle channels without gamma conversion or retaining game resources.
+    ComPtr<ID3D11ComputeShader> unpack;
+    ComPtr<ID3D11Texture2D> bgraCopy;
+    ComPtr<ID3D11CommandList> bgraList[2];
+    bool prepareBgra(){
+        D3D11_TEXTURE2D_DESC d{};input[5].image->GetDesc(&d);
+        d.MiscFlags=0;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        ComPtr<ID3D11ShaderResourceView> source;
+        if(!unpack||FAILED(a->CreateTexture2D(&d,nullptr,&bgraCopy))||
+           FAILED(a->CreateShaderResourceView(bgraCopy.Get(),nullptr,&source)))return false;
+        for(int i=0;i<(unified?2:1);i++){
+            auto& target=i?work[5]:input[5];
+            deferred->CSSetShader(unpack.Get(),nullptr,0);
+            deferred->CSSetShaderResources(0,1,source.GetAddressOf());
+            deferred->CSSetUnorderedAccessViews(0,1,target.uav.GetAddressOf(),nullptr);
+            deferred->Dispatch((W+7)/8,(H+7)/8,1);
+            if(FAILED(deferred->FinishCommandList(FALSE,&bgraList[i])))return false;
+        }
+        return true;
+    }
+    bool attemptedBgra{},bgraReady{};
+    int saveOffscreen(ID3D11Texture2D* color){
+        if(!ready)return -1;
+        if(gotScene)return -2;
+        if(!color)return -3;
+        D3D11_TEXTURE2D_DESC d{};color->GetDesc(&d);
+        if(d.Width!=W||d.Height!=H||d.ArraySize!=1||d.MipLevels!=1||d.SampleDesc.Count!=1)return -4;
         ComPtr<ID3D11Device> dev;color->GetDevice(&dev);
-        if(dev.Get()!=a.Get())return 0;
+        if(dev.Get()!=a.Get())return -5;
+        switch(d.Format){
+        case DXGI_FORMAT_R8G8B8A8_UNORM:
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+            ctx->CopyResource(input[5].image.Get(),color);
+            break;
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+            if(!attemptedBgra){
+                attemptedBgra=true;
+                bgraFirst=input[5].image.Get();
+                bgraReady=prepareBgra();
+            }
+            if(!bgraReady)return -9;
+            ctx->CopyResource(bgraCopy.Get(),color);
+            ctx->ExecuteCommandList(bgraList[bgraFirst!=input[5].image.Get()].Get(),TRUE);
+            break;
+        default:return -8;
+        }
+        gotScene=true;
+        return 1;
+    }
+    ID3D11Texture2D* bgraFirst{};
+    int saveScene(IDXGISwapChain* sc){
+        if(!ready)return -1;
+        if(gotScene)return -2;
+        if(!sc)return -3;
+        ComPtr<ID3D11Texture2D> color;
+        if(FAILED(sc->GetBuffer(0,IID_PPV_ARGS(&color))))return -3;
+        D3D11_TEXTURE2D_DESC desc{};color->GetDesc(&desc);
+        if(desc.Width!=W||desc.Height!=H||desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||desc.SampleDesc.Count!=1)return -4;
+        ComPtr<ID3D11Device> dev;color->GetDevice(&dev);
+        if(dev.Get()!=a.Get())return -5;
         ctx->CopyResource(input[5].image.Get(),color.Get());
         gotScene=true;
         return 1;
@@ -539,13 +630,17 @@ struct Engine {
         }else if(!ready)return 0;
         if(useIntel){
             if(plain){openMarker=queuedMarker=0;}
-            else if(!queuedMarker)queuedMarker=++nextMarker;
+            else if(!queuedMarker||intel.markerError){ready=false;skipped=true;return 0;}
         }
         queuedPlain=plain;
         ready=false;
         if(busy||!unified||!sc)return -__LINE__;
+        auto& s=layers::current;
+        const bool staged=s.captured&&s.finalImage.Get()==input[0].image.Get();
+        if(s.back&&!staged){skipped=true;return 0;}
         ComPtr<ID3D11Texture2D> image;
-        CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&image)));
+        if(staged)image=s.back;
+        else CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&image)));
         D3D11_TEXTURE2D_DESC desc{};image->GetDesc(&desc);
         // ResizeBuffers can precede the owner thread's next geometry poll.
         if(desc.Width!=W||desc.Height!=H){skipped=true;return 0;}
@@ -556,8 +651,11 @@ struct Engine {
         dt=duration<float,std::milli>(now-last).count();last=now;
         reset|=dt>100||isolated!=gotScene;
         isolated=gotScene;
-        ctx->CopyResource(input[0].image.Get(),image.Get());
-        if(isolated)ctx->ExecuteCommandList(input[0].overlay.Get(),TRUE);
+        if(!staged)ctx->CopyResource(input[0].image.Get(),image.Get());
+        if(isolated&&staged&&s.pair&&maskReady){
+            ctx->CopyResource(maskFx.scene.Get(),input[5].image.Get());
+            ctx->ExecuteCommandList(maskFx.dispatch[firstSlot!=input[0].image.Get()].Get(),TRUE);
+        }else if(isolated)ctx->ExecuteCommandList(input[0].overlay.Get(),TRUE);
         queuedAt=steady_clock::now();
 #ifdef FPCN_COMBO_TEST
         enqueued[(frame+1)%512]=queuedAt;
@@ -860,6 +958,23 @@ struct Engine {
     }
 };
 #define API extern "C" __declspec(dllexport)
+API int hasLayers(Engine* e){return e&&e->hasLayers;}
+API int beginLayers(Engine* e,IDXGISwapChain* sc,int flags){
+    return e&&e->beginLayers(sc,(flags&1)!=0,(flags&2)!=0);
+}
+API int stageLayers(int operation){
+    auto& s=layers::current;
+    if(operation==2){s={};return 0;}
+    if(!s.back)return 0;
+    if(operation==0)s.copy();
+    return s.overlay?(s.partial?4:s.pair?3:2):s.captured?1:0;
+}
+API int latencyError(Engine* e,UINT* id,int* stage){
+    if(!e||!e->useIntel||!id||!stage)return 0;
+    int code=e->intel.markerError.load();
+    if(code){*id=e->intel.errorId;*stage=e->intel.errorStage;}
+    return code;
+}
 API int latencyStart(Engine* e,int active,int amd,UINT* us){
     if(!e||!us)return 0;
     *us=e->submitUs;
@@ -888,6 +1003,9 @@ API int capture(Engine** ptr,const wchar_t* path,ID3D11Texture2D* z,ID3D11Textur
         }
         return (*ptr)->capture(z,v,w,h,x,y,mx,my,cut!=0);
     } catch(...){return -__LINE__;}
+}
+API int saveOffscreen(Engine* e,ID3D11Texture2D* texture){
+    try{return e?e->saveOffscreen(texture):-1;}catch(...){return -9;}
 }
 API int saveScene(Engine* e,IDXGISwapChain* sc){
     try{return e?e->saveScene(sc):0;}catch(...){return 0;}

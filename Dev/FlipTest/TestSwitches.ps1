@@ -35,6 +35,11 @@ foreach($mode in [Enum]::GetValues($modeType)){
     if($effective.Invoke($null,@($mode,$false)) -ne $mode){throw 'Reflex preference was lost'}
 }
 'PASS: XeLL exclusivity and Reflex preference'
+$recover=$type.GetMethod('XeLLRecovery',$static)
+if($recover.Invoke($null,@($false,$false)).ToString() -ne 'IntelFlip' -or
+   $recover.Invoke($null,@($true,$true)).ToString() -ne 'FsrFlip' -or
+   $recover.Invoke($null,@($true,$false)).ToString() -ne 'Native'){throw 'XeLL recovery loop'}
+'PASS: one XeLL retry then available backend or native'
 $identify=$type.GetMethod('IsRtx',$static)
 $choose=$type.GetMethod('ChooseXe',$static)
 foreach($case in @(@(0x10de,'NVIDIA GeForce RTX 3070 Laptop GPU',$true),@(0x10de,'NVIDIA GeForce GTX 1080',$false),@(0x1002,'AMD Radeon RX 7800 XT',$false),@(0x8086,'Intel Arc A770',$false))){

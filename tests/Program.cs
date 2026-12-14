@@ -5,6 +5,37 @@ static void Check(bool ok,string reason)
     if(!ok)throw new InvalidOperationException(reason);
 }
 
+var offscreen=new SceneTarget();
+Check(!offscreen.Match(1,false,true,false,false),"scene color");
+Check(!offscreen.Match(2,false,false,false,false),"small target");
+Check(!offscreen.Match(1,false,true,false,false),"full size again");
+Check(!offscreen.Match(1,false,true,true,false),"foreign depth");
+Check(!offscreen.Match(3,false,true,true,true),"wrong color");
+Check(offscreen.Match(1,false,true,true,true),"offscreen with swap depth");
+offscreen=default;
+Check(!offscreen.Match(1,false,true,true,true),"new frame must rearm");
+offscreen.Match(1,false,true,false,false);
+offscreen.Match(2,true,true,false,false);
+Check(!offscreen.Match(1,false,true,true,true),"direct path priority");
+Console.WriteLine("PASS offscreen target ordering, depth and frame identity");
+var hudWindow=new HudWindow();
+var hudProbe=new HudProbe{Armed=true,Scene=default,Offscreen=false};
+Check(hudProbe.Reason=="超分后无目标切换","no command");
+hudProbe.Target(true,true,false);
+for(int i=0;i<99;i++)hudWindow.Add(hudProbe,false);
+var hudText=hudWindow.Finish();
+Check(hudText.Contains("0/99")&&hudText.Contains("颜色 99 / 匹配 0")&&hudText.Contains("颜色后未绑定同目标深度"),"missing depth diagnosis");
+hudProbe.Target(true,true,true);
+hudProbe.Result=-4;
+hudWindow.Add(hudProbe,false);
+Check(hudWindow.Finish().Contains("尺寸或格式不匹配"),"native rejection");
+hudProbe.Result=1;
+hudWindow.Add(hudProbe,true);
+Check(hudWindow.Finish()=="游戏 UI 前底图 1/1"&&hudWindow.Finish()=="","no stale HUD samples");
+Console.WriteLine("PASS HUD target sequence, failed copy, 0/99 and recovery");
+Check(FrameBoundary.Matches([1,2],[1,2],null),"native entry");
+Check(FrameBoundary.Matches([3,4],[1,2],[3,4]),"disabled entry after reload");
+Check(!FrameBoundary.Matches([3,5],[1,2],[3,4]),"unknown hook must not match");
 var routing=new FrameBoundary();
 Check(routing.Update(1,true),"first frame");
 for(int i=0;i<10000;i++){

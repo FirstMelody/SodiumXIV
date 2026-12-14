@@ -96,6 +96,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
     private void BindBridge()
     {
         capture=(delegate* unmanaged<nint*,char*,void*,void*,uint,uint,float,float,float,float,int,int>)NativeLibrary.GetExport(module,"capture");
+        saveOffscreen=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"saveOffscreen");
         saveScene=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"saveScene");
         present=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"presentPair");
         detail=(delegate* unmanaged<nint,uint>)NativeLibrary.GetExport(module,"detail");
@@ -133,6 +134,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(first&&engine!=0)ApplyCadence();
             captureBusy=Combined&&rc==2;
             afterEval=rc==0 && SeparateHud && targetHook?.IsEnabled==true;
+            hudProbe=new HudProbe{Armed=afterEval};
             sceneBound=gotHud=false;
             if(!first&&!Combined)captureTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(rc<0)Fail($"输入 {rc} / 0x{detail(engine):X8}");
@@ -168,6 +170,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(sample==0){
                 sample=now;
                 inputs=extra=hudFrames=skippedInputs=0;
+                hudWindow.Reset();
                 captureTicks=presentTicks=sleepTicks=originalTicks=0;
                 draws=0;
                 if(rc==2&&++total==1)Note(gotHud?"插帧中 · UI 已分离":"插帧中 · UI 未分离");
@@ -176,10 +179,12 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             }
             inputs++;
             if(rc==0)skippedInputs++;
+            if(SeparateHud&&rc!=0)hudWindow.Add(hudProbe,gotHud);
             if(gotHud&&rc!=0)hudFrames++;
             gotHud=false;
             if(rc==2){extra++;if(++total==1)Note(hudFrames>0?"插帧中 · UI 已分离":"插帧中 · UI 未分离");}
             if(now-sample>=1000){
+                ReportHud(false,now);
                 int accepted=inputs-skippedInputs;
                 Limiter.ObserveWindow(accepted,accepted+extra,skippedInputs);
                 Rate=$"FG +{extra*1000.0/(now-sample):F0}/s";
@@ -192,6 +197,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
                 if(trialEnd!=0||total==extra)log($"FSR FG · {Status} · 原提交 {originalTicks*scale:F2} · Reflex {sleepTicks*scale:F2} · UI {draws}");
                 sample=now;
                 inputs=extra=hudFrames=skippedInputs=0;
+                hudWindow.Reset();
                 captureTicks=presentTicks=sleepTicks=originalTicks=0;
                 draws=0;
             }

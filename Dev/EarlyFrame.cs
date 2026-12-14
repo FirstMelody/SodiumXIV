@@ -17,6 +17,11 @@ internal sealed partial class FramePacing
         !loopLive ? "等待位置 · 框架更新（兼容模式）" :
         boundary.Active ? "等待位置 · 消息分发前" : "等待位置 · 框架更新（校验帧顺序中）";
 
+    // A disabled Reloaded.Hooks entry can remain installed until process exit.
+    // Keep only bytes observed immediately after our own hook was created in
+    // its disabled state. Do not retain the old assembly, hook or delegates.
+    private static string LoopKey(nint address)=>$"SodiumXIV.FrameLoop.v1.{address:X}";
+
     private unsafe void ProbeLoop()
     {
         probed=true;
@@ -24,13 +29,16 @@ internal sealed partial class FramePacing
             ReadOnlySpan<byte> entry=[0x40,0x53,0x48,0x83,0xec,0x60,0x48,0x89,0x6c,0x24,0x70,0x48,0x8d,0x4c,0x24,0x30];
             ReadOnlySpan<byte> tick=[0x48,0x8b,0x01,0xff,0x50,0x20,0x33,0xc9,0x0f,0xb6,0xd8,0xff,0x15];
             if(!Plugin.SigScanner.TryScanText(LoopSignature,out var address) ||
-               !new ReadOnlySpan<byte>((void*)address,entry.Length).SequenceEqual(entry) ||
+               !FrameBoundary.Matches(new ReadOnlySpan<byte>((void*)address,entry.Length),entry,
+                   AppDomain.CurrentDomain.GetData(LoopKey(address)) as byte[]) ||
                !new ReadOnlySpan<byte>((void*)(address+0x16f),tick.Length).SequenceEqual(tick)){
                 log.Warn("Frame loop mismatch, keeping framework timing");
                 return;
             }
             loopHook=Plugin.GameInterop.HookFromAddress<LoopDelegate>(address,LoopDetour);
+            var disabledEntry=new ReadOnlySpan<byte>((void*)address,entry.Length).ToArray();
             loopHook.Enable();
+            AppDomain.CurrentDomain.SetData(LoopKey(address),disabledEntry);
             loopLive=true;
             log.Info("Frame loop timing probe enabled");
         }catch(Exception ex){log.Warn($"Frame loop unavailable: {ex.Message}");}

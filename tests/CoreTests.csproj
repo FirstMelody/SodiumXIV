@@ -7,6 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="CleanWindow/**/*.cs" />
-    <Compile Include="../Dev/FrameBoundary.cs;../Dev/PresentHistory.cs;../Dev/CallbackLifetime.cs;../FileLog.cs" />
+    <Compile Include="../Dev/HudProbe.cs;../Dev/FrameBoundary.cs;../Dev/PresentHistory.cs;../Dev/CallbackLifetime.cs;../FileLog.cs" />
   </ItemGroup>
 </Project>
