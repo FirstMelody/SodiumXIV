@@ -62,9 +62,15 @@ static void markTime(int i){
     timings[i]+=duration<double,std::milli>(now-stamp).count();stamp=now;
 }
 #endif
+// ReShade lists an add-on by its exported NAME/DESCRIPTION instead of the (hash) file name.
+extern "C" __declspec(dllexport) const char* NAME="SodiumXIV";
+extern "C" __declspec(dllexport) const char* DESCRIPTION="SodiumXIV frame generation: separates ReShade effects from the game UI.";
 #include "ReShadeLayers.h"
 #include "IntelFG.h"
 #include <mutex>
+struct Engine;
+static std::mutex fxLock; // guards fxEngine for ReShade mid-frame callbacks
+static Engine* fxEngine{};
 #include "ffx_antilag2_dx12.h"
 namespace al2=AMD::AntiLag2DX12;
 // GPUOpen AntiLag2-SDK 390aa4a8, FSR swap chain frame classification.
@@ -209,6 +215,72 @@ struct Engine {
     bool ready{},reset=true;
     UINT rw{},rh{};
     float jx{},jy{},mx{},my{};
+    // The in-game brightness setting (other than 50) is applied in the final copy to the
+    // back buffer, after the pre-HUD snapshot: measured out=in^1.082 at brightness 30.
+    // Estimate the curve from the frame itself about once a second and undo it before
+    // comparing, so a uniform colour change is not mistaken for HUD.
+    ComPtr<ID3D11Buffer> maskParams;
+    ComPtr<ID3D11Texture2D> curveStage[2];
+    UINT64 curveFrame{};
+    float curve[3]{1,1,1};
+    void updateCurve(ID3D11Texture2D* scene,ID3D11Texture2D* back){
+        if(!maskParams||!scene||!back)return;
+        if(!curveStage[0]){
+            D3D11_TEXTURE2D_DESC d{};input[5].image->GetDesc(&d);
+            d.BindFlags=0;d.MiscFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            for(auto& t:curveStage)if(FAILED(a->CreateTexture2D(&d,nullptr,&t)))return;
+        }
+        if(curveFrame&&frame>=curveFrame+4){
+            D3D11_MAPPED_SUBRESOURCE m[2]{};
+            if(FAILED(ctx->Map(curveStage[0].Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m[0])))return;
+            if(FAILED(ctx->Map(curveStage[1].Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m[1]))){ctx->Unmap(curveStage[0].Get(),0);return;}
+            // Per channel: median of ln(back)/ln(scene) over mid-tones. HUD pixels are outliers.
+            std::vector<UINT> hist(3*1000);
+            UINT n[3]{};
+            for(UINT y=0;y<H;y+=4){
+                auto s=static_cast<const BYTE*>(m[0].pData)+size_t(y)*m[0].RowPitch;
+                auto b=static_cast<const BYTE*>(m[1].pData)+size_t(y)*m[1].RowPitch;
+                for(UINT x=0;x<W;x+=4)for(int c=0;c<3;c++){
+                    const int sv=s[x*4+c],bv=b[x*4+c];
+                    if(sv<32||sv>224||bv<2||bv>253)continue;
+                    const int bin=int((logf(bv/255.f)/logf(sv/255.f)-.6f)*1000.f);
+                    if(bin<0||bin>=1000)continue;
+                    hist[c*1000+bin]++;n[c]++;
+                }
+            }
+            float est[3]{};bool ok=true;
+            for(int c=0;c<3&&ok;c++){
+                if(n[c]<2000){ok=false;break;}
+                UINT acc=0,i=0;
+                for(;i<1000;i++){acc+=hist[c*1000+i];if(acc*2>=n[c])break;}
+                est[c]=.6f+(i+.5f)/1000.f;
+            }
+            // Accept only when most of the frame follows the fitted curve.
+            UINT agree=0,total=0;
+            if(ok)for(UINT y=0;y<H;y+=8){
+                auto s=static_cast<const BYTE*>(m[0].pData)+size_t(y)*m[0].RowPitch;
+                auto b=static_cast<const BYTE*>(m[1].pData)+size_t(y)*m[1].RowPitch;
+                for(UINT x=0;x<W;x+=8){
+                    total++;bool hit=true;
+                    for(int c=0;c<3;c++)if(fabsf(powf(s[x*4+c]/255.f,est[c])*255.f-b[x*4+c])>2.5f)hit=false;
+                    if(hit)agree++;
+                }
+            }
+            ctx->Unmap(curveStage[0].Get(),0);ctx->Unmap(curveStage[1].Get(),0);
+            curveFrame=0;
+            if(ok&&total&&agree*10>=total*3&&
+               (fabsf(est[0]-curve[0])>.002f||fabsf(est[1]-curve[1])>.002f||fabsf(est[2]-curve[2])>.002f)){
+                for(int c=0;c<3;c++)curve[c]=est[c];
+                const float k[4]{curve[0],curve[1],curve[2],2.5f/255};
+                ctx->UpdateSubresource(maskParams.Get(),0,nullptr,k,0,0);
+            }
+        }
+        if(!curveFrame&&frame%60==0){
+            ctx->CopyResource(curveStage[0].Get(),scene);
+            ctx->CopyResource(curveStage[1].Get(),back);
+            curveFrame=frame?frame:1;
+        }
+    }
     bool wait(UINT64 value){
         if(!value || (unified?displayFence:fence)->GetCompletedValue()>=value)return true;
         auto start=GetTickCount64();
@@ -222,6 +294,7 @@ struct Engine {
         for(auto h:{wake,completed,timer})if(h)CloseHandle(h);
     }
     void cleanup(){
+        {std::lock_guard fx(fxLock);if(fxEngine==this)fxEngine=nullptr;}
         std::lock_guard lock(latencyLifetime);
         initialized=false;
         if(model){
@@ -314,13 +387,20 @@ struct Engine {
             if(unified){
                 // Extract changed pixels before interpolation, including translucent panels.
                 // Store the final composited colour exactly; unchanged pixels stay transparent.
+                {
+                    D3D11_BUFFER_DESC bd{};bd.ByteWidth=16;bd.Usage=D3D11_USAGE_DEFAULT;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+                    const float k[4]{1,1,1,2.5f/255};
+                    D3D11_SUBRESOURCE_DATA sd{k};
+                    CHECK(a->CreateBuffer(&bd,&sd,&maskParams));
+                }
                 const char mask[]=R"(
+                    cbuffer P:register(b0){float4 k;};
                     Texture2D<float4> scene:register(t0);
                     Texture2D<float4> finalColor:register(t1);
                     RWTexture2D<unorm float4> ui:register(u0);
                     [numthreads(8,8,1)] void main(uint3 id:SV_DispatchThreadID){
-                        float3 a=scene[id.xy].rgb,b=finalColor[id.xy].rgb;
-                        ui[id.xy]=any(abs(a-b)>0.5/255.0)?float4(b,1):float4(0,0,0,0);
+                        float3 a=pow(saturate(scene[id.xy].rgb),k.rgb),b=finalColor[id.xy].rgb;
+                        ui[id.xy]=any(abs(a-b)>k.w)?float4(b,1):float4(0,0,0,0);
                     })";
                 ComPtr<ID3DBlob> codeMask;ComPtr<ID3D11ComputeShader> extract;
                 CHECK(D3DCompile(mask,sizeof(mask)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&codeMask,nullptr));
@@ -331,13 +411,14 @@ struct Engine {
                     CHECK(a->CreateShaderResourceView(surfaces[0].image.Get(),nullptr,&finalColor));
                     ID3D11ShaderResourceView* views[]={scene.Get(),finalColor.Get()};
                     deferred->CSSetShader(extract.Get(),nullptr,0);
+                    deferred->CSSetConstantBuffers(0,1,maskParams.GetAddressOf());
                     deferred->CSSetShaderResources(0,2,views);
                     deferred->CSSetUnorderedAccessViews(0,1,surfaces[3].uav.GetAddressOf(),nullptr);
                     deferred->Dispatch((W+7)/8,(H+7)/8,1);
                     CHECK(deferred->FinishCommandList(FALSE,&surfaces[0].overlay));
                 }
                 firstSlot=input[0].image.Get();
-                if(hasLayers)maskReady=maskFx.init(a.Get(),input,work);
+                if(hasLayers)maskReady=maskFx.init(a.Get(),input,work,maskParams.Get());
                 return 0;
             }
             // Keep the interpolated scene wherever the game did not draw the HUD.
@@ -449,7 +530,8 @@ struct Engine {
         if(vd.Width==W&&vd.Height==H)ctx->CopyResource(input[2].image.Get(),v);
         else ctx->CopySubresourceRegion(input[2].image.Get(),0,0,0,0,v,0,&area);
         ctx->ExecuteCommandList(convert.Get(),TRUE);
-        gotScene=false;
+        gotScene=false;sceneSource=nullptr;
+        {std::lock_guard fx(fxLock);fxEngine=this;}
         ready=true;return 0;
     }
     // The game's 0x1450 label is not a DXGI format. Inspect the resource.
@@ -476,10 +558,25 @@ struct Engine {
         return true;
     }
     bool attemptedBgra{},bgraReady{};
+    // This frame's pre-HUD snapshot source; only marks that a snapshot was taken.
+    ID3D11Texture2D* sceneSource{};
+    // ReShade finished mid-frame effects (Shader Toggler "before UI") on a full-size target
+    // after this frame's snapshot. That target now holds the scene the HUD is drawn over.
+    void afterLateEffects(ID3D11View* view){
+        if(!ready||!gotScene||!sceneSource||!view)return;
+        ComPtr<ID3D11Resource> res;view->GetResource(&res);
+        ComPtr<ID3D11Texture2D> tex;
+        if(!res||FAILED(res.As(&tex)))return;
+        D3D11_TEXTURE2D_DESC d{};tex->GetDesc(&d);
+        if(d.Width!=W||d.Height!=H||d.SampleDesc.Count!=1||d.ArraySize!=1)return;
+        gotScene=false;
+        if(saveOffscreen(tex.Get())!=1)gotScene=true;
+    }
     int saveOffscreen(ID3D11Texture2D* color){
         if(!ready)return -1;
         if(gotScene)return -2;
         if(!color)return -3;
+        sceneSource=color;
         D3D11_TEXTURE2D_DESC d{};color->GetDesc(&d);
         if(d.Width!=W||d.Height!=H||d.ArraySize!=1||d.MipLevels!=1||d.SampleDesc.Count!=1)return -4;
         ComPtr<ID3D11Device> dev;color->GetDevice(&dev);
@@ -519,6 +616,8 @@ struct Engine {
         ComPtr<ID3D11Device> dev;color->GetDevice(&dev);
         if(dev.Get()!=a.Get())return -5;
         ctx->CopyResource(input[5].image.Get(),color.Get());
+        // At brightness 50 the scene and HUD are drawn straight onto the back buffer.
+        sceneSource=color.Get();
         gotScene=true;
         return 1;
     }
@@ -655,7 +754,11 @@ struct Engine {
         if(isolated&&staged&&s.pair&&maskReady){
             ctx->CopyResource(maskFx.scene.Get(),input[5].image.Get());
             ctx->ExecuteCommandList(maskFx.dispatch[firstSlot!=input[0].image.Get()].Get(),TRUE);
-        }else if(isolated)ctx->ExecuteCommandList(input[0].overlay.Get(),TRUE);
+            updateCurve(maskFx.scene.Get(),maskFx.before.Get());
+        }else if(isolated){
+            ctx->ExecuteCommandList(input[0].overlay.Get(),TRUE);
+            updateCurve(input[5].image.Get(),input[0].image.Get());
+        }
         queuedAt=steady_clock::now();
 #ifdef FPCN_COMBO_TEST
         enqueued[(frame+1)%512]=queuedAt;
@@ -957,6 +1060,11 @@ struct Engine {
         cleanup();phase=6;
     }
 };
+static void onLateEffects(UINT64 rtv){
+    std::lock_guard fx(fxLock);
+    if(fxEngine&&rtv)fxEngine->afterLateEffects(reinterpret_cast<ID3D11View*>(rtv));
+}
+static const bool lateEffectsHooked=(layers::lateEffects=&onLateEffects,true);
 #define API extern "C" __declspec(dllexport)
 API int hasLayers(Engine* e){return e&&e->hasLayers;}
 API int beginLayers(Engine* e,IDXGISwapChain* sc,int flags){
