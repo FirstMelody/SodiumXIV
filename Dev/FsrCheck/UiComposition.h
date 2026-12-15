@@ -1,4 +1,5 @@
 #pragma once
+#include "UiHealth.h"
 namespace layers {
 // Straight-alpha FSR UI. Choose the least additional opacity needed to
 // reproduce the final RGB without clipping even after colour grading.
@@ -190,8 +191,9 @@ struct UiCompositor {
             firstSlot=input[0].image.Get();
             if(hasLayers){
                 maskReady=maskFx.init(device,input,work,maskParams.Get(),nullptr);
-                if(maskReady)coverage.init(device,maskFx.scene.Get(),maskFx.before.Get(),maskParams.Get());
             }
+            if(!coverage.init(device,input,work,maskParams.Get(),maskReady?maskFx.scene.Get():nullptr,
+                              maskReady?maskFx.before.Get():nullptr))coverage={};
             return 0;
         }
         // Keep the interpolated scene wherever the game did not draw the HUD.

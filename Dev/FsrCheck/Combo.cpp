@@ -66,6 +66,16 @@ int main(int argc,char** argv){
         for(int valid=1;valid<=8;valid++)if(gate.passthrough(true)!=(valid<8))return 161;
         gate.active=false;
         if(gate.passthrough(false))return 162;
+        layers::UiHealth health;
+        const layers::UiStats invalid{300,5,20,0};
+        health.observe(invalid,false);health.observe(invalid,false);
+        if(!health.binary||health.unsafe)return 166;
+        health.observe(invalid,false);health.observe(invalid,false);
+        if(!health.unsafe)return 167;
+        for(int sample=0;sample<5;++sample)health.observe({},false);
+        if(health.binary||health.unsafe)return 168;
+        for(int sample=0;sample<4;++sample)health.observe(sample%2?layers::UiStats{}:invalid,false);
+        if(!health.periodic||!health.unsafe)return 169;
         for(int fps:{30,60,90,120,144,240,360,480}){
             const float interval=1000.f/fps;
             SubmitBudget budget;
@@ -646,7 +656,7 @@ int main(int argc,char** argv){
                 printf("ReShade overlay %d/%d effects %d mask %d\n",overlays,accepted,pairs,int(e->compositor.maskReady));
                 if(!replay&&(e->uiT||e->compositor.maskFx.gameEnd||e->compositor.maskFx.uiBg||e->replayReady.load()))return 156;
                 if(replay&&e->replayReady!=1)return 157;
-                if(overlays!=accepted||!e->compositor.coverage.list||!e->compositor.maskReady||(cycle!=1&&!pairs))return 103;
+                if(overlays!=accepted||!e->compositor.coverage.lists[1][0]||!e->compositor.maskReady||(cycle!=1&&!pairs))return 103;
             }
             if(dualTest){
                 printf("AMD dual %u separate %u full %u accepted %d\n",e->dualFrames,e->surfaceFrames,e->wholeFrames,accepted);

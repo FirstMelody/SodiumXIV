@@ -284,22 +284,30 @@ struct Engine {
     bool gotScene{},isolated{},hasLayers{},sceneInMask{};
     layers::UiCompositor compositor;
     layers::Protection protection;
-    void sampleCoverage(){
+    layers::UiHealth health;
+    std::atomic<UINT64> sampleStats{};
+    void sampleCoverage(bool paired,bool native){
         auto& coverage=compositor.coverage;
-        if(!coverage.list)return;
+        auto& list=coverage.lists[paired][compositor.firstSlot!=input[0].image.Get()];
+        if(!list)return;
+        if(coverage.paired!=paired){coverage.due=coverage.next=0;health={};}
         if(coverage.due){
             if(frame<coverage.due)return;
             D3D11_MAPPED_SUBRESOURCE m{};
             if(FAILED(ctx->Map(coverage.read.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m)))return;
-            const UINT hits=*static_cast<const UINT*>(m.pData);
+            const auto stats=*static_cast<const layers::UiStats*>(m.pData);
             ctx->Unmap(coverage.read.Get(),0);
-            uiDiffTick(hits/2304.f);
+            if(paired)uiDiffTick(stats.changed/2304.f);
+            health.observe(stats,coverage.native);
+            sampleStats=UINT64(stats.changed)|(UINT64(stats.invalid)<<16)|(UINT64(stats.mismatch)<<32)|(UINT64(stats.faint)<<48);
+            if(health.burst)coverage.next=0;
             coverage.due=0;
         }
         const auto now=GetTickCount64();
         if(now>=coverage.next){
-            ctx->ExecuteCommandList(coverage.list.Get(),TRUE);
-            coverage.next=now+1000;coverage.due=frame+3;
+            ctx->ExecuteCommandList(list.Get(),TRUE);
+            coverage.native=native;coverage.paired=paired;
+            coverage.next=now+(health.burst?0:1000);coverage.due=frame+3;
         }
     }
     bool beginLayers(IDXGISwapChain* sc,bool plain,bool protect){
@@ -569,6 +577,14 @@ struct Engine {
         gotScene=sceneInMask=false;sceneSource=nullptr;acrylicEdges=false;
         // Freeze the decision before any HUD callbacks or resource copies.
         const int choice=g_fsrUi.load();
+        const int mode=g_uiMode.load();
+        if(mode!=frameMode||choice!=fsrChoice||cut){
+            frameMode=mode;
+            compositor.coverage.due=compositor.coverage.next=0;
+            health={};sampleStats=0;
+            uiEscalated=uiFallback=false;
+            uiHigh=uiLow=uiGood=uiBad=0;
+        }
         if(fsrChoice!=choice){dualFailed=false;fsrChoice=choice;}
         requestDual=unified&&!useNv&&!useIntel&&!dualFailed&&
             (choice==1||(choice==0&&!hasLayers&&g_uiMode==0));
@@ -648,13 +664,6 @@ struct Engine {
     }
     void uiBegin(){
         if(!hasLayers||!runtime)return;
-        const int mode=g_uiMode.load();
-        if(mode!=frameMode){
-            frameMode=mode;
-            compositor.coverage.due=compositor.coverage.next=0;
-            uiEscalated=uiFallback=false;
-            uiHigh=uiLow=uiGood=uiBad=0;
-        }
         std::lock_guard fx(fxLock);
         renderThread=GetCurrentThreadId();
         fxEngine=this;armed=true;
@@ -1011,11 +1020,18 @@ struct Engine {
             else if(dualFailed)uiState=10;
         }
         if(isolated&&!queuedPlain){
-            const auto encoding=useNv||(useIntel&&intel.canCompose())?layers::UiEncoding::Premultiplied:
+            const bool monitor=!dual&&!s.partial&&frameMode==0;
+            const bool binary=monitor&&health.binary;
+            const auto encoding=binary?layers::UiEncoding::Binary:useNv||(useIntel&&intel.canCompose())?layers::UiEncoding::Premultiplied:
                 useIntel?layers::UiEncoding::Binary:layers::UiEncoding::Straight;
+            if(monitor&&health.unsafe&&protection.active){
+                queuedPlain=true;reset=true;
+                uiState=health.periodic?17:16;
+            }else if(binary)uiState=15;
+            const bool soften=encoding!=layers::UiEncoding::Binary&&(acrylicEdges||(monitor&&health.soften));
             compositor.compose(ctx.Get(),input,{encoding,maskPath,native,native&&uiEnded,native&&uiBgTaken,
-                resolved,acrylicEdges&&(!hasLayers||native),dual,sceneInMask});
-            if(maskPath&&!dual&&!s.partial&&g_uiMode==0)sampleCoverage();
+                resolved,soften&&(!hasLayers||native),dual,sceneInMask});
+            if(monitor)sampleCoverage(maskPath,native);
         }
         uiEnded=uiBgTaken=false;
         queuedAt=steady_clock::now();
@@ -1566,6 +1582,7 @@ API unsigned detail(Engine* e){return e?e->error.load():0;}
 API void uiSetMode(int mode){g_uiMode=mode<0||mode>2?0:mode;}
 API void fsrUiMode(int mode){g_fsrUi=mode<0||mode>3?0:mode;}
 API int uiStatus(Engine* e){return e?e->uiState.load():-1;}
+API UINT64 uiSamples(Engine* engine){return engine?engine->sampleStats.load():0;}
 // Called by the plugin right before it frees this library.
 API void detachLayers(){layers::detach();}
 API void release(Engine* e){

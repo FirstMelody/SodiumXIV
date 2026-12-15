@@ -410,6 +410,8 @@ internal sealed unsafe partial class FrameGeneration
     // ---- UI recognition: native UI mask (the game's HUD draws) or colour difference ----
     private delegate* unmanaged<int,void> uiSetMode;
     private delegate* unmanaged<nint,int> uiStatus;
+    private delegate* unmanaged<nint,ulong> uiSamples;
+    internal volatile string UiSampleText="";
     private delegate* unmanaged<int,void> fsrUiMode;
     private volatile int fsrUi;
     internal int FsrUi{
@@ -427,6 +429,8 @@ internal sealed unsafe partial class FrameGeneration
     private void ReportUiStatus(){
         if(uiStatus==null||engine==0)return;
         int s=uiStatus(engine);
+        ulong stats=uiSamples==null?0:uiSamples(engine);
+        UiSampleText=stats==0?"":$"UI 抽样 2304 点 · 变化 {stats&65535} · Alpha 异常 {(stats>>16)&65535} · 重建偏差 {(stats>>32)&65535} · 微色差 {stats>>48}";
         if(s==uiReported)return;
         uiReported=s;
         UiStatusText=s switch{
@@ -438,6 +442,9 @@ internal sealed unsafe partial class FrameGeneration
             12=>"UI 识别 · 画面差异（正在准备原生遮罩）",
             13=>"UI 保护 · 底图缺失，仅显示原始帧",
             14=>"UI 保护 · 等待连续 8 帧有效底图后恢复补帧",
+            15=>"UI 保护 · Alpha 或重建异常，改用不透明遮罩",
+            16=>"UI 保护 · 合成结果持续异常，仅显示原始帧",
+            17=>"UI 保护 · 输入重建误差交替出现，仅显示原始帧",
             1=>"UI 识别 · 原生遮罩",
             7=>"UI 识别 · 画面差异（未收到绘制事件，请检查 ReShade 完整插件支持）",
             6=>"UI 识别 · 原生遮罩（画面差异覆盖过大，已自动切换）",
@@ -496,6 +503,7 @@ internal sealed unsafe partial class FrameGeneration
         unifiedCloseAsync=(delegate* unmanaged<nint,nint>)NativeLibrary.GetExport(module,"unifiedCloseAsync");
         if(NativeLibrary.TryGetExport(module,"uiSetMode",out var mode))uiSetMode=(delegate* unmanaged<int,void>)mode;
         if(NativeLibrary.TryGetExport(module,"uiStatus",out var state))uiStatus=(delegate* unmanaged<nint,int>)state;
+        if(NativeLibrary.TryGetExport(module,"uiSamples",out var samples))uiSamples=(delegate* unmanaged<nint,ulong>)samples;
         if(NativeLibrary.TryGetExport(module,"nvTiming",out var timing))nvTiming=(delegate* unmanaged<nint,ulong*,void>)timing;
         if(NativeLibrary.TryGetExport(module,"nvStartup",out var startup))nvStartup=(delegate* unmanaged<nint,uint*,int>)startup;
         if(NativeLibrary.TryGetExport(module,"unifiedOpenXe",out var xeOpen)&&NativeLibrary.TryGetExport(module,"xeOptions",out var xeSet)){
@@ -574,7 +582,7 @@ internal sealed unsafe partial class FrameGeneration
         var old=session;
         hasReShade=false;
         uiReported=-1;
-        UiStatusText=LayerStatus=HudReport="";
+        UiSampleText=UiStatusText=LayerStatus=HudReport="";
         hudRouter=default;
         hudWindow.Reset();
         session=engine=sessionSource=0;

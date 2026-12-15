@@ -89,6 +89,31 @@ static int testUiState(ID3D11Device* device,ID3D11DeviceContext* context,ID3D11R
     }
     context->Unmap(read.Get(),0);
     if(errors)return 155;
+    Surface inputs[6];
+    desc.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+    desc.Usage=D3D11_USAGE_DEFAULT;desc.CPUAccessFlags=0;
+    for(int slot:{0,3,5}){
+        CHECK(device->CreateTexture2D(&desc,nullptr,&inputs[slot].image));
+        CHECK(device->CreateUnorderedAccessView(inputs[slot].image.Get(),nullptr,&inputs[slot].uav));
+        const float zero[4]{};
+        context->ClearUnorderedAccessViewFloat(inputs[slot].uav.Get(),zero);
+    }
+    ComPtr<ID3D11Buffer> params;
+    bufferDesc.ByteWidth=32;bufferDesc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    float constants[8]{0,0,1,.5f/255};D3D11_SUBRESOURCE_DATA init{constants};
+    CHECK(device->CreateBuffer(&bufferDesc,&init,&params));
+    layers::Coverage check;
+    if(!check.init(device,inputs,inputs,params.Get(),nullptr,nullptr))return 170;
+    for(int slot=0;slot<2;++slot){
+        const float residual[4]{float(slot),0,0,0};
+        context->ClearUnorderedAccessViewFloat(inputs[3].uav.Get(),residual);
+        context->ExecuteCommandList(check.lists[0][slot].Get(),TRUE);
+        CHECK(context->Map(check.read.Get(),0,D3D11_MAP_READ,0,&data));
+        const auto sample=*static_cast<const layers::UiStats*>(data.pData);
+        context->Unmap(check.read.Get(),0);
+        if(sample.invalid!=slot*2304||sample.mismatch!=slot*2304||sample.changed||sample.faint)return 171;
+    }
+    printf("PASS: 2304 clean samples and 2304 injected alpha and reconstruction errors\n");
     printf("PASS: OM UAV and stream output guards, PS alias isolation, straight and premultiplied RGBA8 ramps\n");
     return 0;
 }
