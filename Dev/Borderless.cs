@@ -25,7 +25,7 @@ internal sealed unsafe partial class FrameGeneration
         Flip=enable;
         FlipNote(enable?"等待前台窗口画面":"已关闭");
     }
-    private static bool GameForeground(){
+    internal static bool GameForeground(){
         var device=Device.Instance();
         return device!=null && (nint)device->hWnd!=0 && GetForegroundWindow()==(nint)device->hWnd;
     }

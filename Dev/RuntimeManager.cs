@@ -14,7 +14,7 @@ internal sealed class RuntimeManager
     internal const string XeHash="251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7";
     internal const string XeFgHash="EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27";
     internal const string XeLlHash="D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7";
-    internal readonly Bundle Fsr,Intel;
+    internal readonly Bundle Fsr,Intel,XeSr;
     internal Bundle? Missing(OutputMode mode)=>mode switch{
         OutputMode.IntelFlip when !Intel.Installed=>Intel,
         OutputMode.Flip or OutputMode.Fsr or OutputMode.FsrFlip when !Fsr.Installed=>Fsr,
@@ -23,7 +23,8 @@ internal sealed class RuntimeManager
     internal RuntimeManager(string dir)
     {
         Fsr=new(Path.Combine(dir,"FSR"),"GPUOpen-LibrariesAndSDKs/FidelityFX-SDK","Kits/FidelityFX/signedbin/",[Amd]);
-        Intel=new(Path.Combine(dir,"XeSS"),"intel/xess","bin/",["libxess.dll","libxess_fg.dll","libxell.dll"]);
+        XeSr=new(Path.Combine(dir,"XeSS"),"intel/xess","bin/",["libxess.dll"]);
+        Intel=new(Path.Combine(dir,"XeSS"),"intel/xess","bin/",["libxess_fg.dll","libxell.dll"]);
     }
     internal sealed class Bundle
     {
@@ -32,23 +33,30 @@ internal sealed class RuntimeManager
         internal readonly string Current;
         internal volatile string[] Versions;
         internal volatile bool Installed;
-        internal string Description=>IsIntel?"Intel · XeSS / XeFG / XeLL（约 96 MB）":"AMD · Flip / FSR FG（约 28 MB）";
+        internal string Description=>!IsIntel?"Flip / FSR FG（约 28 MB）":
+            files.Length==1?"XeSS 超分（74 MiB）":"XeFG + XeLL（22 MiB）";
         internal volatile string Status="待检查";
         internal volatile string Pending="";
         internal volatile bool Available,Busy;
         private string tag="";
         private string[] blobs=[];
-        private bool IsIntel=>files.Length==3;
+        internal bool IsIntel=>repo=="intel/xess";
+        private string Group=>!IsIntel?"":files.Length==1?"sr":"fg";
         internal string Default=>root;
         internal string Previous=>Path.Combine(root,"versions","4.0.1.2740");
         internal Bundle(string path,string repository,string folder,string[] names)
         {
             root=path;repo=repository;prefix=folder;files=names;
-            pointer=Path.Combine(root,"runtime.txt");
+            pointer=Path.Combine(root,IsIntel?$"runtime-{Group}.txt":"runtime.txt");
             Current=root;
             try{
-                if(File.Exists(pointer)){
-                    var candidate=Path.Combine(root,"versions",Version.Parse(File.ReadAllText(pointer).Trim()).ToString());
+                // Pre-split Intel installs used one pointer for all three libraries.
+                var source=IsIntel&&!File.Exists(pointer)?Path.Combine(root,"runtime.txt"):pointer;
+                var saved=File.Exists(source)?File.ReadAllText(source).Trim():"default";
+                if(saved!="default"){
+                    var version=Version.Parse(saved).ToString();
+                    var candidate=Path.Combine(root,"versions",Group,version);
+                    if(!Directory.Exists(candidate))candidate=Path.Combine(root,"versions",version);
                     Validate(candidate);
                     Current=candidate;
                 }
@@ -116,7 +124,8 @@ internal sealed class RuntimeManager
         {
             if(folder==root){
                 if(!files.All(f=>File.Exists(Path.Combine(root,f))))throw new IOException("请先下载兼容版");
-                File.Delete(pointer);
+                if(IsIntel)File.WriteAllText(pointer,"default");
+                else File.Delete(pointer);
             }
             else{
                 Validate(folder);
@@ -133,7 +142,7 @@ internal sealed class RuntimeManager
         internal void InstallCompatible()=>Run(()=>InstallPinned(Http));
         private async Task InstallPinned(HttpClient client){
             string revision=IsIntel?"de0fb9c1c510661c571164e1418ceca8101dab69":"v2.4.0";
-            string[] hashes=IsIntel?[XeHash,XeFgHash,XeLlHash]:[NewHash];
+            string[] hashes=!IsIntel?[NewHash]:files.Length==1?[XeHash]:[XeFgHash,XeLlHash];
             var temp=Path.Combine(root,"install-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(temp);
             try{
@@ -174,7 +183,7 @@ internal sealed class RuntimeManager
         internal void Install()=>Run(async()=>{
             if(!Available)return;
             Status="下载及校验中";
-            string dest=Path.Combine(root,"versions",Version.Parse(tag.TrimStart('v')).ToString());
+            string dest=Path.Combine(root,"versions",Group,Version.Parse(tag.TrimStart('v')).ToString());
             var temp=dest+"-"+Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(temp);
             try{

@@ -5,6 +5,8 @@ namespace FramePerfect;
 
 public sealed partial class Plugin
 {
+    private readonly GpuLoad gpuLoad=new();
+    private string gpuText="GPU --",gpuHint="";
     private readonly float[] graph=new float[512];
     private int graphCount;
     private long nextHud;
@@ -34,6 +36,11 @@ public sealed partial class Plugin
     }
     private void UpdateHud()
     {
+        var load=gpuLoad.Read(fg is {AdapterReady:true}?fg.AdapterLuid:0);
+        gpuText=load==null?"GPU --":$"GPU {load.Percent}%";
+        gpuHint=load is {High:true,Percent:>=96}&&fg is {InWorld:true,Paused:false,GenerationBehind:true}
+            &&(fg.Combined||fg.Enabled)&&FrameGeneration.GameForeground()
+            ?"GPU 满载且补帧增益偏低，建议关闭补帧或降低渲染比例":"";
         float avg=0,p99=0;
         graphCount=pacing?.History.Read(graph,out avg,out p99)??0;
         if(graphCount<2)
@@ -58,7 +65,8 @@ public sealed partial class Plugin
         hudScale=s is {EvalsPerSecond:>0,OutputH:>0,RenderH:>0}
             ? $"DLSS  {s.RenderW}×{s.RenderH}  {100.0*s.RenderH/s.OutputH:F0}%"
             : "DLSS  --";
-        if(fg is {UseXe:true} or {NeedsXeAttention:true})hudScale=fg.XeActive?"XeSS":"XeSS 未接管";
+        if(fg is {DlssPending:true}&&!quality.ForceXeSS)hudScale="DLSS 等待输入";
+        else if(fg is {UseXe:true} or {NeedsXeAttention:true})hudScale=fg.XeActive?"XeSS":"XeSS 未接管";
         hudReflex=fg!=null&&(fg.WantsXeLL||fg.WantsStreamline||fg.Radeon&&quality.AntiLag2)?fg.LatencyLabel:
             fg?.Rtx!=true?"插件低延迟关":quality.Reflex==ReflexMode.Off?"Reflex 关":
             pacing?.LastSleepStatus is {Result:0,LowLatency:true}
@@ -94,6 +102,9 @@ public sealed partial class Plugin
                 ImGui.TextColored(Mint,combo?nativeRate:hudFps);
                 if(combo)ImGui.SameLine();else ImGui.SameLine(em*5);
                 ImGui.TextUnformatted(hudTiming);
+                ImGui.SameLine();
+                ImGui.TextColored(gpuHint.Length>0?Warn:Subtle,gpuText);
+                if(gpuHint.Length>0)ImGui.TextColored(Warn,gpuHint);
                 if(fg?.Paused==true)ImGui.TextColored(Subtle,"后台暂停");
                 else if(fg?.WaitingForWorld==true)ImGui.TextColored(Subtle,"进入游戏后补帧");
                 else if(combo)ImGui.TextColored(Mint,fg!.ComboHud.Length>0?fg.ComboHud:"联合输出采样中");

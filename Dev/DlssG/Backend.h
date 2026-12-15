@@ -2,6 +2,7 @@
 #include <DirectXMath.h>
 #include <cmath>
 #include <limits>
+#include <cstdio>
 
 namespace sodium {
 struct Frame {
@@ -86,16 +87,17 @@ class Backend {
     PFun_slReflexSleep* sleep{};
     PFun_slPCLSetMarker* mark{};
     sl::FrameToken* token{};
-    bool enabled{}, bound{}, recorded{};
+    bool enabled{}, bound{}, recorded{}, retained{};
     unsigned current=2;
     R setMultiplier(unsigned n){
         sl::DLSSGOptions opt{};
         opt.mode=sl::DLSSGMode::eOn;
+        opt.flags=sl::DLSSGFlags::eRetainResourcesWhenOff;
         opt.numFramesToGenerate=n-1;
         opt.queueParallelismMode=sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
         opt.enableUserInterfaceRecomposition=sl::eTrue;
         auto rc=configure(viewport,opt);
-        if(rc==R::eOk)current=n;
+        if(rc==R::eOk){current=n;retained=true;}
         return rc;
     }
 public:
@@ -112,11 +114,15 @@ public:
         tag=(PFun_slSetTagForFrame*)GetProcAddress(dll,"slSetTagForFrame");
         if (!device || !factory || !bindDevice || !upgrade || !get || !acquire || !constants || !tag)
             return R::eErrorInvalidIntegration;
+        fwprintf(stderr, L"[bind] ptrs ok\n");
         R r=bindDevice(device);
+        fwprintf(stderr, L"[bind] slSetD3DDevice=%d\n", (int)r);
         if (r!=R::eOk) return r;
         auto load=[&](auto& fn,sl::Feature id,const char* name) {
             void* ptr{};
-            if (get(id,name,ptr)!=R::eOk || !ptr) return false;
+            R gr=get(id,name,ptr);
+            fwprintf(stderr, L"[bind] getFeatureFunction(%hs)=%d ptr=%p\n", name, (int)gr, ptr);
+            if (gr!=R::eOk || !ptr) return false;
             fn=reinterpret_cast<std::remove_reference_t<decltype(fn)>>(ptr);
             return true;
         };
@@ -125,7 +131,9 @@ public:
             !load(latency,sl::kFeatureReflex,"slReflexSetOptions") ||
             !load(sleep,sl::kFeatureReflex,"slReflexSleep") ||
             !load(mark,sl::kFeaturePCL,"slPCLSetMarker")) return R::eErrorInvalidIntegration;
+        fwprintf(stderr, L"[bind] calling slUpgradeInterface\n");
         r=upgrade(reinterpret_cast<void**>(factory.GetAddressOf()));
+        fwprintf(stderr, L"[bind] slUpgradeInterface=%d\n", (int)r);
         bound=r==R::eOk;
         return r;
     }
@@ -208,15 +216,22 @@ public:
         return r==R::eOk ? state(viewport,out,nullptr) : r;
     }
     bool active() const { return enabled; }
-    void stop() {
+    bool hasResources() const { return retained; }
+    void released(){ retained=false; }
+    R stop() {
         if (enabled) {
-            configure(viewport,sl::DLSSGOptions{});
+            sl::DLSSGOptions off{};
+            off.mode=sl::DLSSGMode::eOff;
+            off.flags=sl::DLSSGFlags::eRetainResourcesWhenOff;
+            auto r=configure(viewport,off);
+            if(r!=R::eOk)return r;
             latency(sl::ReflexOptions{});
         }
         enabled=false;
         recorded=false;
         token=nullptr;
         history={};
+        return R::eOk;
     }
 };
 }

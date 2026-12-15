@@ -39,6 +39,22 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wp, LPARAM 
     return DefWindowProcW(window, message, wp, lp);
 }
 
+static LONG CALLBACK VectoredHandler(PEXCEPTION_POINTERS info) {
+    auto rec = info->ExceptionRecord;
+    HMODULE mod = nullptr;
+    wchar_t name[MAX_PATH]{};
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(rec->ExceptionAddress), &mod) &&
+        mod)
+        GetModuleFileNameW(mod, name, MAX_PATH);
+    fwprintf(stderr, L"[veh] code=0x%08x addr=%p module=%ls+0x%llx\n",
+             (unsigned)rec->ExceptionCode, rec->ExceptionAddress, name,
+             (unsigned long long)(reinterpret_cast<uintptr_t>(rec->ExceptionAddress) -
+                                  reinterpret_cast<uintptr_t>(mod)));
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 static void ForceForeground(HWND window) {
     HWND foreground = GetForegroundWindow();
     DWORD foregroundThread = foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
@@ -55,10 +71,11 @@ static void ForceForeground(HWND window) {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) {
-        fwprintf(stderr, L"usage: ProbeSm86Frame <Streamline DLL directory> [frames] [--repeat]\n");
+        fwprintf(stderr, L"usage: ProbeSm86Frame <Streamline DLL directory> [frames] [--repeat|--stress]\n");
         return 2;
     }
     setvbuf(stdout,nullptr,_IONBF,0);
+    AddVectoredExceptionHandler(1, VectoredHandler);
     int frames = argc > 2 ? _wtoi(argv[2]) : 30;
     if (frames < 1) frames = 30;
 
@@ -70,8 +87,9 @@ int wmain(int argc, wchar_t** argv) {
         if (FAILED(adapter->GetDesc1(&desc)) || desc.VendorId != 0x10de) continue;
         std::filesystem::path path = std::filesystem::path(argv[1]) / L"sl.interposer.dll";
         sodium::Runtime host;
-        bool repeat=argc>3 && !wcscmp(argv[3],L"--repeat");
-        for(int pass=0;pass<(repeat?6:1);++pass){
+        bool stress=argc>3 && !wcscmp(argv[3],L"--stress");
+        bool repeat=stress||(argc>3 && !wcscmp(argv[3],L"--repeat"));
+        for(int pass=0;pass<(stress?12:repeat?6:1);++pass){
         auto session=[&]()->int{
         if(repeat)sodium::g_dlssgEngine=pass%2;
         auto began=GetTickCount64();
@@ -92,7 +110,8 @@ int wmain(int argc, wchar_t** argv) {
         windowClass.hInstance = GetModuleHandleW(nullptr);
         windowClass.lpszClassName = L"SodiumSm86Probe";
         RegisterClassW(&windowClass);
-        constexpr UINT width = 1280, height = 720;
+        const bool large=stress&&(pass%4>=2);
+        const UINT width=large?3840:1280,height=large?2036:720;
         HWND window = CreateWindowExW(0, windowClass.lpszClassName, L"Sodium SM86 DLSSG probe",
                                       WS_OVERLAPPEDWINDOW, 100, 100, width, height,
                                       nullptr, nullptr, windowClass.hInstance, nullptr);
@@ -104,7 +123,9 @@ int wmain(int argc, wchar_t** argv) {
         ComPtr<IDXGISwapChain4> chain;
         if (int createRc = host.create(device.Get(), queue.Get(), factory.Get(), window,
                                        width, height, chain)) {
-            fwprintf(stderr, L"host.create failed: %d\n", createRc);
+            fwprintf(stderr, L"host.create failed: %d (sdkResult=%u %hs)\n", createRc,
+                     host.sdkResult,
+                     sl::getResultAsStr(static_cast<sl::Result>(host.sdkResult)));
             return 12;
         }
         fwprintf(stdout,L"pass %d created\n",pass);
@@ -155,6 +176,14 @@ int wmain(int argc, wchar_t** argv) {
             HRESULT hr = chain->GetBuffer(chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back));
             frame.back=back.Get();
             if (FAILED(hr)) { result = 17; break; }
+            if(stress&&i==frames/2){
+                if(host.fg.stop()!=sl::Result::eOk||host.fg.enable()!=sl::Result::eOk)return 44;
+            }
+            if(stress&&i>frames/2&&i<=frames/2+3&&host.stats.numFramesToGenerateMax>=3){
+                unsigned requested=5-(i-frames/2);
+                if(host.fg.update(requested)!=sl::Result::eOk||host.fg.multiplier()!=requested)return 45;
+                fwprintf(stdout,L"hot multiplier %u\n",requested);
+            }
             if (host.fg.begin() != sl::Result::eOk) { result = 18; break; }
             allocator->Reset();
             list->Reset(allocator.Get(), nullptr);
@@ -177,7 +206,10 @@ int wmain(int argc, wchar_t** argv) {
                      static_cast<unsigned long long>(host.stats.estimatedVRAMUsageInBytes));
             if (host.stats.status != sl::DLSSGStatus::eOk) { result = 21; break; }
         }
-        if(host.releaseOutput())return 43;
+        if(stress)fwprintf(stdout,L"stress %ux%u inputFence=%d value=%llu multiplier=%u\n",
+            width,height,host.stats.inputsProcessingCompletionFence!=nullptr,
+            host.stats.lastPresentInputsProcessingCompletionFenceValue,host.fg.multiplier());
+        if(host.releaseOutput(chain,queue.Get())||chain||host.retirement!=5||host.fg.hasResources())return 43;
         for (auto moduleName : {L"nvngx_dlssg.dll", L"sm86_backend.dll", L"fg_kernels.dll", L"xefg_kernels.dll"}) {
             HMODULE loaded = GetModuleHandleW(moduleName);
             wchar_t loadedPath[MAX_PATH]{};

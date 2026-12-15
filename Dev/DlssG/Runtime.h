@@ -14,6 +14,7 @@ namespace sodium {
 // session is opened; the environment switch remains for standalone probes.
 inline std::atomic<int> g_dlssgEngine{0};
 inline std::atomic<unsigned> flowChoice{1};
+inline std::atomic<bool> modernAdapter{};
 inline std::atomic<unsigned> g_flow{0x408}, g_activeFlow{0x408};
 // The SM86 backend installs process-wide NGX/Streamline hooks and cannot be
 // installed (or configured for another engine) a second time in one process.
@@ -35,6 +36,7 @@ inline bool NvArchCallerExcluded(const wchar_t* leaf) {
            !_wcsicmp(leaf, L"nvngx_dlssg.dll") ||
            !_wcsicmp(leaf, L"nvapi64.dll") ||
            !_wcsicmp(leaf, L"nvapi.dll") ||
+           !_wcsicmp(leaf, L"SodiumDlssg.dll") ||
            !_wcsicmp(leaf, L"sm86_backend.dll");
 }
 
@@ -187,11 +189,45 @@ struct Runtime {
     ComPtr<IDXGIFactory2> proxy;
     unsigned sdkResult{};
     sl::DLSSGState stats{};
-    int releaseOutput(){
-        fg.stop();
-        auto release=(PFun_slFreeResources*)GetProcAddress(module,"slFreeResources");
-        if(!release||release(sl::kFeatureDLSS_G,sl::ViewportHandle{0})!=sl::Result::eOk)
-            return failure=-3120;
+    // The proxy release joins DLSS-G background work. Keep the retained
+    // viewport alive through that callback, including the last Present.
+    std::atomic<unsigned> retirement{},retireResult{};
+    int releaseOutput(ComPtr<IDXGISwapChain4>& chain,ID3D12CommandQueue* queue){
+        auto fail=[&](unsigned code){retireResult=code;return failure=-3120;};
+        retirement=1;
+        ComPtr<ID3D12Fence> idle;
+        if(!queue||!boundDevice)return fail(1);
+        HRESULT hr=boundDevice->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&idle));
+        if(FAILED(hr))return fail(hr);
+        auto drain=[&](UINT64 value){
+            hr=queue->Signal(idle.Get(),value);
+            if(FAILED(hr))return false;
+            auto start=GetTickCount64();
+            while(idle->GetCompletedValue()<value){
+                if(GetTickCount64()-start>=2000){hr=HRESULT_FROM_WIN32(ERROR_TIMEOUT);return false;}
+                Sleep(1);
+            }
+            hr=boundDevice->GetDeviceRemovedReason();
+            return SUCCEEDED(hr);
+        };
+        if(!drain(1))return fail(hr);
+        retirement=2;
+        auto result=fg.stop();
+        if(result!=sl::Result::eOk)return fail(unsigned(result));
+        if(!drain(2))return fail(hr);
+        retirement=3;
+        chain.Reset();
+        if(!drain(3))return fail(hr);
+        retirement=4;
+        if(fg.hasResources()){
+            auto release=(PFun_slFreeResources*)GetProcAddress(module,"slFreeResources");
+            if(!release)return fail(ERROR_PROC_NOT_FOUND);
+            result=release(sl::kFeatureDLSS_G,sl::ViewportHandle{0});
+            if(result!=sl::Result::eOk)return fail(unsigned(result));
+            fg.released();
+        }
+        stats=sl::DLSSGState{};
+        retirement=5;
         return 0;
     }
     ~Runtime(){
@@ -222,6 +258,39 @@ struct Runtime {
         const wchar_t* xefgEnv=_wgetenv(L"SODIUM_XEFG");
         bool xefgRequested=g_dlssgEngine.load(std::memory_order_relaxed)!=0 ||
             (xefgEnv && xefgEnv[0]==L'1');
+        // Our own backend: same NGX kernel substitution, no engine pin, so the
+        // plugin can move between DLSS-G and CUDA XeFG inside one process. It
+        // only covers the DLSS-G path; XeFG still needs the upstream backend.
+        bool nativeBackend=false;
+        if(!modernAdapter.load()&&!xefgRequested&&GetFileAttributesW((dir+L"\\sm86\\dlssg_sm86\\kernels\\fg_kernels.dll").c_str())!=INVALID_FILE_ATTRIBUTES){
+            auto nativePath=dir+L"\\SodiumDlssg.dll";
+            if(GetFileAttributesW(nativePath.c_str())!=INVALID_FILE_ATTRIBUTES){
+                HMODULE mod=GetModuleHandleW(L"SodiumDlssg.dll");
+                if(!mod)mod=LoadLibraryExW(nativePath.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
+                auto install=mod?reinterpret_cast<int(__cdecl*)(const wchar_t*)>(
+                    GetProcAddress(mod,"SodiumDlssg_Install")):nullptr;
+                if(!install)return -3112;
+                if(!modernAdapter.load()&&!InstallNvArchSpoof())return -3115;
+                auto pack=dir+L"\\sm86\\dlssg_sm86\\kernels\\fg_kernels.dll";
+                if(install(pack.c_str())!=0)return -3112;
+                // Streamline's sl.dlss_g plugin resolves the NGX runtime from
+                // the directory we preloaded here, exactly like the upstream
+                // backend path below.
+                if(!g_sm86Runtime)g_sm86Runtime=LoadLibraryExW(
+                    (dir+L"\\nvngx_dlssg.dll").c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
+                if(!g_sm86Runtime)return -3112;
+                // A previous XeFG session in this process installed the upstream
+                // backend. Clear its XeFG state so evaluation returns to NGX and
+                // our native DLSS-G kernel substitution is used again.
+                if(HMODULE loadedBackend=GetModuleHandleW(L"sm86_backend.dll");
+                   loadedBackend && Sm86CurrentXefg(loadedBackend)){
+                    if(!Sm86ConfigureXefg(loadedBackend,false))return -3116;
+                    g_sm86InstalledEngine.store(0,std::memory_order_release);
+                }
+                nativeBackend=true;
+            }
+        }
+        if(nativeBackend)goto sm86Ready;
         // Install the SM86 DLSS-G backend directly (without the LoadLibrary
         // proxy). The caller places the SM86 runtime at nvngx_dlssg.dll in the
         // DLSSG directory, so Streamline's normal lookup loads that runtime.
@@ -271,7 +340,7 @@ struct Runtime {
                     sm86Backend=g_sm86Backend;
                     goto sm86Ready;
                 }
-                if(!InstallNvArchSpoof())return -3115;
+                if(!modernAdapter.load()&&!InstallNvArchSpoof())return -3115;
                 g_sm86Runtime=LoadLibraryExW(runtimePath.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
                 if(!g_sm86Runtime)return -3112;
                 SetDllDirectoryW(backendDir.c_str());
@@ -378,6 +447,7 @@ struct Runtime {
         // Once committed, the window and chain must retire together.
         int expected=0;
         if(admission&&!admission->compare_exchange_strong(expected,1))return -3119;
+        retirement=0;retireResult=0;
         stats=sl::DLSSGState{};
         DXGI_SWAP_CHAIN_DESC1 desc{};
         desc.Width=w;desc.Height=h;desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;

@@ -78,6 +78,10 @@ public sealed partial class Plugin : IDalamudPlugin
         Directory.CreateDirectory(cache.Root);
         log = new FileLog(dir);
         NativeAssets.Ensure(dir, Path.GetDirectoryName(pi.AssemblyLocation.FullName)!, Write);
+        _=Task.Run(()=>{
+            var bytes=RuntimeCleanup.Run(dir);
+            if(bytes>0)Write($"已清理旧运行库 {bytes/1048576.0:F1} MiB");
+        });
         runtime = new LocalRuntime(AppContextGameDir(),Path.Combine(dir,"LocalBackup"));
         presentation = new Presentation(Path.Combine(dir,"Presentation"), Write);
         trial = new FullscreenTrial(config,presentation,Write);
@@ -100,7 +104,7 @@ public sealed partial class Plugin : IDalamudPlugin
         if(resume.HasValue)dlss?.Resume(resume.Value);
         Refresh();
         commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
-            HelpMessage="打开设置。xefg 切换 Intel 插帧，on 开启联合输出，off 停止，combo 切换联合输出，flip 单独翻转，fg 单独插帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗。"
+            HelpMessage="打开设置。xefg 切换 XeFG（RTX 使用 CUDA），on 开启联合输出，off 停止，combo 切换联合输出，flip 单独翻转，fg 单独插帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗。"
         });
         legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
         pi.UiBuilder.OpenMainUi += Toggle;
@@ -182,9 +186,9 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         DrawHud();
         if(!promptChecked&&librariesScanned&&fg is {AdapterReady:true}){
-            var sl=fg.Streamline;
-            if(fg.Rtx&&!sl.Checked&&!sl.Busy)sl.Check(FrameGeneration.CompatibleGpu(fg.AdapterName));
-            if(!fg.Rtx||sl.Checked)PreparePrompt(fg);
+            var sl=fg.PrimaryFg;
+            if(fg.Rtx&&!sl.Checked&&!sl.Busy)fg.CheckStreamline();
+            if(!fg.Rtx||sl.Checked&&(!fg.HasOptionalFg||fg.OptionalFg.Checked))PreparePrompt(fg);
         }
         if(restartNotice)DrawRestartNotice();
         if(offerRuntimes&&fg!=null)DrawRuntimePrompt(fg.Runtimes);
@@ -192,13 +196,18 @@ public sealed partial class Plugin : IDalamudPlugin
         DrawWindow();
     }
     private void PreparePrompt(FrameGeneration fg){
-            var sl=fg.Streamline;
             promptChecked=true;
             offerDlss=wantDlss=!quality.DlssPromptSeen&&fg.Rtx&&DllUpdater.NeedsUpgrade(original,DllUpdater.Compatible);
-            wantIntel=!fg.Rtx;
-            offerStreamline=fg.Rtx&&!sl.Installed&&quality.StreamlinePromptSeen!=(sl.Compatible?2:1);
-            wantStreamline=offerStreamline&&!sl.Compatible;
-            offerRuntimes=offerStreamline||offerDlss||(!quality.RuntimePromptSeen&&(!fg.Runtimes.Fsr.Installed||!fg.Runtimes.Intel.Installed));
+            var desired=quality.UseAutomaticOutput?OutputMode.Flip:fg.RouteEngine(OutputSettings.SavedMode(quality));
+            wantFsr=desired is OutputMode.Flip or OutputMode.Fsr or OutputMode.FsrFlip;
+            wantIntel=!fg.Rtx||quality.ForceXeSS;
+            wantXeFg=desired==OutputMode.IntelFlip;
+            promptCuda=desired==OutputMode.CudaFlip;
+            var sl=fg.Installer(promptCuda);
+            promptFamily=promptCuda?3:sl.Compatible?2:1;
+            offerStreamline=fg.Rtx&&OutputSettings.IsStreamline(desired)&&!sl.Ready(promptCuda)&&quality.StreamlinePromptSeen!=promptFamily;
+            wantStreamline=offerStreamline&&!sl.Compatible&&desired==OutputMode.DlssFlip;
+            offerRuntimes=offerStreamline||offerDlss||(!quality.RuntimePromptSeen&&(wantFsr&&!fg.Runtimes.Fsr.Installed||wantIntel&&!fg.Runtimes.XeSr.Installed||wantXeFg&&!fg.Runtimes.Intel.Installed));
     }
     private static bool GameUiHidden() => GameGui.GameUiHidden || ClientState.IsGPosing ||
         Condition[ConditionFlag.OccupiedInCutSceneEvent] || Condition[ConditionFlag.WatchingCutscene] ||
@@ -235,7 +244,8 @@ public sealed partial class Plugin : IDalamudPlugin
     }
 
     private bool offerRuntimes,checkedLibraries,librariesScanned,promptChecked,offerDlss;
-    private bool wantDlss,wantFsr=true,wantIntel,offerStreamline,wantStreamline;
+    private int promptFamily;
+    private bool wantDlss,wantFsr,wantIntel,wantXeFg,offerStreamline,wantStreamline,promptCuda;
     private const string ThirdPartyWarning="第三方兼容后端会改变 NVAPI 行为，上游仅建议离线使用。";
     private void DrawRuntimePrompt(RuntimeManager manager){
         ImGui.SetNextWindowSize(new System.Numerics.Vector2(30*Em,0),ImGuiCond.Always);
@@ -253,23 +263,29 @@ public sealed partial class Plugin : IDalamudPlugin
                     }
                 }
                 var amd=manager.Fsr;
-                var intel=manager.Intel;
+                var intel=manager.XeSr;
+                var xeFg=manager.Intel;
                 if(!amd.Installed)Switch(amd.Description,ref wantFsr);
-                if(!intel.Installed)Switch(intel.Description,ref wantIntel);
-                var sl=fg!.Streamline;
+                if(!intel.Installed&&(!fg!.Rtx||quality.ForceXeSS))Switch(intel.Description,ref wantIntel);
+                if(!fg!.Rtx&&!xeFg.Installed)Switch(xeFg.Description,ref wantXeFg);
+                var sl=fg!.Installer(promptCuda);
                 if(offerStreamline){
-                    Switch(sl.Description,ref wantStreamline);
+                    Switch(promptCuda?sl.CudaDescription:sl.Description,ref wantStreamline);
                     if(sl.Compatible)ImGui.TextWrapped(ThirdPartyWarning);
                     if(wantStreamline)ImGui.TextWrapped("仅安装到插件配置目录。完成后请完全重启游戏。");
                 }
                 ImGui.Separator();
                 bool installAmd=wantFsr&&!amd.Installed,installIntel=wantIntel&&!intel.Installed;
-                if((wantDlss||installAmd||installIntel||wantStreamline)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy&&!sl.Busy){
+                bool installFg=wantXeFg&&!fg.Rtx&&!xeFg.Installed;
+                if((wantDlss||installAmd||installIntel||installFg||wantStreamline)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy&&!xeFg.Busy&&!sl.Busy){
                     if(Primary("下载并安装")){
                         if(wantDlss)Install(null,DllUpdater.Compatible);
                         if(installAmd)amd.InstallCompatible();
                         if(installIntel)intel.InstallCompatible();
-                        if(wantStreamline)sl.Install();
+                        if(installFg)xeFg.InstallCompatible();
+                        if(wantStreamline){
+                            if(promptCuda)sl.InstallCuda();else sl.Install();
+                        }
                         visible=true;page=2;Refresh();
                         open=false;
                     }
@@ -283,7 +299,7 @@ public sealed partial class Plugin : IDalamudPlugin
             offerRuntimes=false;
             quality.RuntimePromptSeen=true;
             if(offerDlss)quality.DlssPromptSeen=true;
-            if(offerStreamline)quality.StreamlinePromptSeen=fg!.Streamline.Compatible?2:1;
+            if(offerStreamline)quality.StreamlinePromptSeen=promptFamily;
             quality.Save();
         }
     }
@@ -295,7 +311,7 @@ public sealed partial class Plugin : IDalamudPlugin
         Section("运行库");
         if(changed)ImGui.TextColored(Warn,"DLSS 已更换，请完全退出并重启游戏。");
         var manager=fg?.Runtimes;
-        if(!busy&&!cache.Busy&&manager?.Fsr.Busy!=true&&manager?.Intel.Busy!=true){
+        if(!busy&&!cache.Busy&&manager?.Fsr.Busy!=true&&manager?.Intel.Busy!=true&&manager?.XeSr.Busy!=true){
             if(!checkedLibraries&&!offerRuntimes){checkedLibraries=true;CheckLibraries(false);}
             if(Primary("检查全部"))CheckLibraries();
         }else ImGui.TextColored(Subtle,"正在处理运行库…");
@@ -310,8 +326,13 @@ public sealed partial class Plugin : IDalamudPlugin
         else if(cache.State.StartsWith("操作失败"))ImGui.TextWrapped(cache.State);
         if(manager!=null){
             DrawBundle(manager.Fsr,["FSR FG"]);
-            DrawBundle(manager.Intel,["XeSS","XeFG","XeLL"]);
-            if(fg is {AdapterReady:true,Rtx:true})DrawStreamline(fg.Streamline);
+            DrawBundle(manager.XeSr,["XeSS"]);
+            if(fg is {AdapterReady:true,Rtx:false})DrawBundle(manager.Intel,["XeFG","XeLL"]);
+            if(fg is {AdapterReady:true,Rtx:true}){
+                DrawStreamline(fg.PrimaryFg);
+                var xe=fg.Installer(true);
+                if(fg.HasOptionalFg||xe.Compatible)DrawStreamline(xe,true);
+            }
         }
         if(ImGui.CollapsingHeader("DLSS 下载、安装与恢复"))DrawDlssLibrary();
         if(error.Length>0)ImGui.TextWrapped(error);
@@ -323,15 +344,19 @@ public sealed partial class Plugin : IDalamudPlugin
         cache.Fetch();
         if(fg==null)return;
         if(all||fg.Runtimes.Fsr.Installed)fg.Runtimes.Fsr.Check();
-        if(all||fg.Runtimes.Intel.Installed)fg.Runtimes.Intel.Check();
-        if(all&&fg is {AdapterReady:true,Rtx:true})fg.Streamline.Check(FrameGeneration.CompatibleGpu(fg.AdapterName));
+        if(all||fg.Runtimes.XeSr.Installed)fg.Runtimes.XeSr.Check();
+        if(!fg.Rtx&&(all||fg.Runtimes.Intel.Installed))fg.Runtimes.Intel.Check();
+        if(all)fg.CheckStreamline();
     }
-    private static void DrawStreamline(StreamlineInstaller sl){
-        ImGui.TextWrapped(sl.Description);
-        ImGui.TextWrapped(sl.Status);
-        if(sl.Checked&&!sl.Installed&&!sl.Busy){
+    private static void DrawStreamline(StreamlineInstaller sl,bool cuda=false){
+        ImGui.TextWrapped(cuda?sl.CudaDescription:sl.Description);
+        bool ready=sl.Ready(cuda);
+        ImGui.TextWrapped(cuda&&!ready&&sl.Status.StartsWith("已校验")?"未安装":sl.Status);
+        if(sl.Checked&&!ready&&!sl.Busy){
             if(sl.Compatible)ImGui.TextWrapped(ThirdPartyWarning);
-            if(ImGui.SmallButton(sl.Compatible?"下载并安装第三方兼容包":"下载并补装 DLSS FG"))sl.Install();
+            if(ImGui.SmallButton(cuda?"下载并安装 XeFG":"下载并安装 DLSSG")){
+                if(cuda)sl.InstallCuda();else sl.Install();
+            }
         }
     }
     private void DrawBundle(RuntimeManager.Bundle bundle,ReadOnlySpan<string> labels)
@@ -352,7 +377,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 if(bundle.Status.StartsWith("失败"))ImGui.TextWrapped("兼容版直接从厂商仓库下载，可稍后重试。");
                 return;
             }
-            if(ImGui.TreeNode(labels.Length==1?"管理 FSR FG":"管理 Intel 运行库")){
+            if(ImGui.TreeNode("管理 "+labels[0])){
                 try{
                     if(bundle.Busy)return;
                     if(bundle.Pending!=""){
@@ -367,9 +392,9 @@ public sealed partial class Plugin : IDalamudPlugin
                     if(bundle.Current!=bundle.Default){
                         if(ImGui.Button("恢复兼容版"))bundle.InstallCompatible();
                     }else ImGui.TextColored(Subtle,"当前使用兼容版");
-                    if(labels.Length==1&&bundle.Current!=bundle.Previous&&Directory.Exists(bundle.Previous)&&ImGui.Button("回退至 4.0.1.2740"))
+                    if(!bundle.IsIntel&&bundle.Current!=bundle.Previous&&Directory.Exists(bundle.Previous)&&ImGui.Button("回退至 4.0.1.2740"))
                         bundle.Select(bundle.Previous);
-                    if(labels.Length>1)ImGui.TextWrapped("XeSS、XeFG 和 XeLL 随同一个 SDK 更新。");
+                    if(labels.Length>1)ImGui.TextWrapped("XeFG 与 XeLL 配套更新。");
                 }finally{ImGui.TreePop();}
             }
         }finally{ImGui.PopID();}
@@ -421,11 +446,13 @@ public sealed partial class Plugin : IDalamudPlugin
         if(fg==null)ImGui.TextWrapped("画面模块不可用  "+qualityInfo);
         else
         {
-            ImGui.TextColored(Subtle,fg.AdapterName);
+            ImGui.TextColored(Subtle,fg.AdapterName+"  ·  "+gpuText);
+            if(ImGui.IsItemHovered())ImGui.SetTooltip("游戏进程在渲染显卡上最忙的 3D 或计算引擎。持续高占用且连续两秒总提交帧率不高于原始输入的 1.5 倍时才提示。");
+            if(gpuHint.Length>0)ImGui.TextColored(Warn,gpuHint);
             Row("超分与延迟");
             ImGui.TextUnformatted(hudScale+"   ·   "+hudReflex);
             Row("输出");
-            ImGui.TextUnformatted(fg.WaitingForWorld?(fg.Combined?"Flip · 进入游戏后补帧":"原始帧 · 进入游戏后补帧"):fg.Combined?(fg.DlssActive?(fg.DlssXefg?"CUDA XeFG + Flip":"DLSS FG + Flip"):fg.IntelActive?"XeFG ×2 + Flip":"FSR FG ×2 + Flip"):
+            ImGui.TextUnformatted(fg.WaitingForWorld?(fg.Combined?"Flip · 进入游戏后补帧":"原始帧 · 进入游戏后补帧"):fg.Combined?(fg.DlssActive?(fg.DlssXefg?"XeFG + Flip":"DLSSG + Flip"):fg.IntelActive?$"XeFG ×{fg.ActiveXe} + Flip":"FSR FG ×2 + Flip"):
                 fg.Flip?"Flip":fg.Enabled?"FSR FG ×2":"游戏原生");
             if(fg.WaitingForWorld)ImGui.TextWrapped("标题和角色选择界面仅显示原始帧。");
             else if(fg.Combined)ImGui.TextWrapped(fg.ComboHud.Length>0?fg.ComboHud:fg.ComboStatus);
@@ -442,7 +469,7 @@ public sealed partial class Plugin : IDalamudPlugin
             HudSettings();
             ImGui.SameLine();
         }
-        if (ImGui.Button("复制诊断")) ImGui.SetClipboardText($"SodiumXIV {BuildVersion}\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.ScheduleStats}\n{fg?.LayerStatus}\n{fg?.HudReport}\n{fg?.XeLLDiagnostic}\n{fg?.AdapterName}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}");
+        if (ImGui.Button("复制诊断")) ImGui.SetClipboardText($"SodiumXIV {BuildVersion}\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.ScheduleStats}\n{fg?.LayerStatus}\n{fg?.HudReport}\n{fg?.XeLLDiagnostic}\n{fg?.AdapterName} · {gpuText} {gpuHint}\n超分路由 · {fg?.RouteReason}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}");
         if(fg is {SeparateHud:true,Paused:false} && (fg.Enabled||fg.Combined)&&fg.HudReport.Length>0)ImGui.TextWrapped(fg.HudReport);
         if(fg?.XeLLDiagnostic is {Length:>0} ll)ImGui.TextWrapped("上次异常 · "+ll);
         if(fg?.LayerStatus is {Length:>0} layers)ImGui.TextWrapped(layers);
@@ -464,6 +491,7 @@ public sealed partial class Plugin : IDalamudPlugin
             Write("DXGI 开发版更新，保留当前显示模式");
         }else if(trial.Owned)trial.Restore();
         DisposeQuality();
+        gpuLoad.Dispose();
         presentation.Dispose();
         pi.UiBuilder.OpenMainUi -= Toggle;
         pi.UiBuilder.OpenConfigUi -= Toggle;

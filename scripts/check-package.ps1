@@ -2,7 +2,7 @@ param([Parameter(Mandatory)][string]$Path)
 $ErrorActionPreference = 'Stop'
 $archive = [IO.Compression.ZipFile]::OpenRead($Path)
 try {
-    $allowed = @('SodiumXIV.dll')
+    $allowed = @('SodiumXIV.dll','DLSSG/SodiumDlssg.dll')
     foreach ($dir in 'FSR','XeSS') {
         $reader = [IO.StreamReader]::new($archive.GetEntry("$dir/bridge.sha256").Open())
         try { $hash = $reader.ReadToEnd().Trim() } finally { $reader.Dispose() }

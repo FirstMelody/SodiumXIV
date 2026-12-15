@@ -95,6 +95,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool PreferGeneration { get; set; } = true;
     public bool PreferStreamline {get;set;}
     public int CudaFlow {get;set;}=1;
+    public int XeFgMultiplier {get;set;}=2;
     public int FgMultiplier {get;set;}=2;
     public bool PreferIntel { get; set; }
     public DlssFgEngine DlssEngine { get; set; } = DlssFgEngine.Dlss;

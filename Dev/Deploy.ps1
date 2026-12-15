@@ -21,6 +21,17 @@ foreach($folder in 'FSR','XeSS'){
         [IO.File]::Move($temp,$out,$true)
     }
 }
+$dlssgDll=Join-Path $stage 'DLSSG\SodiumDlssg.dll'
+if(Test-Path -LiteralPath $dlssgDll){
+    $dlssgDest=Join-Path $dest 'DLSSG'
+    New-Item -ItemType Directory -Force $dlssgDest | Out-Null
+    $out=Join-Path $dlssgDest 'SodiumDlssg.dll'
+    if(!(Test-Path -LiteralPath $out) -or (Get-FileHash $out).Hash -ne (Get-FileHash $dlssgDll).Hash){
+        $temp="$out.$([guid]::NewGuid()).tmp"
+        Copy-Item -LiteralPath $dlssgDll -Destination $temp
+        [IO.File]::Move($temp,$out,$true)
+    }
+}
 $log = Join-Path $root 'pluginConfigs\SodiumXIV\startup.log'
 $start = if (Test-Path $log) { (Get-Item $log).Length } else { 0 }
 foreach ($name in 'SodiumXIV.deps.json','SodiumXIV.json','SodiumXIV.dll') {

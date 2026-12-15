@@ -118,8 +118,12 @@ struct Engine {
     sodium::Runtime* nv{};
     std::atomic<int> nvOpening{0}; // 0 before output resources, 1 committed, 2 cancelled
     std::atomic<unsigned> nvInitMs{},nvBindMs{};
+    std::atomic<UINT64> nvPresentUs{},nvWaitUs{},nvSamples{},nvEarly{};
+    UINT64 lastInputValue{};
+    ID3D12Fence* lastInputFence{};
+    bool quarantine{};
     std::atomic<bool> nvReused{};
-    std::atomic<unsigned> nvPolicy{2},nvActual{2};
+    std::atomic<unsigned> nvPolicy{2},nvActual{2},nvLimit{};
     unsigned lastPolicy{},acceptedMax=2,stable{},candidate{};
     bool multiplierRejected{};
     float averageMs{};
@@ -148,6 +152,32 @@ struct Engine {
     static constexpr bool useNv=false;
 #endif
     IntelFG intel;
+    // XeMFG multiplier policy: low byte is the cap (0 means adaptive -> 4),
+    // upper bits are the requested output rate. Mirrors nvPolicy.
+    std::atomic<unsigned> xePolicy{4};
+    unsigned lastXePolicy{},xeStable{},xeCandidate{};
+    float xeAverageMs{};
+    unsigned chooseXeMultiplier(float ms,bool cut){
+        const unsigned policy=xePolicy.load();
+        const unsigned target=policy>>8;
+        unsigned cap=policy&255u;
+        if(cap<2)cap=4;
+        unsigned current=unsigned(std::max(2,intel.requested.load()));
+        if(policy!=lastXePolicy||cut){
+            xeStable=0;xeAverageMs=0;lastXePolicy=policy;
+        }
+        if(!target)return cap;
+        if(cap<=2)return 2;
+        if(ms>0&&ms<100)xeAverageMs=xeAverageMs>0?.93f*xeAverageMs+.07f*ms:ms;
+        if(!xeAverageMs)return std::min(current,cap);
+        const float need=xeAverageMs*target*.001f;
+        unsigned next=std::min(current,cap);
+        if(need>next+.10f&&next<cap)++next;
+        else if(next>2&&need<next-1.15f)--next;
+        if(xeCandidate!=next){xeStable=0;xeCandidate=next;}
+        if(xeStable<30)++xeStable;
+        return xeStable>=30?next:std::min(current,cap);
+    }
     // Sleep belongs to the producer. Only shutdown waits for an outstanding
     // call. The worker never holds this mutex while rendering or presenting.
     std::mutex latencyLifetime;
@@ -236,7 +266,8 @@ struct Engine {
     ComPtr<ID3D11DeviceContext4> ctx;
     ComPtr<ID3D11DeviceContext> deferred;
     ComPtr<ID3D11ComputeShader> cs;
-    ComPtr<ID3D11CommandList> convert;
+    ComPtr<ID3D11CommandList> convert,qualityConvert,workQualityConvert;
+    static UINT qualityGroups(UINT extent){return (extent*2+23)/24;} // ceil(2/3 extent) in groups of 8
     ComPtr<ID3D11Texture2D> depth;
     ComPtr<ID3D11ShaderResourceView> view;
     ComPtr<ID3D12Device> b;
@@ -339,8 +370,12 @@ struct Engine {
         if(nv&&chain){
             // The driver retains the D3D11 NGX logging callback. Only retire
             // the per-output resources, never unload the process SDK here.
-            if(wait(submitted)&&SUCCEEDED(b->GetDeviceRemovedReason()))nv->releaseOutput();
-            else nv->failure=-3120;
+            if(nv->releaseOutput(chain,queue.Get())){
+                // A timed-out GPU can still own the shared textures and proxy.
+                // Pin this failed session until process exit, never recycle it.
+                quarantine=true;
+                return;
+            }
         }
 #endif
         chain.Reset();
@@ -425,11 +460,16 @@ struct Engine {
             CHECK(a->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs));
             // Pre-record once on the worker. Never retain client textures across frames.
             for(int slot=0;slot<(unified?2:1);slot++){
-            deferred->CSSetShader(cs.Get(),nullptr,0);
-            deferred->CSSetShaderResources(0,1,view.GetAddressOf());
-            deferred->CSSetUnorderedAccessViews(0,1,(slot?work:input)[1].uav.GetAddressOf(),nullptr);
-            deferred->Dispatch((W+7)/8,(H+7)/8,1);
-            CHECK(deferred->FinishCommandList(FALSE,(slot?workConvert:convert).GetAddressOf()));
+                auto recordDepth=[&](auto& list,UINT gx,UINT gy){
+                    deferred->CSSetShader(cs.Get(),nullptr,0);
+                    deferred->CSSetShaderResources(0,1,view.GetAddressOf());
+                    deferred->CSSetUnorderedAccessViews(0,1,(slot?work:input)[1].uav.GetAddressOf(),nullptr);
+                    deferred->Dispatch(gx,gy,1);
+                    return deferred->FinishCommandList(FALSE,list.GetAddressOf());
+                };
+                CHECK(recordDepth(slot?workConvert:convert,(W+7)/8,(H+7)/8));
+                if(useNv&&UINT64(W)*H>=6000000)
+                    CHECK(recordDepth(slot?workQualityConvert:qualityConvert,qualityGroups(W),qualityGroups(H)));
             }
             // The combined swap chain handles UI extraction internally.
             if(unified){
@@ -544,6 +584,9 @@ struct Engine {
         }
 #endif
         if(useIntel){
+#ifndef FPCN_COMBO_TEST
+            if(!amdAdapter&&intel.requested>2){if(inputs.joinable())inputs.join();return -2112;}
+#endif
             int rc=intel.init(path,b.Get(),queue.Get(),fac.Get(),window,W,H,chain);
             if(inputs.joinable())inputs.join();
             return rc?rc:inputResult;
@@ -616,7 +659,10 @@ struct Engine {
         // The tagged motion-vector extent is rw x rh. Leave padding untouched.
         if(vd.Width==W&&vd.Height==H&&(!useNv||(w==W&&h==H)))ctx->CopyResource(input[2].image.Get(),v);
         else ctx->CopySubresourceRegion(input[2].image.Get(),0,0,0,0,v,0,&area);
-        ctx->ExecuteCommandList(convert.Get(),TRUE);
+        // Streamline tags depth with the actual render extent. Larger custom
+        // scales and full-resolution DLAA use the original command list.
+        const bool compactDepth=qualityConvert&&w<=qualityGroups(W)*8&&h<=qualityGroups(H)*8;
+        ctx->ExecuteCommandList(compactDepth?qualityConvert.Get():convert.Get(),TRUE);
         gotScene=false;sceneSource=nullptr;acrylicEdges=false;
         // Freeze the decision before any HUD callbacks or resource copies.
         const int choice=g_fsrUi.load();
@@ -937,6 +983,7 @@ struct Engine {
         Snapshot data{frame,rw,rh,jx,jy,mx,my,dt,reset,isolated,queuedPlain,queuedDual};
         for(int i:{0,1,2,3,5})std::swap(work[i],input[i]);
         workConvert.Swap(convert);
+        workQualityConvert.Swap(qualityConvert);
         if(useIntel||useNv){
             memcpy(workCamera,camera,sizeof(camera));
             workMarker=queuedPlain?0:queuedMarker;workBegin=queuedBegin;
@@ -1111,8 +1158,13 @@ struct Engine {
 #endif
         ID3D12CommandList* work[]={cmd.Get()};
         queue->ExecuteCommandLists(1,work);
+#ifdef SODIUM_DLSSG
+        const bool earlyInput=useNv&&!plainOutput&&lastInputValue&&UINT64(W)*H>=6000000&&cadence.load()!=Cadence::LowLatency;
+        if(earlyInput){CHECK(queue->Signal(displayFence.Get(),frame*2-1));}
+#endif
         phase=4;
-        if(!plainOutput)smoothBurst(delta,cut);
+        // Reflex already schedules Streamline. Do not add a second worker timer.
+        if(!plainOutput&&(!useNv||UINT64(W)*H<6000000))smoothBurst(delta,cut);
         if(useIntel&&!plainOutput&&workBegin.time_since_epoch().count()){
             intel.mark(workMarker,XELL_RENDERSUBMIT_END);
             intel.mark(workMarker,XELL_PRESENT_START);
@@ -1124,7 +1176,9 @@ struct Engine {
         HRESULT hr;
 #ifdef SODIUM_DLSSG
         if(useNv&&!plainOutput){
+            const auto presentStart=steady_clock::now();
             auto r=nv->fg.present(chain.Get(),nv->stats);
+            nvPresentUs+=duration_cast<microseconds>(steady_clock::now()-presentStart).count();
             hr=r==sl::Result::eOk?S_OK:E_FAIL;
         }else
 #endif
@@ -1150,11 +1204,38 @@ struct Engine {
 #ifdef FPCN_COMBO_TEST
         markTime(2);
 #endif
-        CHECK(displayFence->SetEventOnCompletion(submitted,completed));
-        if(WaitForSingleObject(completed,500)!=WAIT_OBJECT_0)return -__LINE__;
+        ID3D12Fence* retire=displayFence.Get();
+        UINT64 retireValue=submitted;
+#ifdef SODIUM_DLSSG
+        const auto waitStart=steady_clock::now();
+        if(useNv&&!plainOutput){
+            // Two shared slots: wait for the SDK to finish reading this slot,
+            // not for the last interpolated flip. The allocator still uses
+            // displayFence, as do transitions and final teardown.
+            auto inputs=static_cast<ID3D12Fence*>(nv->stats.inputsProcessingCompletionFence);
+            auto value=nv->stats.lastPresentInputsProcessingCompletionFenceValue;
+            if(earlyInput&&inputs&&inputs==lastInputFence&&value>lastInputValue&&
+               displayFence->GetCompletedValue()>=frame*2-1&&displayFence->GetCompletedValue()<submitted){
+                retire=inputs;retireValue=value;
+                ++nvEarly;
+            }
+            lastInputFence=inputs;lastInputValue=inputs?value:0;
+        }else{lastInputFence=nullptr;lastInputValue=0;}
+#endif
+        if(retire->GetCompletedValue()<retireValue){
+            CHECK(retire->SetEventOnCompletion(retireValue,completed));
+            if(WaitForSingleObject(completed,500)!=WAIT_OBJECT_0||retire->GetCompletedValue()<retireValue)return -__LINE__;
+        }
+#ifdef SODIUM_DLSSG
+        if(useNv&&!plainOutput){
+            nvWaitUs+=duration_cast<microseconds>(steady_clock::now()-waitStart).count();
+            ++nvSamples;
+        }
+#endif
         if(!plainOutput){
             const auto finished=steady_clock::now();
-            budget.observe(duration<float,std::milli>(finished-previousSubmit).count());
+            if(!useNv||UINT64(W)*H<6000000)
+                budget.observe(duration<float,std::milli>(finished-previousSubmit).count());
             const auto us=duration_cast<microseconds>(finished-workAt).count();
             latencySamples.fetch_add((UINT64(us)<<20)+1,std::memory_order_relaxed);
         }
@@ -1168,6 +1249,8 @@ struct Engine {
         if(useNv){
             if(!plainOutput&&!multiplierRejected&&nv->stats.numFramesToGenerateMax&&nv->stats.numFramesToGenerateMax<=5)
                 acceptedMax=std::min(4u,nv->stats.numFramesToGenerateMax+1);
+            if(!plainOutput&&(multiplierRejected||nv->stats.numFramesToGenerateMax))
+                nvLimit=acceptedMax;
             UINT count=plainOutput?1:nv->stats.numFramesActuallyPresented;
             displayCount+=count;
             if(count>1)generatedCount+=count-1;
@@ -1225,14 +1308,15 @@ struct Engine {
         if(useNv){
             // A missing HUD-less pair must never interpolate the game's interface.
             plain|=!isolated;
+            if((plain!=plainOutput||reset)&&submitted&&!wait(submitted))return -3120;
             reset|=plainOutput!=plain;
-            if(plain && nv->fg.active()){nv->fg.stop();nvActual=2;}
+            if(plain && nv->fg.active()){if(nv->fg.stop()!=sl::Result::eOk)return -3120;nvActual=2;}
             if(!plain&&!nv->fg.active())nvWarming=true;
             if(!plain && !nv->fg.active() && nv->fg.enable()!=sl::Result::eOk)return -3109;
             plainOutput=plain;
             if(!plain){
                 if(nv->fg.pending()&&steady_clock::now()-earlyAt>milliseconds(250)){
-                    nv->fg.stop();
+                    if(nv->fg.stop()!=sl::Result::eOk)return -3120;
                     if(nv->fg.enable()!=sl::Result::eOk)return -3109;
                     reset=true;
                 }
@@ -1249,6 +1333,10 @@ struct Engine {
             return rc;
         }
 #endif
+        if(useIntel&&!plain&&intel.port){
+            intel.requested.store(int(chooseXeMultiplier(dt,reset)));
+            if(int rc=intel.applyCount())return rc;
+        }
         if(unified&&plainOutput!=plain){
             if(useIntel){
                 INTEL_OK(intel.xefgSwapChainSetEnabled(intel.handle,plain?0:1));

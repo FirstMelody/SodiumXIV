@@ -34,6 +34,9 @@ struct UnifiedWorker {
         auto data=static_cast<UnifiedWorker*>(raw);
         auto library=data->library;
         data->ref->e->run(data->device.Get(),data->path.c_str(),data->width,data->height);
+#ifdef SODIUM_DLSSG
+        if(data->ref->e->quarantine)return 0; // Deliberately retain the failed device and module.
+#endif
         delete data;
         if(library)FreeLibraryAndExitThread(library,0);
         return 0;
@@ -60,20 +63,18 @@ static HRESULT launchUnified(UnifiedRef& ref,ID3D11Device* device,UINT w,UINT h,
     return S_OK;
 }
 static HWND makeComboWindow(HWND owner,RECT bounds){
-    HWND out=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TRANSPARENT|WS_EX_LAYERED,
+    // A layered window cannot be promoted to Independent Flip, which also keeps
+    // G-Sync/FreeSync from tracking this swap chain. WS_EX_TRANSPARENT already
+    // passes mouse input through, so the window can stay a plain flip surface.
+    return CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TRANSPARENT,
         L"STATIC",L"",WS_POPUP,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,
         owner,nullptr,GetModuleHandleW(nullptr),nullptr);
-    if(out&&!SetLayeredWindowAttributes(out,0,255,LWA_ALPHA)){
-        DestroyWindow(out);
-        return nullptr;
-    }
-    return out;
 }
 static bool mousePasses(HWND owner,HWND popup,POINT p){
     auto target=WindowFromPoint(p);
     return target && target!=popup && GetAncestor(target,GA_ROOT)==owner;
 }
-API HRESULT unifiedOpen(UnifiedRef** out,Engine** engine,IDXGISwapChain* source,const wchar_t* file){
+API HRESULT unifiedOpenXe(UnifiedRef** out,Engine** engine,IDXGISwapChain* source,const wchar_t* file,int multiplier){
     try{
         DXGI_SWAP_CHAIN_DESC d{};
         if(!source||FAILED(source->GetDesc(&d))||!d.Windowed||d.SwapEffect!=DXGI_SWAP_EFFECT_DISCARD||
@@ -89,6 +90,8 @@ API HRESULT unifiedOpen(UnifiedRef** out,Engine** engine,IDXGISwapChain* source,
         s.popup=makeComboWindow(s.owner,s.bounds);
         if(!s.popup||SendMessageW(s.popup,WM_NCHITTEST,0,MAKELPARAM(s.bounds.left+4,s.bounds.top+4))!=HTTRANSPARENT)return E_FAIL;
         s.e->hasLayers=layers::connect(source);
+        if(multiplier<2||multiplier>4)return E_INVALIDARG;
+        s.e->intel.requested=multiplier;
         s.e->useIntel=std::wstring_view(file).ends_with(L"libxess_fg.dll");
 #ifdef SODIUM_DLSSG
         s.e->useNv=std::wstring_view(file).ends_with(L"sl.interposer.dll");
@@ -106,6 +109,16 @@ API HRESULT unifiedOpen(UnifiedRef** out,Engine** engine,IDXGISwapChain* source,
 }
 #ifdef SODIUM_DLSSG
 API int dlssgBridgeVersion(){return 1;}
+API void nvTiming(Engine* e,UINT64* out){
+    if(!out)return;
+    if(!e){
+        auto& host=Engine::processRuntime();
+        out[0]=host.retirement.load();out[1]=host.retireResult.load();
+        return;
+    }
+    out[0]=e->nvSamples.exchange(0);out[1]=e->nvPresentUs.exchange(0);
+    out[2]=e->nvWaitUs.exchange(0);out[3]=e->nvEarly.exchange(0);out[4]=e->nvLimit.load();
+}
 API int nvStartup(Engine* e,UINT* timings){
     if(!e||!e->useNv)return 0;
     if(!timings){
@@ -117,14 +130,29 @@ API int nvStartup(Engine* e,UINT* timings){
 }
 API int nvOptions(Engine* e,int multiplier,int target){
     if(!e||!e->useNv)return 2;
-    if(multiplier)e->nvPolicy=unsigned(std::clamp(multiplier,2,4))|(unsigned(std::clamp(target,0,480))<<8);
+    if(multiplier>0||target>0){
+        const unsigned cap=multiplier==0?4u:unsigned(std::clamp(multiplier,2,4));
+        e->nvPolicy=cap|(unsigned(std::clamp(target,0,480))<<8);
+    }
     return int(e->nvActual.load());
 }
 API void dlssgEngine(int engine){
+    sodium::modernAdapter.store((engine&2)!=0);
     sodium::g_dlssgEngine.store(engine&1);
     sodium::flowChoice.store((unsigned(engine)>>8)&3);
 }
 #endif
+API HRESULT unifiedOpen(UnifiedRef** out,Engine** engine,IDXGISwapChain* source,const wchar_t* file){
+    return unifiedOpenXe(out,engine,source,file,2);
+}
+API int xeOptions(Engine* e,int multiplier,int target){
+    if(!e||!e->useIntel)return 0;
+    if(multiplier>0||target>0){
+        const unsigned cap=multiplier==0?4u:unsigned(std::clamp(multiplier,2,4));
+        e->xePolicy=cap|(unsigned(std::clamp(target,0,480))<<8);
+    }
+    return e->intel.applied;
+}
 API int intelSubmit(Engine* e,IDXGISwapChain* sc,const float* camera){
     if(!e||(!e->useIntel&&!e->useNv)||!camera)return -1;
     if(!e->ready)return 0;

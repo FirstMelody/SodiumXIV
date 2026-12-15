@@ -6,6 +6,7 @@ namespace FramePerfect;
 
 internal sealed unsafe partial class FrameGeneration(string dir,Action<string> log): IDisposable
 {
+    internal readonly XeMfgPrograms XeMfg=new(Path.Combine(dir,"XeMfg"));
     internal RuntimeManager Runtimes=new(dir);
     private readonly string xeDir=Path.Combine(dir,"XeSS");
     private readonly string root=Path.Combine(dir,"FSR");
@@ -77,15 +78,26 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         Enabled=on;
         ScheduleStats="";
         trialEnd=trial?Environment.TickCount64+15000:0;
+        TrackDeficit(0,0,0);
         Rate="";sample=0;total=extra=inputs=misses=0;
         Note(on?"等待前台超分输入": "关闭");
     }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+    private static extern nint GetModuleHandleW(string path);
+    private const string PreviousBridge="07652F4C5E3087C30FDD593869B73465F7EC801B87599247EF8C0589888BAB51";
     private void Load()
     {
         var bridge=Path.Combine(root,"bridge.sha256");
         if(!File.Exists(bridge))throw new IOException("缺少 FSR 桥接文件 · 请把 FSR 文件夹放到 "+root);
         string hash=File.ReadAllText(bridge).Trim();
         if(hash.Length!=64||!hash.All(Uri.IsHexDigit))throw new IOException("桥接版本无效");
+        // Streamline callbacks retain their original bridge until process exit.
+        // Reuse only this verified ABI-compatible build, without changing the disk pointer.
+        if(hash!=PreviousBridge&&AppDomain.CurrentDomain.GetData(Sm86OwnerKey) is nint owner&&owner!=0&&
+            GetModuleHandleW(Path.Combine(root,PreviousBridge+".dll"))==owner){
+            hash=PreviousBridge;
+            log("热重载 · 复用已绑定的 Streamline 原生桥，重启游戏后使用新版");
+        }
         string library=Path.Combine(root,hash+".dll");
         using var stream=File.OpenRead(library);
         if(Convert.ToHexString(SHA256.HashData(stream))!=hash)throw new IOException("补帧桥校验失败");
@@ -191,6 +203,8 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(rc==2){extra++;if(++total==1)Note(hudFrames>0?"插帧中 · UI 已分离":"插帧中 · UI 未分离");}
             if(now-sample>=1000){
                 ReportHud(false,now);
+                // Standalone FSR always presents each original, including skipped inputs.
+                TrackDeficit(now,inputs,inputs+extra);
                 int accepted=inputs-skippedInputs;
                 Limiter.ObserveWindow(accepted,accepted+extra,skippedInputs);
                 Rate=$"FG +{extra*1000.0/(now-sample):F0}/s";

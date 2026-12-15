@@ -79,6 +79,7 @@ public sealed partial class Plugin
         {
             // Earliest framework callback available here, before plugin rendering work.
             fg.UpdateGameplay(ClientState.IsLoggedIn,PlayerState.IsLoaded,quality.StopSlowGeneration,ClientState.IsGPosing);
+            OutputSettings.SampleRefresh();
             fg.ConfigureGeneration(quality);
             if(pacing!=null)pacing.FrameStart();
             else fg.LimitOriginalFrame(quality);
@@ -140,7 +141,9 @@ public sealed partial class Plugin
         var gen=fg!;
         Section("超分辨率");
         Row("引擎");
-        Segments("sr",[gen.AutoLabel,"强制 XeSS"],ref superResolution);
+        if(!gen.AdapterReady)ImGui.TextUnformatted("正在识别显卡…");
+        else if(gen.Rtx)Segments("sr",["DLSS","XeSS"],ref superResolution);
+        else ImGui.TextUnformatted("XeSS");
         if(gen.AdapterReady&&gen.Rtx&&dlss?.HooksOk==true)
         {
             Choice("渲染模式",["跟随游戏","DLAA  ·  100%","质量  ·  67%","平衡  ·  58%","性能  ·  50%","超级性能  ·  33%","自定义"],ref mode);
@@ -162,11 +165,11 @@ public sealed partial class Plugin
             ImGui.SetNextItemWidth(-1);
             ImGui.SliderFloat("##cas",ref sharp,0,100,"%.0f%%",ImGuiSliderFlags.AlwaysClamp);
         }
-        else if(gen.AdapterReady)ImGui.TextWrapped(!gen.Rtx?"自动模式使用 XeSS，渲染尺寸跟随游戏。":"此客户端无法调整 DLSS 参数。");
-        if(superResolution==1&&!gen.Runtimes.Intel.Installed){
-            if(ImGui.Button("前往安装 Intel 运行库")){page=2;Refresh();}
+        else if(gen.AdapterReady)ImGui.TextWrapped(!gen.Rtx?"当前显卡使用 XeSS，渲染尺寸跟随游戏。":"此客户端无法调整 DLSS 参数。");
+        if(gen.AdapterReady&&FrameGeneration.ChooseXe(superResolution==1,gen.Rtx)&&!gen.Runtimes.XeSr.Installed){
+            if(ImGui.Button("前往安装 XeSS 超分")){page=2;Refresh();}
         }
-        if(gen.NeedsXeAttention){
+        if(gen.NeedsXeAttention||(!quality.ForceXeSS&&gen.DlssPending)){
             ImGui.TextWrapped(gen.XeStatus);
             if(ImGui.SmallButton("重新检测输入"))gen.RetryXe();
         }
@@ -205,6 +208,7 @@ public sealed partial class Plugin
     {
         ImGui.TextWrapped(inputInfo);
         if(fg is {UseXe:true} or {NeedsXeAttention:true})ImGui.TextWrapped($"{fg.XeStatus} · 已接管 {fg.XeFrames} 帧");
+        else if(fg is {DlssPending:true})ImGui.TextWrapped(fg.RouteReason);
         else if(dlss!=null){
             var s=dlss.Status;
             ImGui.TextWrapped(s.EvalsPerSecond>0?$"DLSS   {s.RenderW} × {s.RenderH} → {s.OutputW} × {s.OutputH}    {s.NgxMode}    {s.EvalsPerSecond:F1} 帧/秒":"未检测到近期 DLSS 帧，请检查游戏图形设置。");

@@ -394,7 +394,7 @@ int main(int argc,char** argv){
         int periodMs=mode=="cadence40"?25:10;
         const int profiles[]={3,0,1,2,2,1,0,3};
         bool focus=mode=="focus-fsr"||mode=="focus-intel";
-        for(int cycle=0;cycle<(replay?1:cadenceTest?8:bench?4:3);cycle++){
+        for(int cycle=0;cycle<(mode=="mfg"?5:replay?1:cadenceTest?8:bench?4:3);cycle++){
             serialTest=!cadenceTest&&bench&&(cycle==0||cycle==3);
             legacyPacing=cadenceTest&&profiles[cycle]==3;
             for(auto& t:timings)t=0;
@@ -403,10 +403,14 @@ int main(int argc,char** argv){
             UnifiedSession session;
             auto e=session.e.get();
             e->hasLayers=fx;
-            e->useIntel=mode=="offscreen-intel"||mode=="marker-gap"||mode=="hud-probe-intel"||mode=="layers-intel"||mode=="intel"||mode=="focus-intel"||mode=="cadence-intel";
+            e->useIntel=mode=="mfg"||mode=="offscreen-intel"||mode=="marker-gap"||mode=="hud-probe-intel"||mode=="layers-intel"||mode=="intel"||mode=="focus-intel"||mode=="cadence-intel";
             if(cadenceTest)setCadence(e,profiles[cycle]);
             if(e->useIntel){
                 GetFullPathNameW(L"..\\XeSS\\bin\\libxess_fg.dll",MAX_PATH,path,nullptr);
+                if(mode=="mfg"&&cycle!=2){
+                    GetFullPathNameW(L"..\\XeMfg\\libxess_fg.dll",MAX_PATH,path,nullptr);
+                    e->intel.requested=cycle==1?3:4;
+                }
                 for(int j=0;j<32;j+=5)if(j<16)e->camera[j]=e->camera[16+j]=1;
             }
             e->unified=true;e->window=makeComboWindow(window,RECT{0,0,W,H});
@@ -433,6 +437,7 @@ int main(int argc,char** argv){
             bool recovering=false;
             int resumed=0;
             for(int i=0;i<(periodMs==25?140:260);i++){
+                if(mode=="mfg"&&cycle==3&&(i==80||i==180))xeOptions(e,i==80?3:4,0);
                 heartbeat=GetTickCount64();tick=i;stage=e->phase.load();
                 if(focus){
                     if(i==80||i==180){
@@ -687,6 +692,10 @@ int main(int argc,char** argv){
             if(e->useIntel){
                 printf("XeLL sample %u us, marker status %d\n",e->submitUs.load(),e->intel.markerError.load());
                 if(e->intel.markerError||!e->sampleComplete)return 96;
+            }
+            if(mode=="mfg"){
+                int expected=(accepted-2)*(e->intel.requested-1)-(cycle==3?100:0);
+                if(std::abs(int(e->generatedCount)-expected)>10||xeOptions(e,0,0)!=e->intel.requested)return 127;
             }
             bool ok=accepted>70&&e->realCount==accepted&&e->generatedCount>accepted*0.8&&e->displayCount>accepted*1.8&&!e->fault;
             if(focus){

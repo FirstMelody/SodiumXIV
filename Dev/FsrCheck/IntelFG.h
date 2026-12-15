@@ -2,7 +2,22 @@
 #include "../obj/XeSS/inc/xess_fg/xefg_swapchain_d3d12.h"
 #include "../obj/XeSS/inc/xell/xell_d3d12.h"
 #define INTEL_OK(expr) do{int status_=(expr);if(status_<0)return -2000+status_;}while(0)
+#ifdef SODIUM_XEMFG
+bool openXeMfg(HMODULE,HMODULE,const std::wstring&) noexcept;
+void closeXeMfg();
+#endif
 struct IntelFG{
+    bool port{};
+    std::atomic<int> requested{2},applied{2};
+    decltype(&::xefgSwapChainSetNumInterpolatedFrames) setCount{};
+    int applyCount(){
+        int n=requested.load();
+        if(port&&n!=applied){
+            INTEL_OK(setCount(handle,n-1));
+            applied=n;
+        }
+        return 0;
+    }
     HMODULE ll{},fg{};
     xefg_swapchain_handle_t handle{};
     xell_context_handle_t latency{};
@@ -29,6 +44,10 @@ struct IntelFG{
 
     int init(std::wstring file,ID3D12Device* device,ID3D12CommandQueue* queue,IDXGIFactory4* factory,
         HWND win,UINT w,UINT h,Microsoft::WRL::ComPtr<IDXGISwapChain4>& chain){
+        if(requested>2&&(GetModuleHandleW(L"libxess_fg.dll")||GetModuleHandleW(L"libxell.dll"))){
+            // The private pair may already be pinned by a previous session.
+            if(!GetModuleHandleW(file.c_str()))return -2110;
+        }
         auto dir=file.substr(0,file.find_last_of(L"\\/")+1);
         auto load=[&](const wchar_t* name){return LoadLibraryExW((dir+name).c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);};
         ll=load(L"libxell.dll");fg=load(L"libxess_fg.dll");
@@ -53,6 +72,13 @@ struct IntelFG{
         RESOLVE(ll,xellDestroyContext);
 
 #undef RESOLVE
+#ifdef SODIUM_XEMFG
+        if(requested>2){
+            setCount=reinterpret_cast<decltype(setCount)>(GetProcAddress(fg,"xefgSwapChainSetNumInterpolatedFrames"));
+            if(!setCount||!openXeMfg(fg,ll,file))return -2110;
+            port=true;
+        }
+#endif
         INTEL_OK(xefgSwapChainD3D12CreateContext(device,&handle));
         int create=xellD3D12CreateContext(device,&latency);
         if(create!=XELL_RESULT_SUCCESS){fail(create,0,-2);return -2000+create;}
@@ -61,9 +87,20 @@ struct IntelFG{
         d.SampleDesc.Count=1;d.BufferCount=3;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
         d.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;d.Flags=DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
         xefg_swapchain_d3d12_init_params_t p{};p.maxInterpolatedFrames=1;
+        if(port){
+            decltype(&::xefgSwapChainGetProperties) props{};
+            props=reinterpret_cast<decltype(props)>(GetProcAddress(fg,"xefgSwapChainGetProperties"));
+            xefg_swapchain_properties_t caps{};
+            if(!props||props(handle,&caps)<0||caps.maxSupportedInterpolations<3)return -2111;
+            p.maxInterpolatedFrames=3;
+        }
         p.initFlags=XEFG_SWAPCHAIN_INIT_FLAG_INVERTED_DEPTH;p.uiMode=XEFG_SWAPCHAIN_UI_MODE_AUTO;
         INTEL_OK(xefgSwapChainD3D12InitFromSwapChainDesc(handle,win,&d,nullptr,queue,factory,&p));
         INTEL_OK(xefgSwapChainD3D12GetSwapChainPtr(handle,IID_PPV_ARGS(&chain)));
+        if(port){
+            applied=4;
+            if(int rc=applyCount())return rc;
+        }
         // AUTO selects a composition algorithm only when composition is enabled.
         // Interpolate the final backbuffer, with matching HUD-less and UI hints.
         if(setUiComposition)INTEL_OK(setUiComposition(handle,XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_DISABLED));
@@ -102,6 +139,9 @@ struct IntelFG{
         if(enabled)xefgSwapChainSetEnabled(handle,0);
         if(handle)xefgSwapChainDestroy(handle);
         if(latency)xellDestroyContext(latency);
+#ifdef SODIUM_XEMFG
+        if(port)closeXeMfg();
+#endif
         if(fg)FreeLibrary(fg);
         if(ll)FreeLibrary(ll);
     }

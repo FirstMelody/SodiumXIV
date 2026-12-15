@@ -6,7 +6,7 @@ internal enum OutputMode { Native, Flip, Fsr, FsrFlip, IntelFlip, DlssFlip, Cuda
 internal record struct OutputSettings
 {
     internal bool Streamline,Cuda;
-    internal int Multiplier,Flow;
+    internal int Multiplier,XeMultiplier,Flow;
     internal bool Flip,Generation,Intel,Adaptive,Protect,Limit,StopSlow;
     internal int Target,Original,UiDetect,FsrUi;
     internal FrameCadence Cadence;
@@ -14,7 +14,37 @@ internal record struct OutputSettings
         ? Generation ? Streamline ? (Cuda?OutputMode.CudaFlip:OutputMode.DlssFlip) : Intel ? OutputMode.IntelFlip : OutputMode.FsrFlip : OutputMode.Flip
         : Generation ? OutputMode.Fsr : OutputMode.Native;
 
+    internal void SelectEngine(int index,bool rtx){
+        Streamline=rtx&&index is 1 or 2;
+        Intel=!rtx&&index==1;
+        Cuda=rtx&&index==1;
+    }
+    internal readonly int EngineIndex=>Streamline&&!Cuda?2:Intel||Streamline?1:0;
+
     internal static bool IsStreamline(OutputMode mode)=>mode is OutputMode.DlssFlip or OutputMode.CudaFlip;
+    // 2-4 select a fixed multiplier; 0 selects the adaptive multiplier.
+    internal static int ClampMultiplier(int value)=>value==0?0:Math.Clamp(value,2,4);
+    private static int cachedHz;
+    private static long hzSampledAt;
+    // Sample on the main thread only: EnumDisplaySettingsW is too slow for the
+    // render-side limiter, and the game swap chain belongs to the main thread.
+    internal static void SampleRefresh(){
+        long now=Environment.TickCount64;
+        if(now-hzSampledAt<=2000)return;
+        hzSampledAt=now;
+        int hz=SwapChainStatus.Hz();
+        if(hz>0)Volatile.Write(ref cachedHz,hz);
+    }
+    internal static int CachedRefreshTarget(){
+        int hz=Volatile.Read(ref cachedHz);
+        return Math.Clamp(hz>0?hz:60,24,480);
+    }
+    internal static int RefreshTarget(){
+        SampleRefresh();
+        return CachedRefreshTarget();
+    }
+    internal static int ResolveTarget(Configuration c,int refreshHz)=>
+        c.AdaptiveOutput?Math.Clamp(c.OutputTarget,24,480):Math.Clamp(refreshHz>0?refreshHz:60,24,480);
     internal static int SavedFsrUi(Configuration c)=>c.FsrUi is >=0 and <=3?c.FsrUi:c.ProtectHud?0:3;
     internal static OutputMode SavedMode(Configuration c)=>new OutputSettings{
         Flip=c.PreferFlip,Generation=c.PreferGeneration,Intel=c.PreferIntel,Streamline=c.PreferStreamline,Cuda=c.DlssEngine==DlssFgEngine.XeSS
@@ -25,10 +55,11 @@ internal record struct OutputSettings
         Streamline=IsStreamline(mode)||((mode is OutputMode.Native or OutputMode.Flip or OutputMode.Fsr)&&c.PreferStreamline),
         Cuda=mode==OutputMode.CudaFlip||(!IsStreamline(mode)&&c.DlssEngine==DlssFgEngine.XeSS),
         Flow=Math.Clamp(c.CudaFlow,0,3),
-        Multiplier=Math.Clamp(c.FgMultiplier,2,4),
+        XeMultiplier=ClampMultiplier(c.XeFgMultiplier),
+        Multiplier=ClampMultiplier(c.FgMultiplier),
         Intel=mode is OutputMode.IntelFlip || (mode!=OutputMode.FsrFlip && c.PreferIntel),
         StopSlow=c.StopSlowGeneration,Cadence=c.Cadence,Adaptive=c.AdaptiveOutput,Protect=c.ProtectHud,Limit=c.LimitOriginal,
-        Target=c.OutputTarget,Original=c.OriginalLimit,UiDetect=Math.Clamp(c.UiDetection,0,2),FsrUi=SavedFsrUi(c)
+        Target=ResolveTarget(c,CachedRefreshTarget()),Original=c.OriginalLimit,UiDetect=Math.Clamp(c.UiDetection,0,2),FsrUi=SavedFsrUi(c)
     };
     internal readonly void Write(Configuration c){
         c.UseAutomaticOutput=false;
@@ -36,10 +67,12 @@ internal record struct OutputSettings
         c.PreferStreamline=Streamline;
         c.DlssEngine=Cuda?DlssFgEngine.XeSS:DlssFgEngine.Dlss;
         c.CudaFlow=Math.Clamp(Flow,0,3);
-        c.FgMultiplier=Math.Clamp(Multiplier,2,4);
+        c.XeFgMultiplier=ClampMultiplier(XeMultiplier);
+        c.FgMultiplier=ClampMultiplier(Multiplier);
         c.StopSlowGeneration=StopSlow;
         c.Cadence=Cadence;c.AdaptiveOutput=Adaptive;c.ProtectHud=Protect;c.LimitOriginal=Limit;
-        c.OutputTarget=Target;c.OriginalLimit=Original;c.UiDetection=UiDetect;c.FsrUi=FsrUi;
+        if(Adaptive)c.OutputTarget=Math.Clamp(Target,60,480);
+        c.OriginalLimit=Original;c.UiDetection=UiDetect;c.FsrUi=FsrUi;
     }
 }
 
@@ -57,6 +90,7 @@ internal sealed unsafe partial class FrameGeneration
         if(InWorld==active)return;
         lock(gate){
             InWorld=active;
+            TrackDeficit(0,0,0);
             slowSamples=0;
             if(!Enabled&&!Combined)return;
             resetInput=true;
@@ -68,6 +102,14 @@ internal sealed unsafe partial class FrameGeneration
             log(active?"角色已进入游戏，恢复补帧":"角色未进入游戏，仅输出原始帧");
         }
     }
+    private long lastDeficit,deficitUntil;
+    internal bool GenerationBehind=>Environment.TickCount64<Volatile.Read(ref deficitUntil);
+    private void TrackDeficit(long now,long inputs,long outputs){
+        bool behind=inputs>0&&outputs*2<=inputs*3;
+        bool sustained=behind&&lastDeficit!=0&&now-lastDeficit is >=1000 and <1800;
+        lastDeficit=behind?now:0;
+        Volatile.Write(ref deficitUntil,sustained?now+1500:0);
+    }
     private bool SlowGeneration(bool belowInput){
         slowSamples=stopSlow&&InWorld&&belowInput?slowSamples+1:0;
         return slowSamples>=2;
@@ -77,8 +119,15 @@ internal sealed unsafe partial class FrameGeneration
     private OutputMode ActiveMode=>Combined ? DlssActive ? NvMode : IntelActive ? OutputMode.IntelFlip : OutputMode.FsrFlip
         : Flip ? OutputMode.Flip : Enabled ? OutputMode.Fsr : OutputMode.Native;
     internal OutputMode SelectedMode=>pendingMode??ActiveMode;
-    internal OutputMode SettingsMode(Configuration c)=>deferredOutput??(!autoFlipDone&&!c.UseAutomaticOutput&&!Changing
-        ?OutputSettings.SavedMode(c):SelectedMode);
+    // Translate saved engines, commands and reconnects through the same adapter policy.
+    internal OutputMode RouteEngine(OutputMode mode)=>!AdapterReady?mode:mode switch{
+        OutputMode.IntelFlip when Rtx=>OutputMode.CudaFlip,
+        OutputMode.CudaFlip when !Rtx=>OutputMode.IntelFlip,
+        OutputMode.DlssFlip when !Rtx=>OutputMode.FsrFlip,
+        _=>mode
+    };
+    internal OutputMode SettingsMode(Configuration c)=>RouteEngine(deferredOutput??(!autoFlipDone&&!c.UseAutomaticOutput&&!Changing
+        ?OutputSettings.SavedMode(c):SelectedMode));
     internal bool Changing=>pendingMode.HasValue;
     internal OutputMode LastRequest {get;private set;}
     internal volatile bool Paused;
@@ -110,6 +159,7 @@ internal sealed unsafe partial class FrameGeneration
             return;
         }
         var wanted=startup?(config.UseAutomaticOutput?OutputMode.Flip:OutputSettings.SavedMode(config)):deferredOutput??SelectedMode;
+        wanted=RouteEngine(wanted);
         if(!startup&&(pendingMode.HasValue?pendingTrial:trialRequested&&WantsFlip(ActiveMode)))wanted=OutputMode.Native;
         SetDisplayPolicy(exclusive,wanted);
         resumeStartup=startup;
@@ -122,6 +172,7 @@ internal sealed unsafe partial class FrameGeneration
         RequestMode(wanted);
     }
     internal void RequestMode(OutputMode mode,bool test=false){
+        mode=RouteEngine(mode);
         CancelAutomaticFg();
         if(CaptureConflict&&Generates(mode)){
             log(CaptureWarning);
@@ -170,7 +221,7 @@ internal sealed unsafe partial class FrameGeneration
             if(OutputSettings.IsStreamline(mode)&&!CanReuseNv(mode)&&!DlssReady(mode))return;
             if(!KeepsFlip(mode)&&Runtimes.Missing(mode)!=null)return;
             if(engine!=0&&appliedCadence!=Cadence)ApplyCadence();
-            if(mode==ActiveMode&&(!OutputSettings.IsStreamline(mode)||CanReuseNv(mode))){
+            if(mode==ActiveMode&&(mode!=OutputMode.IntelFlip||CanReuseXe)&&(!OutputSettings.IsStreamline(mode)||CanReuseNv(mode))){
                 if(!pendingTrial){
                     trialRequested=false;
                     trialEnd=combinedDeadline=0;

@@ -74,7 +74,7 @@ internal sealed partial class FramePacing : IDisposable
         var mode=EffectiveMode(Generation?.Rtx==true?config.Reflex:ReflexMode.Off,Generation?.ReserveLatency==true);
         bool early=config.EarlyFrameWait&&(mode!=ReflexMode.Off||Generation?.WantsXeLL==true||Generation?.WantsStreamline==true||
             (config.AntiLag2&&Generation?.Radeon==true&&Generation.Combined)||
-            config.LimitOriginal||config.AdaptiveOutput);
+            config.LimitOriginal||config.PreferGeneration);
         if(early&&!probed)ProbeLoop();
         if(mode!=applied && (mode!=attempted || now>=nextProbe))
             Configure(mode,now);

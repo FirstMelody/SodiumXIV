@@ -26,13 +26,14 @@ public sealed partial class Plugin
             "off"=>OutputMode.Native,
             "fg"=>current==OutputMode.Fsr?OutputMode.Native:OutputMode.Fsr,
             "flip"=>current==OutputMode.Flip?OutputMode.Native:OutputMode.Flip,
-            "xefg" when current==OutputMode.IntelFlip=>OutputMode.Native,
+            "xefg" when current is OutputMode.IntelFlip or OutputMode.CudaFlip=>OutputMode.Native,
             "xefg" or "xefg on"=>OutputMode.IntelFlip,
             "combo" when current is OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip=>OutputMode.Native,
             "on" or "combo"=>quality.PreferStreamline?(quality.DlssEngine==DlssFgEngine.XeSS?OutputMode.CudaFlip:OutputMode.DlssFlip):quality.PreferIntel?OutputMode.IntelFlip:OutputMode.FsrFlip,
             _=>null
         };
         if(mode==null){Toggle();return;}
+        mode=fg.RouteEngine(mode.Value);
         if(trial.Owned && mode is OutputMode.Flip or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip){
             visible=true;page=1;return;
         }
@@ -185,6 +186,8 @@ public sealed partial class Plugin
     private void DrawOutput(FrameGeneration gen)
     {
         var current=OutputSettings.Read(quality,gen.SettingsMode(quality));
+        if(gen.AdapterReady&&current.Flip&&current.Generation)
+            current.SelectEngine(current.EngineIndex,gen.Rtx);
         var draft=outputDraft??current;
         Section("输出方式");
         if(gen.ExclusiveOutput)ImGui.TextWrapped("独占全屏暂停 Flip 和依赖它的补帧引擎，返回窗口模式后恢复。");
@@ -197,32 +200,53 @@ public sealed partial class Plugin
         {
             Row("补帧引擎");
             if(draft.Flip){
-                int selected=draft.Streamline?(draft.Cuda?3:2):draft.Intel?1:0;
-                if(Segments("engine",["FSR FG","XeFG","DLSS FG","CUDA XeFG"],ref selected)){
-                    draft.Streamline=selected>=2;
-                    draft.Intel=selected==1;
-                    draft.Cuda=selected==3;
+                if(!gen.AdapterReady)ImGui.TextUnformatted("正在识别显卡…");
+                else{
+                    int selected=draft.EngineIndex;
+                    if(!gen.Rtx&&selected==2)selected=0;
+                    Segments("engine",gen.Rtx?["FSR FG","XeFG","DLSSG"]:["FSR FG","XeFG"],ref selected);
+                    draft.SelectEngine(selected,gen.Rtx);
+                }
+                if(draft.Intel&&gen.Radeon){
+                    Row("补帧倍率");
+                    int index=draft.XeMultiplier switch{2=>0,3=>1,4=>2,_=>3};
+                    if(Segments("xeMult",["×2","×3","×4","自适应"],ref index))draft.XeMultiplier=index==3?0:index+2;
+                    if(index>0){
+                        ImGui.TextWrapped("AMD XeMFG 实验版 · 使用第三方模型适配，可能引起游戏崩溃。自适应按帧时间在 ×2–×4 间自动调节倍率。");
+                        var model=gen.XeMfg;
+                        if(!model.Installed&&!model.Busy&&ImGui.Button("下载多帧模型数据（5.1 MB）"))model.Install();
+                        if(model.Status.Length!=0)ImGui.TextWrapped(model.Status);
+                        if(gen.XeFallback.Length!=0)ImGui.TextWrapped(gen.XeFallback);
+                    }
                 }
                 if(draft.Streamline){
                     if(gen.AdapterReady&&gen.Rtx){
-                        if(draft.Cuda&&!FrameGeneration.CompatibleGpu(gen.AdapterName))
-                            ImGui.TextWrapped("CUDA XeFG 仅适用于受支持的 RTX 20/30。请使用 DLSS FG。");
-                        else if(!gen.Streamline.Installed)DrawStreamline(gen.Streamline);
+                        var installer=gen.Installer(draft.Cuda);
+                        if(draft.Cuda&&!FrameGeneration.ModernGpu(gen.AdapterName)&&!FrameGeneration.CompatibleGpu(gen.AdapterName))
+                            ImGui.TextWrapped("当前设备不支持 CUDA XeFG。");
+                        else if(!installer.Ready(draft.Cuda))DrawStreamline(installer,draft.Cuda);
+                        if(FrameGeneration.IsAdaGaming(gen.AdapterName)){
+                            ImGui.TextWrapped("RTX 40 · 全倍率使用第三方后端，改倍率无需重启。");
+                            if(installer.Ready(draft.Cuda))ImGui.TextWrapped(ThirdPartyWarning);
+                        }else if(gen.HasOptionalFg&&draft.Cuda){
+                            if(installer.Ready(draft.Cuda))ImGui.TextWrapped(ThirdPartyWarning);
+                            ImGui.TextWrapped("与官方运行库隔离。切换运行库后需完全重启游戏。");
+                        }
                     }
                     if(ImGui.SmallButton("运行库下载与安装说明")){
                         try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/FirstMelody/SodiumXIV/blob/main/Dev/DlssG/README.md"){UseShellExecute=true});}
                         catch(Exception ex){error="无法打开运行库说明 · "+ex.Message;}
                     }
-                    ImGui.TextWrapped(draft.Cuda?"需要兼容运行库和 CUDA 内核。":"优先使用 NVIDIA 原生运行库。");
+                    if(draft.Cuda)ImGui.TextWrapped("XeFG 使用 CUDA 后端。");
                     if(draft.Cuda){
                         Row("光流精度");
                         Segments("cudaFlow",["粗","中","细","4K 降档"],ref draft.Flow);
                         if(ImGui.IsItemHovered())ImGui.SetTooltip("4K 降档在输出达到 829 万像素时使用粗精度，其他分辨率使用中精度。更改精度会重建输出。");
                     }
                     Row("补帧倍率");
-                    int index=draft.Multiplier-2;
-                    if(Segments("fgmult",["×2","×3","×4"],ref index))draft.Multiplier=index+2;
-                    ImGui.TextWrapped("按设备能力限制倍率。自适应时此项为上限。");
+                    int index=draft.Multiplier switch{2=>0,3=>1,4=>2,_=>3};
+                    if(Segments("fgmult",["×2","×3","×4","自适应"],ref index))draft.Multiplier=index==3?0:index+2;
+                    ImGui.TextWrapped("自适应按帧时间在 ×2–×4 间自动选择；×3/×4 受运行库报告的能力限制。");
                 }
             }
             else ImGui.TextUnformatted("FSR FG · 其他引擎需开启 Flip");
@@ -236,10 +260,22 @@ public sealed partial class Plugin
                 draft.Cadence=(FrameCadence)cadence;
             Row("帧率策略");
             int strategy=draft.Adaptive?1:0;
-            if(Segments("strategy",["固定倍率","自适应目标"],ref strategy))draft.Adaptive=strategy==1;
+            if(Segments("strategy",["垂直同步","自适应目标"],ref strategy)){
+                if(strategy==1){
+                    draft.Adaptive=true;
+                    draft.Target=Math.Clamp(quality.OutputTarget,60,480);
+                }else{
+                    draft.Adaptive=false;
+                    draft.Target=OutputSettings.RefreshTarget();
+                }
+            }
             if(draft.Adaptive){
                 FpsSlider("目标提交帧率",ref draft.Target,60,480);
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("按插帧提交比例调整原始帧上限，按实际提交倍率计算。不会跟随显示器刷新率。Ctrl + 点击输入数值。");
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("按插帧提交比例调整原始帧上限，按实际提交倍率计算。Ctrl + 点击输入数值。");
+            }else{
+                Row("目标刷新率");
+                ImGui.TextColored(Subtle,$"{draft.Target} Hz");
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("以显示器当前刷新率为目标提交，按实际提交倍率调节原始帧上限。G-Sync/FreeSync 由显卡驱动启用，无边框全屏时自动生效。");
             }
             bool fsrFlip=draft.Flip&&!draft.Streamline&&!draft.Intel;
             if(fsrFlip){
@@ -275,13 +311,14 @@ public sealed partial class Plugin
         ImGui.AlignTextToFramePadding();
         float cap=gen.Limiter.Current;
         var hint=cap>0?$"当前上限 {cap:0.#} FPS":"仅前台生效";
-        int multiplier=draft.Flip&&draft.Streamline?draft.Multiplier:2;
-        if(draft.Limit&&draft.Generation&&draft.Adaptive&&multiplier*draft.Original<draft.Target)
+        int multiplier=draft.Flip&&draft.Streamline?(draft.Multiplier==0?4:draft.Multiplier):
+            draft.Flip&&draft.Intel&&gen.Radeon&&gen.XeMfg.Installed?(draft.XeMultiplier==0?4:draft.XeMultiplier):2;
+        if(draft.Limit&&draft.Generation&&multiplier*draft.Original<draft.Target)
             hint=$"手动限制后最高 {multiplier*draft.Original} FPS";
         ImGui.TextColored(Subtle,hint);
         if(draft.Limit){
             FpsSlider("手动上限",ref draft.Original,30,360);
-            if(ImGui.IsItemHovered())ImGui.SetTooltip("仅限制前台游戏的原始帧。与自适应同时使用时取较低值。");
+            if(ImGui.IsItemHovered())ImGui.SetTooltip("仅限制前台游戏的原始帧。与帧率策略同时使用时取较低值。");
         }
         outputDraft=draft==current?null:draft;
         if(!gen.Changing&&gen.DlssError.Length!=0)ImGui.TextWrapped(gen.DlssError);
@@ -306,7 +343,7 @@ public sealed partial class Plugin
             ImGui.TextColored(Warn,"启用 Flip 前请先退出独占全屏");
             return;
         }
-        if(!gen.KeepsFlip(draft.Mode)&&gen.Runtimes.Missing(draft.Mode) is {} missing){
+        if(!gen.KeepsFlip(draft.Mode)&&gen.Runtimes.Missing(gen.RouteEngine(draft.Mode)) is {} missing){
             if(Primary("安装运行库",7)){page=2;Refresh();}
             ImGui.SameLine();
             ImGui.TextColored(Warn,missing.Description);
@@ -322,6 +359,7 @@ public sealed partial class Plugin
             gen.UiDetect=draft.UiDetect;
             gen.FsrUi=draft.FsrUi;
             gen.Cadence=draft.Cadence;
+            gen.XeFallback="";
             gen.ConfigureGeneration(quality);
             gen.RequestMode(draft.Mode);
             outputDraft=null;

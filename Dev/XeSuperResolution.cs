@@ -15,7 +15,13 @@ internal sealed unsafe partial class FrameGeneration
     private nint xeModule,xeSession,adapterSource;
     private string xePath="";
     private Task<string>? verifiedRuntime;
-    private bool routedDlss,attemptedRoute;
+    private bool routedDlss,rebuildPending;
+    private long nextRoute;
+    internal string RouteReason {get;private set;}="";
+    // The game channel is an input source, never the user's engine selection.
+    internal static bool CanRoute(bool rtx,bool hooks,bool supported,byte channel)=>
+        rtx&&hooks&&supported&&channel==1;
+    internal static bool RequestRebuild(long now,long next)=>now>=next;
     private nint graphicsOwner;
     private volatile bool xeUnavailable,hasAdapter;
     // Rebuilding the swap chain or retrying XeSS must never re-arm a cancelled session.
@@ -23,10 +29,10 @@ internal sealed unsafe partial class FrameGeneration
     private long nextAdapterProbe;
     private byte currentChannel;
     internal bool NeedsXeAttention=>xeUnavailable || (UseXe&&!XeActive);
+    internal long AdapterLuid;
     internal bool Radeon {get;private set;}
     internal bool AdapterReady=>hasAdapter;
-    internal string AutoLabel=>!hasAdapter?"自动  ·  检测中":
-        ChooseXe(false,Rtx,currentChannel)?"自动  ·  XeSS":currentChannel==2?"自动  ·  DLSS":"自动  ·  等待输入";
+    internal bool DlssPending=>hasAdapter&&Rtx&&currentChannel!=2;
 
     internal static bool AllowsAutoFg(Configuration config) =>
         !config.ForceXeSS && config.PreferGeneration && config.PreferFlip && !config.PreferIntel;
@@ -57,7 +63,7 @@ internal sealed unsafe partial class FrameGeneration
     internal volatile string XeStatus="等待游戏画面";
     internal bool Rtx {get;private set;}
     internal bool XeActive=>UseXe&&xeCode==0&&Environment.TickCount64-Interlocked.Read(ref lastXe)<500;
-    internal static bool ChooseXe(bool manual,bool rtx,byte channel)=>manual||!rtx||channel==1;
+    internal static bool ChooseXe(bool manual,bool rtx)=>manual||!rtx;
     internal static bool IsRtx(uint vendor,string name)=>vendor==0x10de&&
         name.Contains("RTX",StringComparison.OrdinalIgnoreCase);
     private static void VerifyXe(string path,string hash){
@@ -94,7 +100,7 @@ internal sealed unsafe partial class FrameGeneration
             cfg->GraphicsRezoUpscaleType=1;
             device->RequestResolutionChange=1;
         }
-        routedDlss=attemptedRoute=false;
+        routedDlss=rebuildPending=false;nextRoute=0;
     }
     private void DisposeXe(){
         if(routedDlss)RestoreRoute();
@@ -111,7 +117,7 @@ internal sealed unsafe partial class FrameGeneration
         if(Interlocked.Exchange(ref retryPending,0)!=0){
             // A UI request must not clear the path underneath an in-flight render callback.
             xeUnavailable=false;
-            nextAdapterProbe=0;
+            nextAdapterProbe=0;nextRoute=0;
             hasAdapter=false;
             verifiedRuntime=null;
         }
@@ -136,8 +142,9 @@ internal sealed unsafe partial class FrameGeneration
                         AdapterName="暂未识别渲染设备，正在重试";
                         return;
                     }
-                    nextAdapterProbe=0;
+                    nextAdapterProbe=0;nextRoute=0;
                     AdapterName=new string((char*)&info.Description);
+                    AdapterLuid=((long)info.AdapterLuid.HighPart<<32)|info.AdapterLuid.LowPart;
                     Radeon=info.VendorId==0x1002;
                     Rtx=IsRtx(info.VendorId,AdapterName);
                     log($"DXGI 渲染设备 · {AdapterName} · {info.VendorId:X4}:{info.DeviceId:X4} · RTX={Rtx}");
@@ -147,27 +154,42 @@ internal sealed unsafe partial class FrameGeneration
             var graphics=GraphicsConfig.Instance();
             if(graphics==null)return;
             if(graphicsOwner!=(nint)graphics){
-                graphicsOwner=(nint)graphics;routedDlss=attemptedRoute=false;
+                graphicsOwner=(nint)graphics;routedDlss=rebuildPending=false;nextRoute=0;
             }
             // Preserve the user's on-disk setting. Never force NGX on unsupported hardware.
-            if(Rtx&&hooksOk&&dev->IsDlssSupported&&graphics->GraphicsRezoUpscaleType==1&&!attemptedRoute){
-                attemptedRoute=routedDlss=true;
+            var now=Environment.TickCount64;
+            if(CanRoute(Rtx,hooksOk,dev->IsDlssSupported,graphics->GraphicsRezoUpscaleType)){
+                routedDlss=rebuildPending=true;
                 graphics->GraphicsRezoUpscaleType=2;
+            }
+            // A settings reload may write FSR repeatedly. Keep the override,
+            // and issue one deferred rebuild if the channel changed during cooldown.
+            if(rebuildPending&&Rtx&&hooksOk&&dev->IsDlssSupported&&
+               graphics->GraphicsRezoUpscaleType==2&&RequestRebuild(now,nextRoute)){
+                rebuildPending=false;
+                nextRoute=now+3000;
                 dev->RequestResolutionChange=1;
-                log("超分 · 临时启用游戏 DLSS 输入通道");
+                log("超分 · 覆盖游戏 FSR 设置，使用 DLSS 输入通道");
             }
             if(!Rtx&&routedDlss)RestoreRoute();
             currentChannel=graphics->GraphicsRezoUpscaleType;
-            bool want=ChooseXe(manual,Rtx,currentChannel);
-            if(want&&!Runtimes.Intel.Installed){
-                XeStatus="需要安装 Intel 运行库，请前往「运行库与状态」";
+            string reason=manual?"已选择 XeSS":!Rtx?"非 RTX 渲染设备，使用 XeSS":
+                currentChannel==2?"已选择 DLSS · 游戏 DLSS 通道":
+                !hooksOk?"DLSS 接入未就绪":!dev->IsDlssSupported?"游戏未报告 DLSS 支持":"等待游戏 DLSS 通道";
+            if(reason!=RouteReason){
+                RouteReason=reason;
+                log($"超分路由 · {reason} · 通道 {currentChannel} · RTX={Rtx}");
+            }
+            bool want=ChooseXe(manual,Rtx);
+            if(want&&!Runtimes.XeSr.Installed){
+                XeStatus="需要安装 XeSS 超分，请前往「运行库与状态」";
                 return;
             }
             if(want&&xePath.Length==0){
                 if(verifiedRuntime==null){
-                    var file=Path.Combine(Runtimes.Intel.Current,"libxess.dll");
+                    var file=Path.Combine(Runtimes.XeSr.Current,"libxess.dll");
                     if(!File.Exists(file))throw new IOException("缺少 libxess.dll · 请在运行库页安装 Intel 组件");
-                    verifiedRuntime=Task.Run(()=>{VerifyXe(file,Runtimes.Intel.Expected(file,IntelHash));return file;});
+                    verifiedRuntime=Task.Run(()=>{VerifyXe(file,Runtimes.XeSr.Expected(file,IntelHash));return file;});
                 }
                 if(!verifiedRuntime.IsCompleted){XeStatus="正在校验 Intel XeSS";return;}
                 xePath=verifiedRuntime.GetAwaiter().GetResult();
@@ -184,7 +206,7 @@ internal sealed unsafe partial class FrameGeneration
                 XeStatus="等待新的场景帧";
             }
             if(!UseXe){
-                XeStatus=graphics->GraphicsRezoUpscaleType==2?"DLSS · RTX":"正在等待 DLSS 通道";
+                XeStatus=currentChannel==2?"DLSS · RTX":RouteReason;
             }
         }catch(Exception e){XeError(e.Message);}
     }

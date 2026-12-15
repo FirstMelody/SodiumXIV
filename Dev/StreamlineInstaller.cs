@@ -6,6 +6,16 @@ namespace FramePerfect;
 internal sealed unsafe partial class FrameGeneration
 {
     internal readonly StreamlineInstaller Streamline=new(dir);
+    internal readonly StreamlineInstaller OptionalFg=new(Path.Combine(dir,"Compatibility"));
+    internal bool HasOptionalFg=>AdapterReady&&Rtx&&ModernGpu(AdapterName)&&!IsAdaGaming(AdapterName);
+    internal StreamlineInstaller Installer(bool cuda)=>ModernGpu(AdapterName)&&
+        WantsCompat(cuda?OutputMode.CudaFlip:OutputMode.DlssFlip)?OptionalFg:Streamline;
+    internal StreamlineInstaller PrimaryFg=>Installer(false);
+    internal void CheckStreamline(){
+        if(!AdapterReady||!Rtx)return;
+        PrimaryFg.Check(WantsCompat(OutputMode.DlssFlip));
+        if(HasOptionalFg)OptionalFg.Check(true);
+    }
     internal static IEnumerable<StreamlineInstaller.Asset> StreamlineFiles(bool legacy)
     {
         foreach(var (name,hash) in DlssFiles)yield return new(name,hash);
@@ -22,31 +32,37 @@ internal sealed unsafe partial class FrameGeneration
 
 internal sealed class StreamlineInstaller(string dir)
 {
-    internal record Asset(string Name,string Hash,string? ThirdParty=null);
+    internal record Asset(string Name,string Hash,string? ThirdParty=null){
+        internal string Entry=>ThirdParty?.Replace('\\','/')??"bin/x64/"+Name;
+    }
     private const string Official="https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip";
     private const string Legacy="https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.3-bugfix2/dlssg-release-0.4.3-bugfix2-x64.zip";
     private static readonly HttpClient Client=new(){Timeout=TimeSpan.FromMinutes(15)};
-    internal volatile bool Busy,Checked,Installed,Installing;
+    internal volatile bool Busy,Checked,Installed,Installing,CudaInstalled;
+    internal bool Ready(bool cuda)=>cuda?CudaInstalled:Installed;
     internal bool Compatible {get;private set;}
     internal volatile string Status="待检查";
-    internal string Description=>Compatible?"DLSS FG + CUDA XeFG · 第三方兼容包（最多 402 MiB）":"DLSS FG · NVIDIA Streamline 2.14.16（263 MiB）";
+    internal string Description=>Installed?(Compatible?"DLSSG · 兼容包":"DLSSG · NVIDIA Streamline"):Compatible?"DLSSG · 兼容包（按需约 11 MiB）":"DLSSG · NVIDIA Streamline（按需约 5 MiB）";
+    internal string CudaDescription=>CudaInstalled?"XeFG · CUDA":Installed?"XeFG · 补装 CUDA 内核（约 17 MiB）":"XeFG · CUDA 兼容包（按需约 28 MiB）";
     internal static string Folder(string root,bool legacy){
         var path=Path.Combine(root,"DLSSG");
         return !legacy&&(Directory.Exists(Path.Combine(path,"official"))||Directory.Exists(Path.Combine(path,"sm86")))
             ?Path.Combine(path,"official"):path;
     }
+    internal string DirectoryFor(bool compatible)=>Folder(dir,compatible);
     internal void Check(bool legacy){
         if(Busy)return;
         Compatible=legacy;
         Run(false);
     }
     internal void Install()=>Run(true);
+    internal void InstallCuda()=>Run(true,true);
     private static bool Valid(string path,string hash){
         if(!File.Exists(path))return false;
         using var file=File.OpenRead(path);
         return Convert.ToHexString(SHA256.HashData(file))==hash;
     }
-    private void Run(bool install){
+    private void Run(bool install,bool cuda=false){
         if(Busy)return;
         Busy=true;
         Installing=install;
@@ -56,18 +72,24 @@ internal sealed class StreamlineInstaller(string dir)
                 var folder=Folder(dir,Compatible);
                 var assets=FrameGeneration.StreamlineFiles(Compatible).ToArray();
                 var missing=assets.Where(a=>!Valid(Path.Combine(folder,a.Name),a.Hash)).ToArray();
-                if(missing.Length!=0){
-                    Installed=false;
-                    if(!install){Status=$"缺失或校验失败 · {missing[0].Name}";return;}
-                    await Repair(folder,missing);
-                }
-                if(install){
-                    foreach(var asset in assets)
+                bool Kernel(Asset a)=>a.Entry.EndsWith("/xefg_kernels.dll",StringComparison.Ordinal);
+                Installed=!missing.Any(a=>!Kernel(a));
+                CudaInstalled=Compatible&&missing.Length==0;
+                var required=missing.Where(a=>cuda||!Kernel(a)).ToArray();
+                if(required.Length!=0){
+                    if(!install){Status=$"缺失或校验失败 · {required[0].Name}";return;}
+                    await Repair(folder,required);
+                    foreach(var asset in required)
                         if(!Valid(Path.Combine(folder,asset.Name),asset.Hash))throw new IOException("安装校验失败 · "+asset.Name);
+                    Installed=true;
+                    CudaInstalled=Compatible&&(cuda||!missing.Any(Kernel));
                 }
-                Installed=true;
                 Status=install?"已校验 · 请完全重启游戏":"已校验";
-            }catch(Exception ex){Installed=false;Status="检查或安装失败 · "+ex.Message;}
+            }catch(Exception ex){
+                if(!cuda)Installed=false;
+                CudaInstalled=false;
+                Status="检查或安装失败 · "+ex.Message;
+            }
             finally{Installing=false;Checked=true;Busy=false;}
         });
     }
@@ -76,6 +98,12 @@ internal sealed class StreamlineInstaller(string dir)
         Directory.CreateDirectory(stage);
         try{
             foreach(var group in missing.GroupBy(a=>a.ThirdParty!=null)){
+                using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(15));
+                var assets=group.ToArray();
+                if(await RuntimeSlices.Fetch(Client,group.Key?Legacy:Official,group.Key,stage,assets,
+                    message=>Status=message,timeout.Token))continue;
+                // Some mirrors ignore ranges. Discard partial staging files only.
+                foreach(var asset in assets)File.Delete(Path.Combine(stage,asset.Name));
                 var zip=Path.Combine(stage,"runtime.zip");
                 await Download(group.Key,zip);
                 Extract(zip,stage,group);
@@ -88,7 +116,7 @@ internal sealed class StreamlineInstaller(string dir)
     }
     private async Task Download(bool thirdParty,string zip){
         string title=thirdParty?"兼容包":"Streamline";
-        Status="正在连接 · "+title;
+        Status="不支持分段下载，改用完整包 · "+title;
         using var request=new HttpRequestMessage(HttpMethod.Get,thirdParty?Legacy:Official);
         request.Headers.UserAgent.ParseAdd("SodiumXIV-Dalamud-plugin");
         using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(15));
@@ -111,7 +139,7 @@ internal sealed class StreamlineInstaller(string dir)
     internal static void Extract(string zip,string stage,IEnumerable<Asset> files){
         using var archive=ZipFile.OpenRead(zip);
         foreach(var asset in files){
-            string name=asset.ThirdParty?.Replace('\\','/')??"bin/x64/"+asset.Name;
+            string name=asset.Entry;
             var entry=archive.GetEntry(name)??throw new IOException("压缩包缺失 · "+name);
             if(entry.Length>128L*1024*1024)throw new IOException("文件大小异常 · "+name);
             string dest=Path.Combine(stage,asset.Name);

@@ -1,4 +1,4 @@
-﻿param(
+param(
     [ValidatePattern('^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')]
     [string]$ReleaseTag
 )
@@ -46,6 +46,12 @@ Copy-Item (Join-Path $xe 'LICENSE.txt') $xeDest
 Copy-Item (Join-Path $xe 'FpXe.dll') (Join-Path $xeDest "$xeHash.dll")
 Set-Content (Join-Path $xeDest 'bridge.sha256') $xeHash
 
+$dlssgDll = Join-Path $root 'obj\DlssG\SodiumDlssg.dll'
+if (!(Test-Path $dlssgDll)) { throw '缺少 SodiumDlssg.dll，请先运行 DlssG\Native\Build.ps1' }
+$dlssgDest = Join-Path $stage 'DLSSG'
+New-Item -ItemType Directory -Force $dlssgDest | Out-Null
+Copy-Item $dlssgDll (Join-Path $dlssgDest 'SodiumDlssg.dll')
+
 foreach($item in @{
     'libxess_fg.dll'='EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27'
     'libxell.dll'='D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7'
@@ -54,6 +60,7 @@ foreach($item in @{
     if((Get-FileHash $path).Hash -ne $item.Value){throw "Intel runtime mismatch"}
 }
 Copy-Item "$root\AMD-LICENSE.md" $fg
+Copy-Item "$root\XeMfg\LICENSE" "$fg\XeMFG-LICENSE.txt"
 Copy-Item "$root\FsrCheck\ANTILAG-LICENSE.txt" $fg
 Copy-Item "$root\..\assets\icon.png" $stage
 Copy-Item "$root\..\README.md" $stage

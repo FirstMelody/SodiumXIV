@@ -78,7 +78,7 @@ internal sealed unsafe partial class FrameGeneration
             return;
         }
         if(!CanAutoFlip(config))return;
-        var desired=config.UseAutomaticOutput||CaptureConflict?OutputMode.Flip:OutputSettings.SavedMode(config);
+        var desired=config.UseAutomaticOutput||CaptureConflict?OutputMode.Flip:RouteEngine(OutputSettings.SavedMode(config));
         if(Runtimes.Missing(desired)!=null)return;
         long now=Environment.TickCount64;
         if(now<nextFlipProbe)return;
@@ -107,7 +107,7 @@ internal sealed unsafe partial class FrameGeneration
             CancelAutomaticFg();
             LastRequest=config.UseAutomaticOutput
                 ? (generate?OutputMode.FsrFlip:OutputMode.Flip)
-                : (CaptureConflict?OutputMode.Flip:OutputSettings.SavedMode(config));
+                : (CaptureConflict?OutputMode.Flip:RouteEngine(OutputSettings.SavedMode(config)));
             if(OutputSettings.IsStreamline(LastRequest))CheckDlss(LastRequest);
             pendingMode=LastRequest;
             pendingTrial=false;

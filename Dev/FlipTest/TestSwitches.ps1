@@ -73,11 +73,26 @@ $choose=$type.GetMethod('ChooseXe',$static)
 foreach($case in @(@(0x10de,'NVIDIA GeForce RTX 3070 Laptop GPU',$true),@(0x10de,'NVIDIA GeForce GTX 1080',$false),@(0x1002,'AMD Radeon RX 7800 XT',$false),@(0x8086,'Intel Arc A770',$false))){
     $rtx=$identify.Invoke($null,@([uint32]$case[0],$case[1]))
     if($rtx -ne $case[2]){throw 'Adapter classification failed'}
-    if($choose.Invoke($null,@($false,$rtx,[byte]2)) -eq $rtx){throw 'Auto selection failed'}
-    if(!$choose.Invoke($null,@($true,$rtx,[byte]2))){throw 'Manual XeSS selection failed'}
-    if(!$choose.Invoke($null,@($false,$rtx,[byte]1))){throw 'Spatial fallback failed'}
+    if($choose.Invoke($null,@($false,$rtx)) -eq $rtx){throw 'Default engine selection failed'}
+    if(!$choose.Invoke($null,@($true,$rtx))){throw 'Manual XeSS selection failed'}
 }
-'PASS: adapter routing'
+$canRoute=$type.GetMethod('CanRoute',$static)
+$rebuild=$type.GetMethod('RequestRebuild',$static)
+if(!$identify.Invoke($null,@([uint32]0x10de,'NVIDIA GeForce RTX 2060 SUPER'))){throw '2060 Super'}
+foreach($channel in 1,2,1,2,1,2,1,1,1,0){
+    if($choose.Invoke($null,@($false,$true))){throw 'RTX reverted to XeSS'}
+    if($canRoute.Invoke($null,@($true,$true,$true,[byte]$channel)) -ne ($channel -eq 1)){throw 'DLSS override'}
+}
+foreach($case in @(@($false,$true,$true),@($true,$false,$true),@($true,$true,$false))){
+    if($canRoute.Invoke($null,@($case[0],$case[1],$case[2],[byte]1))){throw 'Unsafe override'}
+}
+if($rebuild.Invoke($null,@([long]500,[long]3000)) -or !$rebuild.Invoke($null,@([long]3000,[long]3000))){throw 'Rebuild coalescing'}
+$modern=$type.GetMethod('ModernGpu',$static)
+$ada=$type.GetMethod('IsAdaGaming',$static)
+foreach($model in 'NVIDIA GeForce RTX 4070 Ti','NVIDIA GeForce RTX 5070 Ti Laptop GPU'){
+    if(!$modern.Invoke($null,@($model)) -or $ada.Invoke($null,@($model)) -ne $model.Contains('4070')){throw 'Modern runtime selection'}
+}
+'PASS: explicit DLSS and XeSS, game overrides and rebuild throttling'
 $flags=[Reflection.BindingFlags]'NonPublic,Public,Instance'
 $ctor=$type.GetConstructors($flags)[0]
 $instance=$ctor.Invoke(@($PSScriptRoot,[Action[string]]{param($line) [Console]::WriteLine($line)}))
@@ -96,6 +111,23 @@ foreach($state in [Enum]::GetValues($asm.GetType('FramePerfect.OutputMode',$true
     if(($null -ne $missing.Invoke($empty,@($state))) -ne ($state.ToString() -notin 'Native','DlssFlip','CudaFlip')){throw "Missing dependency not reported $state"}
     if($missing.Invoke($complete,@($state))){throw "Existing runtime ignored $state"}
 }
+# Super-resolution and native frame generation may be installed independently.
+$xeFolder=Join-Path $emptyRoot.FullName 'XeSS'
+New-Item -ItemType Directory -Force $xeFolder|Out-Null
+$intelMode=[Enum]::Parse($asm.GetType('FramePerfect.OutputMode',$true),'IntelFlip')
+foreach($srOnly in $true,$false){
+    if($srOnly){
+        Copy-Item "$fixture/XeSS/libxess.dll" $xeFolder
+    }else{
+        Remove-Item -LiteralPath "$xeFolder/libxess.dll"
+        Copy-Item "$fixture/XeSS/libxess_fg.dll","$fixture/XeSS/libxell.dll" $xeFolder
+    }
+    $split=$managerType.GetConstructors($flags)[0].Invoke(@($emptyRoot.FullName))
+    $sr=$managerType.GetField('XeSr',$flags).GetValue($split)
+    if($sr.GetType().GetField('Installed',$flags).GetValue($sr) -ne $srOnly -or
+        ($null -ne $missing.Invoke($split,@($intelMode))) -ne $srOnly){throw 'XeSS and XeFG installation coupled'}
+}
+'PASS: independent XeSS and XeFG+XeLL installations'
 # DLSS-G uses a private pinned SDK directory. The FSR/Xe runtime manager must not install it.
 $dlssProbe=$type.GetConstructors($flags)[0].Invoke(@($emptyRoot.FullName,[Action[string]]{param($line)}))
 $type.GetMethod('SetCombined',$flags).Invoke($dlssProbe,@($true,$false))
@@ -287,6 +319,14 @@ foreach($backend in 'FsrFlip','IntelFlip','DlssFlip','CudaFlip'){
 }
 'PASS: applying Flip preserves all four live backend sessions'
 $world=$type.GetMethod("UpdateGameplay",$flags)
+$track=$type.GetMethod('TrackDeficit',$flags)
+$behind=$type.GetProperty('GenerationBehind',$flags)
+$clock=[Environment]::TickCount64
+foreach($case in @(@(-3000,120,$false),@(-2000,89,$false),@(-1000,90,$true),@(0,91,$false))){
+    $track.Invoke($instance,@([long]($clock+$case[0]),[long]60,[long]$case[1]))
+    if($behind.GetValue($instance) -ne $case[2]){throw 'GPU warning gate mismatch'}
+}
+'PASS: GPU warning requires two windows at or below 1.5x and clears on recovery'
 $slow=$type.GetMethod("SlowGeneration",$flags)
 $plain=$type.GetProperty("PlainFrames",$flags)
 $waiting=$type.GetProperty("WaitingForWorld",$flags)
@@ -339,8 +379,80 @@ foreach($choice in 0,1,2,3){
 $pref.FsrUi=1
 $pref.StopSlowGeneration=$true
 $pref.Cadence=[Enum]::Parse($cadences,'Smooth')
+if($pref.XeFgMultiplier -ne 2){throw 'XeFG must default to stock'}
+$xeProbe=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+$xeRoute=$type.GetProperty('WantsXeMfg',$flags)
+$pref.XeFgMultiplier=9
+$type.GetMethod('ConfigureGeneration',$flags).Invoke($xeProbe,@($pref))
+if($xeRoute.GetValue($xeProbe)){throw 'XeMFG selected on unknown GPU'}
+$type.GetProperty('Radeon',$flags).SetValue($xeProbe,$true)
+if(!$xeRoute.GetValue($xeProbe) -or $type.GetField('requestedXe',$flags).GetValue($xeProbe) -ne 4){throw 'AMD XeMFG route or clamp'}
+$pref.XeFgMultiplier=0
+$type.GetMethod('ConfigureGeneration',$flags).Invoke($xeProbe,@($pref))
+if($type.GetField('requestedXe',$flags).GetValue($xeProbe) -ne 0 -or !$xeRoute.GetValue($xeProbe)){throw 'AMD XeMFG adaptive route'}
+$type.GetField('XeFallback',$flags).SetValue($xeProbe,'failed')
+if($xeRoute.GetValue($xeProbe)){throw 'XeMFG retry loop'}
+$type.GetField('XeFallback',$flags).SetValue($xeProbe,'')
+$pref.XeFgMultiplier=2
+$type.GetMethod('ConfigureGeneration',$flags).Invoke($xeProbe,@($pref))
+if($xeRoute.GetValue($xeProbe)){throw 'Stock XeFG route lost'}
+'PASS: Radeon XeMFG opt-in, multiplier bounds, stock route and retry guard'
+$resolveTarget=$options.GetMethod('ResolveTarget',$static)
+$pref.AdaptiveOutput=$true
+$pref.OutputTarget=100
+if($resolveTarget.Invoke($null,@($pref,60)) -ne 100){throw 'Adaptive target lost'}
+$pref.AdaptiveOutput=$false
+if($resolveTarget.Invoke($null,@($pref,60)) -ne 60){throw 'Vertical target 60 Hz'}
+if($resolveTarget.Invoke($null,@($pref,144)) -ne 144){throw 'Vertical target refresh rate'}
+$pref.AdaptiveOutput=$true
+'PASS: adaptive and vertical refresh targets'
+$pref.XeFgMultiplier=3
+$pref.FgMultiplier=4
+$pref.FgMultiplier=0
+$type.GetMethod('ConfigureGeneration',$flags).Invoke($xeProbe,@($pref))
+if($type.GetField('requestedMultiplier',$flags).GetValue($xeProbe) -ne 0){throw 'Streamline adaptive multiplier'}
 $pref.FgMultiplier=4
 $pref.CudaFlow=3
+$gpuProbe=$ctor.Invoke(@($emptyRoot.FullName,[Action[string]]{param($line)}))
+$type.GetField('hasAdapter',$flags).SetValue($gpuProbe,$true)
+$type.GetProperty('Rtx',$flags).SetValue($gpuProbe,$true)
+$routeEngine=$type.GetMethod('RouteEngine',$flags)
+foreach($rtx in $false,$true){
+    $type.GetProperty('Rtx',$flags).SetValue($gpuProbe,$rtx)
+    $expected=if($rtx){'FsrFlip','CudaFlip','DlssFlip'}else{'FsrFlip','IntelFlip'}
+    for($index=0;$index -lt $expected.Count;$index++){
+        $draft=$readOptions.Invoke($null,@($pref,[Enum]::Parse($modes,'FsrFlip')))
+        $options.GetMethod('SelectEngine',$flags).Invoke($draft,@($index,$rtx))
+        if($modeProperty.GetValue($draft).ToString() -ne $expected[$index] -or $options.GetProperty('EngineIndex',$flags).GetValue($draft) -ne $index){throw 'Engine selection mismatch'}
+    }
+    foreach($old in 'IntelFlip','CudaFlip','DlssFlip'){
+        $mapped=$routeEngine.Invoke($gpuProbe,@([Enum]::Parse($modes,$old))).ToString()
+        $wanted=if($old -eq 'DlssFlip'){if($rtx){'DlssFlip'}else{'FsrFlip'}}else{$expected[1]}
+        if($mapped -ne $wanted){throw "Old engine selection $old -> $mapped"}
+    }
+}
+'PASS: RTX and Radeon engine menus, commands and saved engine routing'
+foreach($card in 'GeForce RTX 4070 Ti','GeForce RTX 5070 Ti Laptop GPU'){
+    $type.GetField('AdapterName',$flags).SetValue($gpuProbe,$card)
+    $is40=$card.Contains('4070')
+    $base=$type.GetProperty('PrimaryFg',$flags).GetValue($gpuProbe)
+    $cuda=$type.GetMethod('Installer',$flags).Invoke($gpuProbe,@($true))
+    if([object]::ReferenceEquals($base,$cuda) -ne $is40){throw "Unexpected runtime split $card"}
+    foreach($factor in 2,4,3,2){
+        $pref.FgMultiplier=$factor
+        $type.GetMethod('ConfigureGeneration',$flags).Invoke($gpuProbe,@($pref))
+        foreach($m in 'DlssFlip','CudaFlip'){
+            $want=$type.GetMethod('WantsCompat',$flags).Invoke($gpuProbe,@([Enum]::Parse($modes,$m)))
+            if($want -ne ($is40 -or $m -eq 'CudaFlip')){throw "GPU backend mismatch $card $m"}
+        }
+        if($type.GetField('requestedMultiplier',$flags).GetValue($gpuProbe) -ne $factor){throw 'Unexpected multiplier clamp'}
+        if(!$is40){continue}
+        $type.GetField('sessionCompat',$flags).SetValue($gpuProbe,$true)
+        $type.GetField('DlssActive',$flags).SetValue($gpuProbe,$true)
+        if(!$type.GetMethod('CanReuseNv',$flags).Invoke($gpuProbe,@($dlssMode))){throw "Multiplier $factor would restart the host"}
+    }
+}
+'PASS: RTX 40 fixed backend across 2/4/3/2 and RTX 50 official/CUDA separation'
 foreach($name in 'Native','Flip','Fsr','FsrFlip','IntelFlip','DlssFlip','CudaFlip'){
     $wanted=[Enum]::Parse($modes,$name)
     $draft=$readOptions.Invoke($null,@($pref,$wanted))
@@ -348,7 +460,7 @@ foreach($name in 'Native','Flip','Fsr','FsrFlip','IntelFlip','DlssFlip','CudaFli
     $json=[Text.Json.JsonSerializer]::Serialize($pref,$pref.GetType(),[Text.Json.JsonSerializerOptions]::Default)
     $copy=[Text.Json.JsonSerializer]::Deserialize($json,$pref.GetType(),[Text.Json.JsonSerializerOptions]::Default)
     if($copy.UseAutomaticOutput -or $savedMode.Invoke($null,@($copy)) -ne $wanted){throw "Restart lost $name"}
-    foreach($key in 'ShowPerformance','CompactPerformance','ForceXeSS','LockResolution','AdaptiveOutput','LimitOriginal','ProtectHud','FsrUi','StopSlowGeneration','Cadence','PreferIntel','PreferFlip','PreferGeneration','PreferStreamline','DlssEngine','FgMultiplier','CudaFlow'){
+    foreach($key in 'ShowPerformance','CompactPerformance','ForceXeSS','LockResolution','AdaptiveOutput','LimitOriginal','ProtectHud','FsrUi','StopSlowGeneration','Cadence','PreferIntel','PreferFlip','PreferGeneration','PreferStreamline','DlssEngine','FgMultiplier','XeFgMultiplier','CudaFlow'){
         if($copy.$key -ne $pref.$key){throw "Restart lost $key"}
     }
     $probe=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
@@ -471,11 +583,10 @@ foreach($key in 'PreferIntel','ForceXeSS','PreferFlip','PreferGeneration'){
 $take=$type.GetMethod('TakeAutoRequest',$flags)
 $type.GetProperty("Rtx",$flags).SetValue($instance,$true)
 $type.GetField("hasAdapter",$flags).SetValue($instance,$true)
-$label=$type.GetProperty("AutoLabel",$flags)
+$pendingDlss=$type.GetProperty("DlssPending",$flags)
 foreach($channel in 1,2){
     $type.GetField("currentChannel",$flags).SetValue($instance,[byte]$channel)
-    $expected=if($channel -eq 1){'XeSS'}else{'DLSS'}
-    if($label.GetValue($instance) -notmatch $expected){throw "Wrong label for channel $channel"}
+    if($pendingDlss.GetValue($instance) -ne ($channel -eq 1)){throw "Wrong DLSS status for channel $channel"}
 }
 if($take.Invoke($instance,@($true,$true,$true))){throw 'RTX should not trigger automatic FG'}
 $type.GetProperty("Rtx",$flags).SetValue($instance,$false)

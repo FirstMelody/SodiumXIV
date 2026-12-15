@@ -36,14 +36,14 @@ internal sealed class OriginalFrameLimiter : IDisposable
         ratio=before==0 ? measured : before+(measured-before)*.35f;
     }
 
-    internal float Resolve(Configuration settings,bool generating)
+    internal float Resolve(Configuration settings,bool generating,int target)
     {
         var cap=settings.LimitOriginal?Math.Clamp(settings.OriginalLimit,30,360):0;
         float factor=ratio;
-        if(!generating||!settings.AdaptiveOutput||factor==0)return cap;
+        if(!generating||factor==0)return cap;
         if(settings.PreferStreamline&&settings.PreferFlip&&settings.FgMultiplier>2)
             factor=Math.Min(factor,Math.Clamp(settings.FgMultiplier,2,4));
-        float adaptive=Math.Clamp(settings.OutputTarget,60,480)/factor;
+        float adaptive=Math.Clamp(target,24,480)/factor;
         return cap==0?adaptive:Math.Min(adaptive,cap);
     }
 
@@ -81,7 +81,8 @@ internal sealed unsafe partial class FrameGeneration
     internal readonly OriginalFrameLimiter Limiter=new();
     internal void LimitOriginalFrame(Configuration settings)
     {
-        float fps=Limiter.Resolve(settings,InWorld&&((Combined&&showing)||Enabled));
+        float fps=Limiter.Resolve(settings,InWorld&&((Combined&&showing)||Enabled),OutputSettings.ResolveTarget(settings,OutputSettings.CachedRefreshTarget()));
+        if(DlssActive&&DlssXefg&&showing&&InWorld&&fps==0&&requestedMultiplier==3)fps=78;
         if(fps>0)
         {
             GetWindowThreadProcessId(GetForegroundWindow(),out uint pid);

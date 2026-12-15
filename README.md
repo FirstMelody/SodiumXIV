@@ -1,6 +1,6 @@
 # SodiumXIV
 
-适用于最终幻想 XIV 的 Dalamud 图形插件。支持 DLSS 和 XeSS 超分、FSR FG、XeFG、DLSS FG 和 CUDA XeFG 补帧、窗口化 Flip、Reflex、XeLL、性能浮窗与运行库管理。
+适用于最终幻想 XIV 的 Dalamud 图形插件。支持 DLSS 和 XeSS 超分、FSR FG、XeFG 和 DLSSG 补帧、窗口化 Flip、Reflex、XeLL、性能浮窗与运行库管理。
 
 ## 安装
 
@@ -8,13 +8,29 @@
 
     https://raw.githubusercontent.com/FirstMelody/DalamudPlugins/main/pluginmaster.json
 
-首次加载会提示按需下载运行库。AMD 组件供 Flip 和 FSR FG 使用，Intel 组件包含 XeSS、XeFG 和 XeLL。下载使用固定的官方版本，校验 SHA-256 和厂商签名后安装。可以跳过，稍后在「运行库与状态」页安装。旧版已经安装的组件会保留。RTX 显卡上，若游戏 DLSS 低于 310.9.16，安装提示会默认勾选 DLSS。点击「下载并安装」后会先备份并覆盖游戏目录的 nvngx_dlss.dll。请完全退出并重启游戏，仅重载插件无效。同版本或更新版本会跳过。
+性能浮窗和工作状态页显示游戏进程在渲染显卡上最忙的 3D 或计算引擎占用率。每秒采样一次，GPU 持续高占用（连续 5 次达到 96%）且连续两秒补帧总提交帧数不高于原始输入帧数的 1.5 倍时，才建议关闭补帧或降低渲染比例。提示不会自动修改设置。计数器不可用时显示 GPU --。
+
+加载时后台清理配置目录中过期的桥接 DLL 和旧兼容包中已不使用的 SR、RR 组件。仅清理通过校验的文件，保留当前桥接、备份和可选引擎。
+
+首次加载会提示按需下载运行库。Flip 和 FSR FG 共用 AMD 组件。XeSS 超分（74 MiB）和 Intel XeFG + XeLL（22 MiB）可分别安装和更新。原有安装继续有效。首次安装的厂商运行库使用固定版本，校验 SHA-256 和厂商签名。可以跳过，稍后在「运行库与状态」页安装。旧版已经安装的组件会保留。RTX 显卡上，若游戏 DLSS 低于 310.9.16，安装提示会默认勾选 DLSS。点击「下载并安装」后会先备份并覆盖游戏目录的 nvngx_dlss.dll。请完全退出并重启游戏，仅重载插件无效。同版本或更新版本会跳过。
 
 停用 FramePerfectCN、Frame Perfect 和 XivDlssFix 后安装 SodiumXIV。使用 `/sodium` 打开设置，也支持旧命令 `/fpcn`。
 
 ## 使用
 
-DLSS FG 和 CUDA XeFG 需要 Flip 和额外的运行库。首次启动或升级时会检查缺件，也可在「运行库与状态」补装。RTX 40/50 推荐官方 NVIDIA Streamline。RTX 20/30 的第三方兼容包需手动勾选，上游仅建议离线使用。[运行库与倍率说明](https://github.com/FirstMelody/SodiumXIV/blob/main/Dev/DlssG/README.md)。关闭补帧并保留 Flip 可复用当前输出会话。
+RTX 显卡直接选择 DLSS 或 XeSS，点击应用后跨重启保存。DLSS 会覆盖游戏的 FSR 选择，通道暂不可用时保留 DLSS 选择并提示原因。非 RTX 使用 XeSS。
+
+在「补帧与 Flip」开启 Flip 后，RTX 显示 FSR FG、XeFG、DLSSG，选择 XeFG 会使用 CUDA 后端。Radeon 显示 FSR FG 和 XeFG。命令 /sodium xefg 按同样规则选择后端。关闭 Flip 时仅支持 FSR FG。
+
+AMD Radeon 的 XeFG 默认使用 Intel 原版 ×2。选择「补帧与 Flip → XeFG → ×3 / ×4 / 自适应」可按需下载实验性多帧模型数据，下载完成后点击应用。需要 Intel 兼容版 XeFG 1.3.1.78、XeLL 1.3.2.10。×2 与多帧输出之间切换会重建输出。自适应按帧时间在 ×2 到 ×4 之间选择倍率，实际可用倍率受运行库能力限制。若模型或版本校验失败，使用原版 ×2，并显示原因。
+
+多帧支持使用 [MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker/tree/v1.7.3) 的模型适配组件（Michael Robles，MIT）。仅在插件目录的独立 Intel 库副本上进行进程内适配，不安装代理 DLL，不改游戏文件。此路径未经 Intel 官方支持，可能引起崩溃。尚待 Radeon 游戏实测。详见 [构建和验证说明](Dev/XeMfg/README.md)。
+
+RTX 40 的 DLSS FG 和 CUDA XeFG 均使用 Compatibility/DLSSG 下的第三方兼容包。×2、×3、×4 和自适应共用同一后端，切换倍率不用重启，不回退到官方包。RTX 50 的 DLSS FG 使用官方包，CUDA XeFG 使用第三方兼容包，切换运行库需重启。实际倍率受运行库报告的能力限制。第三方上游仅建议离线使用，尚未在 RTX 40/50 上实机验证。
+
+「帧率策略」的「垂直同步」以显示器当前刷新率为目标，按实际提交倍率换算原始帧上限，不再使用固定的提交帧率。「自适应目标」则按设定的目标提交帧率换算。G-Sync 和 FreeSync 由显卡驱动启用，插件不再使用分层窗口，无边框全屏时输出走独立翻转，不会阻挡可变刷新率。
+
+DLSS FG 和 CUDA XeFG 需要 Flip 和额外的运行库。首次安装按当前选择推荐组件，切换引擎时可在补帧页或「运行库与状态」补装。RTX 50 的 DLSSG 使用官方 NVIDIA Streamline。RTX 20/30/40 的第三方兼容包需手动勾选，上游仅建议离线使用。[运行库与倍率说明](https://github.com/FirstMelody/SodiumXIV/blob/main/Dev/DlssG/README.md)。关闭补帧并保留 Flip 可复用当前输出会话。
 
 在「补帧与 Flip」页选择引擎和 UI 处理方式，点击「应用」。底图计数表示成功取得 UI 绘制前画面的帧数，无法单独证明遮罩正确。
 
@@ -48,4 +64,3 @@ FSR FG 选择独立合成时，插件会生成单独的 UI 纹理。加载 Acryl
 ## 来源
 
 本项目由 FirstMelody 维护，基于 Lucas 的 [Frame Perfect](https://github.com/ldallacqua/FramePerfect/tree/5e412fb) 分叉开发。AMD 和 Intel 运行库分别附带 AMD-LICENSE.md 和 LICENSE.txt。原生桥接测试说明及 SDK 来源见 Dev/FsrCheck/README.md。
-
