@@ -110,6 +110,15 @@ struct Mask {
 };
 
 enum class UiEncoding { Straight,Premultiplied,Binary };
+struct Protection {
+    bool active{};
+    unsigned remaining{};
+    bool passthrough(bool reliable){
+        if(!active){remaining=0;return false;}
+        if(!reliable){remaining=8;return true;}
+        return remaining&&--remaining!=0;
+    }
+};
 struct UiFrame {
     UiEncoding encoding;
     bool pair,native,ended,background,offscreen,edges,dual,inMask;

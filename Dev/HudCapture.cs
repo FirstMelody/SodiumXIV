@@ -15,6 +15,8 @@ internal sealed unsafe partial class FrameGeneration
     private HudProbe hudProbe;
     private HudRouter hudRouter;
     private delegate* unmanaged<nint,void*,void*,int> saveBound;
+    private delegate* unmanaged<nint,int,void> protectCapture;
+    private bool ProtectInput=>SeparateHud&&(DlssActive||IntelActive||!Combined||FsrUi!=1);
     private string NvLabel=>DlssXefg?"CUDA XeFG":"DLSSG";
     private readonly HudWindow hudWindow=new();
     private long nextHudLog;
@@ -24,7 +26,7 @@ internal sealed unsafe partial class FrameGeneration
         string summary=hudWindow.Finish();
         if(summary.Length>0&&hudRouter.Locked!=HudRoute.None)summary+=$" · 已锁定 {hudRouter.Locked}";
         HudReport=SeparateHud&&summary.Length>0
-            ? $"{summary} · {(UseXe?"XeSS":"游戏")}（{(currentChannel==2?"DLSS":currentChannel==1?"FSR":"未知")} 通道） · {(DlssActive?NvLabel:intel?"XeFG 默认插值":"FSR FG")}"
+            ? $"{summary} · {(UseXe?"XeSS":"游戏")}（{(currentChannel==2?"DLSS":currentChannel==1?"FSR":"未知")} 通道） · {(DlssActive?NvLabel:intel?"XeFG":"FSR FG")}"
             : "";
         if(HudReport.Length>0&&now>=nextHudLog){
             nextHudLog=now+30000;

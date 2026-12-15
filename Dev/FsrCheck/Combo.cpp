@@ -61,6 +61,11 @@ int main(int argc,char** argv){
         }
     }).detach();
     if(argc>1 && std::string_view(argv[1])=="focus"){
+        layers::Protection gate{true};
+        if(gate.passthrough(true)||!gate.passthrough(false))return 160;
+        for(int valid=1;valid<=8;valid++)if(gate.passthrough(true)!=(valid<8))return 161;
+        gate.active=false;
+        if(gate.passthrough(false))return 162;
         for(int fps:{30,60,90,120,144,240,360,480}){
             const float interval=1000.f/fps;
             SubmitBudget budget;
@@ -367,6 +372,7 @@ int main(int argc,char** argv){
         const bool offscreen=mode=="offscreen"||mode=="offscreen-intel";
         const bool hudProbe=mode=="hud-probe"||mode=="hud-probe-intel";
         const bool dualTest=mode=="dual";
+        const bool protect=mode=="protect"||mode=="protect-intel";
         fsrUiMode(dualTest?0:2); // Existing mask tests explicitly exercise separate composition.
         const bool glass=mode=="glass";
         const bool limited=mode=="layers-limited";
@@ -406,7 +412,8 @@ int main(int argc,char** argv){
         int periodMs=mode=="cadence40"?25:10;
         const int profiles[]={3,0,1,2,2,1,0,3};
         bool focus=mode=="focus-fsr"||mode=="focus-intel";
-        for(int cycle=0;cycle<(mode=="mfg"?5:replay?1:cadenceTest?8:bench?4:3);cycle++){
+        for(int cycle=0;cycle<(mode=="mfg"?5:replay||protect?1:cadenceTest?8:bench?4:3);cycle++){
+            int passed=0;
             serialTest=!cadenceTest&&bench&&(cycle==0||cycle==3);
             legacyPacing=cadenceTest&&profiles[cycle]==3;
             for(auto& t:timings)t=0;
@@ -416,6 +423,7 @@ int main(int argc,char** argv){
             auto e=session.e.get();
             e->hasLayers=fx;
             e->useIntel=mode=="mfg"||mode=="offscreen-intel"||mode=="marker-gap"||mode=="hud-probe-intel"||mode=="layers-intel"||mode=="intel"||mode=="focus-intel"||mode=="cadence-intel";
+            if(mode=="protect-intel")e->useIntel=true;
             if(cadenceTest)setCadence(e,profiles[cycle]);
             if(e->useIntel){
                 GetFullPathNameW(L"..\\XeSS\\bin\\libxess_fg.dll",MAX_PATH,path,nullptr);
@@ -495,7 +503,8 @@ int main(int argc,char** argv){
                     // Drop a pair of HUD captures mid-session to exercise XeFG
                     // recovery with no stale tags and no swap-chain rebuild.
                     const bool missing=fx&&e->useIntel&&cycle==0&&(i==100||i==101);
-                    if(!missing&&(dualTest?!(cycle==1&&i>=100&&i<120):(glass||offscreen||bench||cycle!=1))){
+                    if(protect)protectCapture(e,1);
+                    if(!missing&&!(protect&&accepted>=70&&accepted<75)&&(dualTest?!(cycle==1&&i>=100&&i<120):(glass||offscreen||bench||cycle!=1))){
                         if(offscreen){
                             ctx->ClearRenderTargetView(sceneView.Get(),bg);
                             if(saveOffscreen(e,v.Get())!=-8||saveOffscreen(e,sceneColor.Get())!=1)return 110;
@@ -567,6 +576,10 @@ int main(int argc,char** argv){
                         pairs+=status==3;overlays+=status>=2;
                     }
                     if(e->enqueue(sc.Get())!=1)return 18;
+                    if(protect){
+                        if(e->queuedPlain!=(accepted>=70&&accepted<82))return 163;
+                        if(e->queuedPlain)passed++;
+                    }
                     if(fx)stageLayers(2);
                     if(replay&&i==100){
                         while(e->busy&&!e->fault)Sleep(1);
@@ -619,10 +632,12 @@ int main(int argc,char** argv){
             if(!accepted)return 38;
             if(offscreen)printf("Offscreen %s %d/%d\n",cycle?"BGRA":"RGBA",saved,accepted);
             if(e->useIntel){
-                printf("XeFG paired hints %u/%d, explicit interpolation %d\n",
-                       e->intel.pairedInputs,saved,int(e->intel.setUiComposition!=nullptr));
-                if(e->intel.pairedInputs!=UINT(saved))return 126;
+                printf("XeFG paired %u/%d, composition %d, rejected %d\n",
+                       e->intel.pairedInputs,saved,int(e->intel.composing),int(e->intel.rejectedUi.load()));
+                if(e->intel.pairedInputs!=UINT(saved-(protect?7:0)))return 126;
+                if(e->intel.canCompose()&&e->intel.composing!=e->isolated)return 164;
             }
+            if(protect&&passed!=12)return 165;
             if(hudProbe){
                 printf("HUD scene %d/%d, isolated %d, generated %u, presented %u\n",saved,accepted,int(e->isolated),e->generatedCount.load(),e->displayCount.load());
                 if(saved!=(cycle==1?0:accepted)||e->isolated!=(cycle!=1))return 107;

@@ -283,6 +283,7 @@ struct Engine {
     Surface input[6]; // 0/4 real images, 1 depth, 2 motion, 3 midpoint, 5 pre-HUD scene
     bool gotScene{},isolated{},hasLayers{},sceneInMask{};
     layers::UiCompositor compositor;
+    layers::Protection protection;
     void sampleCoverage(){
         auto& coverage=compositor.coverage;
         if(!coverage.list)return;
@@ -315,7 +316,7 @@ struct Engine {
             // The game HUD is already visible. XeFG needs only the final image
             // in this case. Skip all three full-size layer copies for this frame.
             s.partial=true;
-            if(useIntel||useNv||requestDual)return true;
+            if(protection.active||useIntel||useNv||requestDual)return true;
             // FSR can still protect overlays drawn after the game HUD.
             ctx->CopyResource(input[5].image.Get(),back.Get());
             gotScene=true;
@@ -867,6 +868,9 @@ struct Engine {
         error=bd.Format;
         if(bd.Width!=W||bd.Height!=H||bd.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)return -__LINE__;
         ComPtr<ID3D11Device> device;back->GetDevice(&device);if(device.Get()!=a.Get())return -__LINE__;
+        if(protection.passthrough(gotScene)){
+            pendingReal=false;skipped=reset=true;return 1;
+        }
         auto now=steady_clock::now();
         dt=duration<float,std::milli>(now-last).count();last=now;
         reset|=dt>100||isolated!=gotScene;
@@ -939,7 +943,7 @@ struct Engine {
         workQualityConvert.Swap(qualityConvert);
         if(useIntel||useNv){
             memcpy(workCamera,camera,sizeof(camera));
-            workMarker=queuedPlain?0:queuedMarker;workBegin=queuedBegin;
+            workMarker=queuedMarker;workBegin=workMarker?queuedBegin:steady_clock::time_point{};
         }
         workAt=queuedAt;
         rendering=true;
@@ -997,13 +1001,18 @@ struct Engine {
         if(!staged)ctx->CopyResource(input[0].image.Get(),image.Get());
         const bool maskPath=isolated&&staged&&s.pair&&compositor.maskReady;
         const bool native=!dual&&uiChoose(maskPath&&uiDone&&!s.partial);
-        if(!plain&&!useIntel){
+        if(!plain&&protection.passthrough(gotScene&&!s.partial)){
+            queuedPlain=true;reset=true;
+            uiState=gotScene?14:13;
+        }
+        if(!queuedPlain&&!useIntel){
             if(dual)uiState=8;
             else if(!gotScene)uiState=9;
             else if(dualFailed)uiState=10;
         }
-        if(isolated){
-            const auto encoding=useNv?layers::UiEncoding::Premultiplied:useIntel?layers::UiEncoding::Binary:layers::UiEncoding::Straight;
+        if(isolated&&!queuedPlain){
+            const auto encoding=useNv||(useIntel&&intel.canCompose())?layers::UiEncoding::Premultiplied:
+                useIntel?layers::UiEncoding::Binary:layers::UiEncoding::Straight;
             compositor.compose(ctx.Get(),input,{encoding,maskPath,native,native&&uiEnded,native&&uiBgTaken,
                 resolved,acrylicEdges&&(!hasLayers||native),dual,sceneInMask});
             if(maskPath&&!dual&&!s.partial&&g_uiMode==0)sampleCoverage();
@@ -1113,7 +1122,7 @@ struct Engine {
         phase=4;
         // Reflex already schedules Streamline. Do not add a second worker timer.
         if(!plainOutput&&(!useNv||UINT64(W)*H<6000000))smoothBurst(delta,cut);
-        if(useIntel&&!plainOutput&&workBegin.time_since_epoch().count()){
+        if(useIntel&&workMarker&&workBegin.time_since_epoch().count()){
             intel.mark(workMarker,XELL_RENDERSUBMIT_END);
             intel.mark(workMarker,XELL_PRESENT_START);
         }
@@ -1131,7 +1140,7 @@ struct Engine {
         }else
 #endif
         hr=chain->Present(0,DXGI_PRESENT_ALLOW_TEARING);
-        if(useIntel&&!plainOutput){
+        if(useIntel&&workMarker){
             if(workBegin.time_since_epoch().count())intel.mark(workMarker,XELL_PRESENT_END);
             if(!workBegin.time_since_epoch().count())sampleComplete=false;
             else if(!intel.markerError&&SUCCEEDED(hr)){
@@ -1291,6 +1300,11 @@ struct Engine {
         if(useIntel&&!plain&&intel.port){
             intel.requested.store(int(chooseXeMultiplier(dt,reset)));
             if(int rc=intel.applyCount())return rc;
+        }
+        if(useIntel){
+            const bool before=intel.composing;
+            if(int rc=intel.selectComposition(isolated&&!plain))return rc;
+            reset|=before!=intel.composing;
         }
         if(unified&&plainOutput!=plain){
             if(useIntel){
@@ -1483,6 +1497,9 @@ static bool onDraw(void* cmd,int indexed,UINT count,UINT instances,UINT first,IN
 static const bool drawHooked=(layers::drawHook=&onDraw,true);
 #define API extern "C" __declspec(dllexport)
 API int hasLayers(Engine* e){return e&&e->hasLayers;}
+API void protectCapture(Engine* engine,int active){
+    if(engine&&engine->ready)engine->protection.active=active!=0;
+}
 API int saveBound(Engine* engine,IDXGISwapChain* chain,ID3D11Texture2D* expected){
     return engine?engine->saveBound(chain,expected):0;
 }
@@ -1532,7 +1549,7 @@ API int capture(Engine** ptr,const wchar_t* path,ID3D11Texture2D* z,ID3D11Textur
     } catch(...){return -__LINE__;}
 }
 API int finishHud(Engine* e,IDXGISwapChain* sc,int acrylic=0){
-    if(e)e->acrylicEdges=acrylic&&e->unified&&!e->useIntel;
+    if(e)e->acrylicEdges=acrylic&&e->unified&&(!e->useIntel||e->intel.canCompose());
     return e?e->finishHud(sc):0;
 }
 API int saveOffscreen(Engine* e,ID3D11Texture2D* texture){

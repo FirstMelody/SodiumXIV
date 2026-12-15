@@ -436,6 +436,8 @@ internal sealed unsafe partial class FrameGeneration
             10=>"FSR FG · 双输入不可用，回退独立合成",
             11=>"UI 识别 · 画面差异（绘制有额外输出，已停用本帧的原生遮罩）",
             12=>"UI 识别 · 画面差异（正在准备原生遮罩）",
+            13=>"UI 保护 · 底图缺失，仅显示原始帧",
+            14=>"UI 保护 · 等待连续 8 帧有效底图后恢复补帧",
             1=>"UI 识别 · 原生遮罩",
             7=>"UI 识别 · 画面差异（未收到绘制事件，请检查 ReShade 完整插件支持）",
             6=>"UI 识别 · 原生遮罩（画面差异覆盖过大，已自动切换）",
@@ -465,6 +467,7 @@ internal sealed unsafe partial class FrameGeneration
         try{
             int status=stageLayers(1);
             LayerStatus=status switch{
+                4 when ProtectInput&&protectCapture!=null=>"ReShade · 底图缺失，仅提交原始帧",
                 4 when DlssActive=>$"ReShade · {NvLabel} 缺少底图，仅提交原始帧",
                 4 when !IntelActive&&FsrUi==1=>"ReShade · 缺少底图，FSR FG 使用完整画面",
                 4 when IntelActive=>"ReShade · 缺少游戏 UI 前画面，XeFG 使用完整画面插值",

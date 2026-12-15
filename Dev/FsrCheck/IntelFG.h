@@ -27,6 +27,18 @@ struct IntelFG{
     decltype(&::xefgSwapChainD3D12InitFromSwapChainDesc) xefgSwapChainD3D12InitFromSwapChainDesc{};
     decltype(&::xefgSwapChainD3D12GetSwapChainPtr) xefgSwapChainD3D12GetSwapChainPtr{};
     decltype(&::xefgSwapChainSetUiCompositionState) setUiComposition{};
+    bool composing{};
+    std::atomic<bool> rejectedUi{};
+    bool canCompose()const{return setUiComposition&&!rejectedUi.load();}
+    int selectComposition(bool paired){
+        if(!canCompose()||paired==composing)return 0;
+        const int result=setUiComposition(handle,paired?XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_ENABLED:XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_DISABLED);
+        if(result<0){
+            if(!paired)return -2000+result;
+            rejectedUi=true;
+        }else composing=paired;
+        return 0;
+    }
 #ifdef FPCN_COMBO_TEST
     UINT pairedInputs{};
 #endif
@@ -94,16 +106,15 @@ struct IntelFG{
             if(!props||props(handle,&caps)<0||caps.maxSupportedInterpolations<3)return -2111;
             p.maxInterpolatedFrames=3;
         }
-        p.initFlags=XEFG_SWAPCHAIN_INIT_FLAG_INVERTED_DEPTH;p.uiMode=XEFG_SWAPCHAIN_UI_MODE_AUTO;
+        p.initFlags=XEFG_SWAPCHAIN_INIT_FLAG_INVERTED_DEPTH;
+        p.uiMode=XEFG_SWAPCHAIN_UI_MODE_AUTO;
         INTEL_OK(xefgSwapChainD3D12InitFromSwapChainDesc(handle,win,&d,nullptr,queue,factory,&p));
         INTEL_OK(xefgSwapChainD3D12GetSwapChainPtr(handle,IID_PPV_ARGS(&chain)));
         if(port){
             applied=4;
             if(int rc=applyCount())return rc;
         }
-        // AUTO selects a composition algorithm only when composition is enabled.
-        // Interpolate the final backbuffer, with matching HUD-less and UI hints.
-        if(setUiComposition)INTEL_OK(setUiComposition(handle,XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_DISABLED));
+        if(setUiComposition&&setUiComposition(handle,XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_DISABLED)<0)rejectedUi=true;
         xell_sleep_params_t params{};params.bLowLatencyMode=1;
         int sleepMode=xellSetSleepMode(latency,&params);
         if(sleepMode!=XELL_RESULT_SUCCESS){fail(sleepMode,0,-3);return -2000+sleepMode;}

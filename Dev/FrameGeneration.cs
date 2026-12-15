@@ -112,6 +112,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         saveOffscreen=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"saveOffscreen");
         saveScene=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"saveScene");
         if(NativeLibrary.TryGetExport(module,"saveBound",out var bound))saveBound=(delegate* unmanaged<nint,void*,void*,int>)bound;
+        if(NativeLibrary.TryGetExport(module,"protectCapture",out var protection))protectCapture=(delegate* unmanaged<nint,int,void>)protection;
         present=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"presentPair");
         detail=(delegate* unmanaged<nint,uint>)NativeLibrary.GetExport(module,"detail");
         flipEligible=(delegate* unmanaged<nint,int>)NativeLibrary.GetExport(module,"flipEligible");
@@ -147,6 +148,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(rc==0){
                 int mode=(FsrUi<<4)|(UiDetect<<2)|(UseXe?2:0)|(SeparateHud?1:0);
                 hudRouter.Begin(engine,w,h,currentChannel,mode,resetInput||first);
+                if(protectCapture!=null)protectCapture(engine,ProtectInput?1:0);
                 resetInput=false;
             }
             if(first&&engine!=0)ApplyCadence();
