@@ -32,30 +32,38 @@ RTX 40 的 DLSS FG 和 CUDA XeFG 均使用 Compatibility/DLSSG 下的第三方�
 
 DLSS FG 和 CUDA XeFG 需要 Flip 和额外的运行库。首次安装按当前选择推荐组件，切换引擎时可在补帧页或「运行库与状态」补装。RTX 50 的 DLSSG 使用官方 NVIDIA Streamline。RTX 20/30/40 的第三方兼容包需手动勾选，上游仅建议离线使用。[运行库与倍率说明](https://github.com/FirstMelody/SodiumXIV/blob/main/Dev/DlssG/README.md)。关闭补帧时可保留 Flip。再次开启官方 DLSSG 会等待旧输出退出并重建交换链。
 
-在「补帧与 Flip」页选择引擎和 UI 处理方式，点击「应用」。底图计数表示成功取得 UI 绘制前画面的帧数，无法单独证明遮罩正确。
+在「补帧与 Flip」页选择引擎和 UI 处理方式，点击「应用」。遇到文字闪烁、窗口边缘扭曲或补帧暂停时，在「运行库与状态」查看捕获路径和 UI 抽样，再点击「复制诊断」。底图计数仅表示取得了底图，不代表所有像素都分离正确。
 
 FSR FG 与 Flip 同时开启时，「UI 处理」提供四种选择。
 
-- **自动** 在没有 ReShade 分层且 UI 识别为自动时使用 AMD 双输入，其他情况使用独立合成。
+- **自动** 在没有 ReShade 分层且 UI 识别为自动时优先使用 AMD 双输入，其他情况使用独立合成。底图不可靠时仅显示原始帧。
 - **AMD 双输入** 将完整画面与同一帧的无 UI 底图交给 AMD 识别界面，不再叠加插件的 UI 图层。缺少底图的帧使用完整插值。
 - **独立合成** 先对底图插值，再合成 UI。
 - **完整插值** 只提交最终画面，不捕获底图。此选择不改变 XeFG 的 UI 分离设置。
 
-以下「UI 识别」选项用于独立合成或 XeFG 的辅助纹理。
+以下「UI 识别」选项用于独立合成。手动指定 AMD 双输入或完整插值时，按上述方式执行。
 
-- **自动** 默认比较画面差异。联合开启 Flip 和补帧时，如果 ReShade 分层可用，插件会定期抽查遮罩覆盖率。连续两次超过 75% 时尝试兼容模式，连续五次低于 60% 时切回。
+- **自动** 默认比较画面差异。启用 Flip 且有 ReShade 特效前后画面时，差异覆盖率连续两次超过 75% 会尝试兼容模式，连续五次低于 60% 时切回。
 - **兼容模式** 适合使用 AcrylicXIV 等毛玻璃效果时补帧看起来没有变化的情况。需要 Flip 和支持完整插件的 ReShade。重放 UI 绘制会增加开销。缺少绘制事件或无法取得分层画面时，插件会回退到画面差异。
 - **原方式** 仅比较画面差异，跳过覆盖率抽查和绘制重放。未安装 ReShade 也可以使用。
 
 ### 补帧时的 UI 处理
 
-同时开启补帧和 Flip 时，XeFG 默认对完整画面插值。开启 UI 分离后，插件会在取得游戏 UI 绘制前画面的帧上额外提供同一帧的底图和 UI 纹理。若只捕获到卫月绘制前的画面，XeFG 会继续使用完整画面插值。
+**底图从哪里来？** 插件优先在超分结束后、游戏绑定 UI 深度目标前保存后缓冲。这是按游戏渲染命令推断的边界，不是游戏提供的 UI 开始通知。若游戏先画到离屏纹理，则匹配同一帧的颜色和深度资源；顺序改变时，连续三次观测到延后配对才启用该路径。离屏资源在输出线程按需创建。
 
-FSR FG 选择独立合成时，插件会生成单独的 UI 纹理。加载 AcrylicXIV 时，未使用 ReShade 的差异模式会对细微色差估计透明度。ReShade 原生遮罩可用时，插件按实际绘制覆盖率合成半透明区域。两种处理都不会在生成帧上重新执行 AcrylicXIV 的模糊效果。
+连续三次未取得底图时，检查 D3D11 实际绑定。Flip 自动识别还可通过支持绘制事件的 ReShade 检查最多 16 次原生绘制，匹配当前后缓冲、交换链深度、视口和混合状态。连续六次失败后可尝试同一帧的 DLSS / XeSS 输出。后两种候选必须通过三轮 GPU 差异验证；不匹配时暂停候选探测 120 个输入帧。连续成功 30 帧后锁定路径，连续丢失三帧后重新探测。不会拿上一帧补底图。
+
+**何时暂时停补帧？** 在保护模式下，缺底图时直接提交原始帧，第八个连续可靠输入恢复补帧。自动识别通常每秒在 64 × 36 个位置取样，延迟至少三个输入帧非阻塞读取 16 字节统计量。验证候选和排查异常时短暂加密采样。独立合成连续两次发现 Alpha 或重建异常会改用不透明遮罩，连续四次或发现交替偏差会仅显示原始帧；五次正常样本后解除保护。独立 FSR 可比较真实中间帧与原帧的 UI 像素，异常时暂停 120 个输入帧后重试。Flip 只检查交给后端的纹理与原帧能否相互重建，不能直接检测厂商交换链内部生成的每一张图。
+
+**谁合成 UI？** 原帧保留游戏的最终颜色，生成帧使用同一输入的底图和 UI 信息。FSR 独立合成使用直通 Alpha；DLSSG、CUDA XeFG 和支持显式合成的 Intel XeFG 使用预乘 Alpha。Intel XeFG 仅在收到配对纹理时请求开启合成，关闭 UI 分离则使用完整画面插值。手动选择 AMD 双输入时不再叠加另一张 UI。
+
+Dalamud 的提交标记放在主视口 ImGui 帧末，覆盖该标记前的背景、窗口及前景绘制，包括走这些列表的 Avarice / Pictomancy 图像。ReShade 在特效前后分别比较同一颜色域的画面，并纳入晚到的 Overlay。AcrylicXIV 等毛玻璃效果使用绘制覆盖率或细微色差估算透明度，不会在每个生成帧重跑模糊。独立于这些阶段的第三方渲染、其他视口和已经写进底图的世界标记无法保证分离。
 
 ## 构建
 
 在 Windows x64 使用 .NET 10、Dalamud API 15、Visual Studio C++ Build Tools 和 PowerShell 7。进入 Dev 目录，依次运行 Xe/Prepare.ps1、FsrCheck/Test-Fsr.ps1、FsrCheck/BuildBridge.cmd、DlssG/Native/Build.ps1 和 Pack.ps1。按本机环境调整脚本中的代理和 SDK 路径。运行 FlipTest/TestSwitches.ps1 检查打包产物。在仓库根目录运行 `dotnet run --project tests/CoreTests.csproj -c Release` 可检查性能统计、回调和日志。
+
+UI 回归：在仓库根运行 `dotnet run --project tests/ImGui/ImGui.csproj -c Release` 检查帧末提交顺序，使用其他 SDK 目录时指定 `-p:DalamudDir=路径`。准备好原生依赖后运行 `Dev\FsrCheck\TestCombo.cmd ui-state` 检查状态恢复和 Alpha，再进入 `Dev\obj\FsrCheck` 运行 `Combo.exe protect`、`Combo.exe candidate`、`Combo.exe offscreen`，使用 `protect-intel` 和 `offscreen-intel` 检查 Intel 后端。`layers-probe`、`layers-native` 和 `layers-limited` 需要另外配置相应的 ReShade 测试环境。测试程序会主动读回像素做断言，插件运行时不做同步回读。
 
 ## 自动构建与发布
 
