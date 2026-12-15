@@ -1,0 +1,49 @@
+#pragma once
+#include <windows.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <type_traits>
+
+namespace sodium {
+struct Frame {
+    ID3D12Resource *depth, *motion, *scene, *ui, *back;
+    UINT rw, rh, width, height;
+    float mx, my, jitterX, jitterY;
+    const float* camera;
+    UINT reset;
+};
+
+struct PresentStats {
+    ID3D12Fence* inputFence;
+    UINT64 inputValue;
+    UINT status, maxGenerated, presented;
+};
+
+inline constexpr UINT HostVersion=1;
+struct HostApi {
+    int (*acquire)();
+    void (*release)();
+    int (*busy)();
+    int (*open)(const wchar_t*, LUID, UINT, UINT, ID3D12Device**, UINT*);
+    int (*create)(ID3D12Device*, ID3D12CommandQueue*, IDXGIFactory4*, HWND, UINT, UINT, IDXGISwapChain4**, LONG*, UINT*);
+    int (*retire)(IDXGISwapChain4**, ID3D12CommandQueue*);
+    void (*retirement)(UINT64*);
+    int (*active)();
+    int (*pending)();
+    UINT (*multiplier)();
+    int (*enable)();
+    int (*stop)();
+    int (*update)(UINT);
+    int (*begin)();
+    int (*record)(const Frame*, ID3D12GraphicsCommandList*, UINT*);
+    int (*present)(IDXGISwapChain*, PresentStats*);
+};
+using QueryHost=const HostApi* (__cdecl *)(UINT,UINT,UINT,UINT);
+inline const HostApi* queryHost(HMODULE library){
+    auto query=library?reinterpret_cast<QueryHost>(GetProcAddress(library,"sodiumStreamlineHost")):nullptr;
+    return query?query(HostVersion,sizeof(HostApi),sizeof(Frame),sizeof(PresentStats)):nullptr;
+}
+static_assert(std::is_trivially_copyable_v<Frame> && sizeof(Frame)==88);
+static_assert(std::is_trivially_copyable_v<PresentStats> && sizeof(PresentStats)==32);
+static_assert(std::is_standard_layout_v<HostApi> && sizeof(HostApi)==16*sizeof(void*));
+}

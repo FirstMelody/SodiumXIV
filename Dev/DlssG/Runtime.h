@@ -13,7 +13,6 @@ namespace sodium {
 // 0 = NVIDIA DLSS FG, 1 = CUDA XeSS-FG. Set by the plugin before the output
 // session is opened; the environment switch remains for standalone probes.
 inline std::atomic<int> g_dlssgEngine{0};
-inline std::atomic<unsigned> flowChoice{1};
 inline std::atomic<bool> modernAdapter{};
 inline std::atomic<unsigned> g_flow{0x408}, g_activeFlow{0x408};
 // The SM86 backend installs process-wide NGX/Streamline hooks and cannot be
@@ -435,7 +434,7 @@ struct Runtime {
         return 0;
     }
     int create(ID3D12Device* device, ID3D12CommandQueue* queue, IDXGIFactory4* factory,
-               HWND hwnd, UINT w, UINT h, ComPtr<IDXGISwapChain4>& chain, std::atomic<int>* admission=nullptr){
+               HWND hwnd, UINT w, UINT h, ComPtr<IDXGISwapChain4>& chain, LONG* admission=nullptr){
         if(failure)return failure;
         if(boundDevice&&boundDevice.Get()!=device)return -3118;
         if(!boundDevice){
@@ -447,8 +446,7 @@ struct Runtime {
             failure=0;
         }
         // Once committed, the window and chain must retire together.
-        int expected=0;
-        if(admission&&!admission->compare_exchange_strong(expected,1))return -3119;
+        if(admission&&InterlockedCompareExchange(admission,1,0)!=0)return -3119;
         retirement=0;retireResult=0;
         stats=sl::DLSSGState{};
         DXGI_SWAP_CHAIN_DESC1 desc{};

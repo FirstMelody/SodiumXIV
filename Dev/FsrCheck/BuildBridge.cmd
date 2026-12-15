@@ -2,7 +2,10 @@
 call "%~dp0..\NativeToolchain.cmd" || exit /b 1
 cd /d "%~dp0..\obj\FsrCheck"
 set opts=/nologo /O2 /MT /std:c++20 /EHsc /D_WINDOWS /DNOMINMAX /I"FFXIVRender-b75ffba246beb16d9c8d3abdb944d2c2fb92560f\external\fsr"
-if /i "%~2"=="dlssg" set opts=%opts% /DSODIUM_DLSSG /I"..\sl-probe\include"
+if /i "%~2"=="dlssg" (
+    cl /nologo /O2 /MT /std:c++20 /EHsc /D_WINDOWS /DNOMINMAX /I"..\sl-probe\include" /LD ..\..\DlssG\StreamlineHost.cpp /Fe:SodiumStreamlineHost.dll /link /Brepro || exit /b 1
+    set opts=%opts% /DSODIUM_DLSSG
+)
 pwsh.exe -NoProfile -File "%~dp0..\XeMfg\Prepare.ps1" || exit /b 1
 set opts=%opts% /DSODIUM_XEMFG /I"..\XeMfg\src" /I"..\XeSS\inc\xess_fg" /I"..\XeSS\inc\xell"
 set mfg=..\..\XeMfg\Port.cpp ..\XeMfg\src\xess\host_unlock.cpp bcrypt.lib

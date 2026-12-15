@@ -110,8 +110,11 @@ API HRESULT unifiedOpenXe(UnifiedRef** out,Engine** engine,IDXGISwapChain* sourc
 #ifdef SODIUM_DLSSG
         s.e->useNv=std::wstring_view(file).ends_with(L"sl.interposer.dll");
         if(s.e->useNv){
-            unsigned choice=sodium::flowChoice.load();
-            sodium::g_flow.store(choice==0||(choice==3&&UINT64(w)*h>=8294400)?0x410:choice==2?0x208:0x408);
+            s.e->nv=streamline.load();
+            if(!s.e->nv)return E_NOINTERFACE;
+            s.e->nvFlags=streamlineFlags.load();
+            unsigned choice=(s.e->nvFlags>>8)&3;
+            s.e->nvFlow=choice==0||(choice==3&&UINT64(w)*h>=8294400)?0x410:choice==2?0x208:0x408;
         }
 #endif
         HRESULT result=launchUnified(*handle,dev.Get(),w,h,file);
@@ -122,12 +125,23 @@ API HRESULT unifiedOpenXe(UnifiedRef** out,Engine** engine,IDXGISwapChain* sourc
     }catch(...){return E_FAIL;}
 }
 #ifdef SODIUM_DLSSG
-API int dlssgBridgeVersion(){return 1;}
+API int dlssgBridgeVersion(){return 2;}
+API int dlssgAttachHost(HMODULE library){
+    auto api=sodium::queryHost(library);
+    if(!api)return 0;
+    const sodium::HostApi* expected=nullptr;
+    if(!streamline.compare_exchange_strong(expected,api)&&expected!=api)return 0;
+    return 1;
+}
+API int dlssgHostBusy(){
+    auto api=streamline.load();
+    return api&&api->busy();
+}
 API void nvTiming(Engine* e,UINT64* out){
     if(!out)return;
     if(!e){
-        auto& host=Engine::processRuntime();
-        out[0]=host.retirement.load();out[1]=host.retireResult.load();
+        if(auto api=streamline.load())api->retirement(out);
+        else out[0]=out[1]=0;
         return;
     }
     out[0]=e->nvSamples.exchange(0);out[1]=e->nvPresentUs.exchange(0);
@@ -136,8 +150,7 @@ API void nvTiming(Engine* e,UINT64* out){
 API int nvStartup(Engine* e,UINT* timings){
     if(!e||!e->useNv)return 0;
     if(!timings){
-        int expected=0;
-        return e->nvOpening.compare_exchange_strong(expected,2)?1:0;
+        return InterlockedCompareExchange(&e->nvOpening,2,0)==0?1:0;
     }
     timings[0]=e->nvInitMs;timings[1]=e->nvBindMs;
     return e->nvReused?2:1;
@@ -151,9 +164,7 @@ API int nvOptions(Engine* e,int multiplier,int target){
     return int(e->nvActual.load());
 }
 API void dlssgEngine(int engine){
-    sodium::modernAdapter.store((engine&2)!=0);
-    sodium::g_dlssgEngine.store(engine&1);
-    sodium::flowChoice.store((unsigned(engine)>>8)&3);
+    streamlineFlags=UINT(engine);
 }
 #endif
 API HRESULT unifiedOpen(UnifiedRef** out,Engine** engine,IDXGISwapChain* source,const wchar_t* file){

@@ -1,19 +1,11 @@
 #pragma once
+#include "HostApi.h"
 #include <DirectXMath.h>
 #include <cmath>
 #include <limits>
 #include <cstdio>
 
 namespace sodium {
-struct Frame {
-    // D3D12 resources in COMMON (back buffer in PRESENT), retained through Present.
-    ID3D12Resource *depth, *motion, *scene, *ui, *back;
-    unsigned rw, rh, width, height;
-    float mx, my, jitterX, jitterY;
-    const float* camera; // row-major view followed by unjittered projection
-    bool reset;
-};
-
 struct History {
     DirectX::XMFLOAT4X4 previous{};
     unsigned width{}, height{}, outputW{}, outputH{};

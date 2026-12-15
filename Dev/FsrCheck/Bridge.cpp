@@ -76,7 +76,9 @@ static std::atomic<int> g_fsrUi{};
 #include "HudResolve.h"
 #include "IntelFG.h"
 #ifdef SODIUM_DLSSG
-#include "../DlssG/Runtime.h"
+#include "../DlssG/HostApi.h"
+static std::atomic<const sodium::HostApi*> streamline{};
+static std::atomic<UINT> streamlineFlags{1u<<8};
 #endif
 #include <mutex>
 struct Engine;
@@ -110,14 +112,11 @@ struct Engine {
     UINT backlog{};
     bool useIntel{};
 #ifdef SODIUM_DLSSG
-    // NGX is shared with the game's D3D11 upscaler. Its callbacks must
-    // outlive any individual output worker, including failed startups.
-    static sodium::Runtime& processRuntime(){
-        static auto* host=new sodium::Runtime();
-        return *host;
-    }
-    sodium::Runtime* nv{};
-    std::atomic<int> nvOpening{0}; // 0 before output resources, 1 committed, 2 cancelled
+    const sodium::HostApi* nv{};
+    sodium::PresentStats nvStats{};
+    UINT nvFlags{},nvFlow{};
+    LONG nvOpening{};
+    bool nvCancelled(){return InterlockedCompareExchange(&nvOpening,0,0)==2;}
     std::atomic<unsigned> nvInitMs{},nvBindMs{};
     std::atomic<UINT64> nvPresentUs{},nvWaitUs{},nvSamples{},nvEarly{};
     UINT64 lastInputValue{};
@@ -133,7 +132,7 @@ struct Engine {
         const unsigned policy=nvPolicy.load();
         const unsigned target=policy>>8;
         const unsigned cap=std::min(acceptedMax,policy&255u);
-        unsigned current=nv->fg.multiplier();
+        unsigned current=nv->multiplier();
         if(policy!=lastPolicy||cut){
             stable=0;averageMs=0;lastPolicy=policy;
         }
@@ -196,8 +195,8 @@ struct Engine {
         if(useNv){
             // Producer owns the slot until enqueue. The worker publishes rendering
             // before releasing busy, so no token is touched during Present.
-            if(!active||busy||rendering||!nv->fg.active()||nv->fg.pending())return 0;
-            if(nv->fg.begin()!=sl::Result::eOk){fault=-3110;return 0;}
+            if(!active||busy||rendering||!nv->active()||nv->pending())return 0;
+            if(nv->begin()){fault=-3110;return 0;}
             earlyAt=steady_clock::now();
             return 3;
         }
@@ -386,7 +385,7 @@ struct Engine {
         if(nv&&chain){
             // The driver retains the D3D11 NGX logging callback. Only retire
             // the per-output resources, never unload the process SDK here.
-            if(nv->releaseOutput(chain,queue.Get())){
+            if(nv->retire(chain.GetAddressOf(),queue.Get())){
                 // A timed-out GPU can still own the shared textures and proxy.
                 // Pin this failed session until process exit, never recycle it.
                 quarantine=true;
@@ -418,14 +417,13 @@ struct Engine {
 #ifdef SODIUM_DLSSG
         if(useNv){
             if(gpu.VendorId!=0x10de)return -3104;
-            nv=&processRuntime();
-            nvReused=nv->boundDevice!=nullptr;
+            UINT detail{};
             auto start=GetTickCount64();
-            int rc=nv->open(path,gpu.AdapterLuid);
+            int rc=nv->open(path,gpu.AdapterLuid,nvFlags,nvFlow,b.GetAddressOf(),&detail);
             nvInitMs=UINT(GetTickCount64()-start);
-            if(rc){error=nv->sdkResult;return rc;}
-            if(stopping||nvOpening==2)return -3119;
-            if(nv->boundDevice)b=nv->boundDevice;
+            if(rc){error=detail;return rc;}
+            if(stopping||nvCancelled())return -3119;
+            nvReused=b!=nullptr;
         }
 #endif
         if(!b)CHECK(createOutputDevice(adapter.Get(),b.GetAddressOf()));
@@ -499,11 +497,12 @@ struct Engine {
         }else if(int rc=prepareInputs())return rc;
 #ifdef SODIUM_DLSSG
         if(useNv){
-            if(nvOpening==2||stopping)return -3119;
+            if(nvCancelled()||stopping)return -3119;
+            UINT detail{};
             auto start=GetTickCount64();
-            int rc=nv->create(b.Get(),queue.Get(),fac.Get(),window,W,H,chain,&nvOpening);
+            int rc=nv->create(b.Get(),queue.Get(),fac.Get(),window,W,H,chain.GetAddressOf(),&nvOpening,&detail);
             nvBindMs=UINT(GetTickCount64()-start);
-            if(rc)error=nv->sdkResult;
+            if(rc)error=detail;
             if(inputs.joinable())inputs.join();
             return rc?rc:inputResult;
         }
@@ -1216,8 +1215,9 @@ struct Engine {
             auto& s=*snapshot;
             sodium::Frame f{this->work[1].shared.Get(),this->work[2].shared.Get(),
                 this->work[5].shared.Get(),this->work[3].shared.Get(),back.Get(),
-                s.width,s.height,W,H,s.sx,s.sy,s.x,s.y,workCamera,cut};
-            if(nv->fg.record(f,cmd.Get())!=sl::Result::eOk){error=nv->fg.lastFailure;return -3108;}
+                s.width,s.height,W,H,s.sx,s.sy,s.x,s.y,workCamera,UINT(cut)};
+            UINT detail{};
+            if(nv->record(&f,cmd.Get(),&detail)){error=detail;return -3108;}
         }
 #endif
         CHECK(cmd->Close());
@@ -1257,9 +1257,9 @@ struct Engine {
 #ifdef SODIUM_DLSSG
         if(useNv&&!plainOutput){
             const auto presentStart=steady_clock::now();
-            auto r=nv->fg.present(chain.Get(),nv->stats);
+            auto result=nv->present(chain.Get(),&nvStats);
             nvPresentUs+=duration_cast<microseconds>(steady_clock::now()-presentStart).count();
-            hr=r==sl::Result::eOk?S_OK:E_FAIL;
+            hr=result==0?S_OK:E_FAIL;
         }else
 #endif
         hr=chain->Present(0,DXGI_PRESENT_ALLOW_TEARING);
@@ -1275,8 +1275,8 @@ struct Engine {
         submitted=frame*2;
         if(FAILED(hr)){error=hr;return -__LINE__;}
 #ifdef SODIUM_DLSSG
-        if(useNv&&!plainOutput&&nv->stats.status!=sl::DLSSGStatus::eOk){
-            error=static_cast<unsigned>(nv->stats.status);
+        if(useNv&&!plainOutput&&nvStats.status!=0){
+            error=nvStats.status;
             return -3111;
         }
 #endif
@@ -1292,8 +1292,8 @@ struct Engine {
             // Two shared slots: wait for the SDK to finish reading this slot,
             // not for the last interpolated flip. The allocator still uses
             // displayFence, as do transitions and final teardown.
-            auto inputs=static_cast<ID3D12Fence*>(nv->stats.inputsProcessingCompletionFence);
-            auto value=nv->stats.lastPresentInputsProcessingCompletionFenceValue;
+            auto inputs=nvStats.inputFence;
+            auto value=nvStats.inputValue;
             if(earlyInput&&inputs&&inputs==lastInputFence&&value>lastInputValue&&
                displayFence->GetCompletedValue()>=frame*2-1&&displayFence->GetCompletedValue()<submitted){
                 retire=inputs;retireValue=value;
@@ -1332,11 +1332,11 @@ struct Engine {
 #endif
 #ifdef SODIUM_DLSSG
         if(useNv){
-            if(!plainOutput&&!multiplierRejected&&nv->stats.numFramesToGenerateMax&&nv->stats.numFramesToGenerateMax<=5)
-                acceptedMax=std::min(4u,nv->stats.numFramesToGenerateMax+1);
-            if(!plainOutput&&(multiplierRejected||nv->stats.numFramesToGenerateMax))
+            if(!plainOutput&&!multiplierRejected&&nvStats.maxGenerated&&nvStats.maxGenerated<=5)
+                acceptedMax=std::min(4u,nvStats.maxGenerated+1);
+            if(!plainOutput&&(multiplierRejected||nvStats.maxGenerated))
                 nvLimit=acceptedMax;
-            UINT count=plainOutput?1:nv->stats.numFramesActuallyPresented;
+            UINT count=plainOutput?1:nvStats.presented;
             displayCount+=count;
             if(count>1)generatedCount+=count-1;
             ++realCount;phase=2;return 0;
@@ -1398,23 +1398,25 @@ struct Engine {
             plain|=!isolated;
             if((plain!=plainOutput||reset)&&submitted&&!wait(submitted))return -3120;
             reset|=plainOutput!=plain;
-            if(plain && nv->fg.active()){if(nv->fg.stop()!=sl::Result::eOk)return -3120;nvActual=2;}
-            if(!plain&&!nv->fg.active())nvWarming=true;
-            if(!plain && !nv->fg.active() && nv->fg.enable()!=sl::Result::eOk)return -3109;
+            if(plain&&nv->active()){if(nv->stop())return -3120;nvActual=2;}
+            if(!plain&&!nv->active()){
+                nvWarming=true;
+                if(nv->enable())return -3109;
+            }
             plainOutput=plain;
             if(!plain){
-                if(nv->fg.pending()&&steady_clock::now()-earlyAt>milliseconds(250)){
-                    if(nv->fg.stop()!=sl::Result::eOk)return -3120;
-                    if(nv->fg.enable()!=sl::Result::eOk)return -3109;
+                if(nv->pending()&&steady_clock::now()-earlyAt>milliseconds(250)){
+                    if(nv->stop())return -3120;
+                    if(nv->enable())return -3109;
                     reset=true;
                 }
                 unsigned desired=chooseMultiplier(dt,reset);
-                if(nv->fg.update(desired)!=sl::Result::eOk){
+                if(nv->update(desired)){
                     multiplierRejected=true;acceptedMax=2;
-                    if(nv->fg.update(2)!=sl::Result::eOk)return -3109;
+                    if(nv->update(2))return -3109;
                 }
-                nvActual=nv->fg.multiplier();
-                if(!nv->fg.pending()&&nv->fg.begin()!=sl::Result::eOk)return -3110;
+                nvActual=nv->multiplier();
+                if(!nv->pending()&&nv->begin())return -3110;
             }
             int rc=presentUnified(frame,false,dt,reset,&data);
             nvWarming=false;
@@ -1549,9 +1551,15 @@ struct Engine {
         int rc;
         phase=1;
 #ifdef SODIUM_DLSSG
-        static std::mutex hostMutex;
-        std::unique_lock lease(hostMutex,std::defer_lock);
-        if(useNv&&!lease.try_lock()){fault=-3119;phase=6;return;}
+        struct Lease {
+            const sodium::HostApi* api{};
+            ~Lease(){if(api)api->release();}
+        } lease;
+        if(useNv){
+            if(!nv){fault=-3102;phase=6;return;}
+            if(int result=nv->acquire()){fault=result;phase=6;return;}
+            lease.api=nv;
+        }
 #endif
         try{rc=init(dev,path,width,height);}catch(...){rc=-__LINE__;}
         if(rc){
