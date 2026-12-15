@@ -181,7 +181,12 @@ inline constexpr char straightAlpha[]=R"(
 )";
 struct Mask {
     ComPtr<ID3D11Texture2D> before,after,scene,gameEnd,uiBg;
-    ComPtr<ID3D11CommandList> dispatch[2];
+    ComPtr<ID3D11CommandList> dispatch[2],replay[2];
+    ComPtr<ID3D11ComputeShader> cs;
+    struct Slot {
+        ComPtr<ID3D11Texture2D> finalImage;
+        ComPtr<ID3D11UnorderedAccessView> clean,ui;
+    } slots[2];
     bool init(ID3D11Device* dev,Surface* first,Surface* second,ID3D11Buffer* params,ID3D11ShaderResourceView* transmittance){
         // Compare only within each colour space. A full-screen effect is not UI.
         // k.x: offscreen HUD coverage stored in scene alpha, k.w: tolerance.
@@ -223,33 +228,44 @@ struct Mask {
                 ui[p.xy]=(early||late)?float4(d.rgb,1):0;
             })";
         ComPtr<ID3DBlob> code;
-        ComPtr<ID3D11ComputeShader> cs;
-        ComPtr<ID3D11DeviceContext> deferred;
         if(FAILED(D3DCompile(shader.data(),shader.size(),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&code,nullptr))||
-           FAILED(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs))||
-           FAILED(dev->CreateDeferredContext(0,&deferred)))return false;
+           FAILED(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs)))return false;
         D3D11_TEXTURE2D_DESC d{};first[0].image->GetDesc(&d);
         d.MiscFlags=0;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
-        for(auto t:{before.GetAddressOf(),after.GetAddressOf(),scene.GetAddressOf(),gameEnd.GetAddressOf(),uiBg.GetAddressOf()})
+        for(auto t:{before.GetAddressOf(),after.GetAddressOf(),scene.GetAddressOf()})
             if(FAILED(dev->CreateTexture2D(&d,nullptr,t)))return false;
+        slots[0]={first[0].image,first[5].uav,first[3].uav};
+        slots[1]={second[0].image,second[5].uav,second[3].uav};
+        return record(dev,params,nullptr,dispatch)&&(!transmittance||prepareReplay(dev,params,transmittance));
+    }
+    bool prepareReplay(ID3D11Device* dev,ID3D11Buffer* params,ID3D11ShaderResourceView* transmittance){
+        D3D11_TEXTURE2D_DESC desc{};scene->GetDesc(&desc);
+        if(SUCCEEDED(dev->CreateTexture2D(&desc,nullptr,&gameEnd))&&SUCCEEDED(dev->CreateTexture2D(&desc,nullptr,&uiBg))&&
+           record(dev,params,transmittance,replay))return true;
+        gameEnd.Reset();uiBg.Reset();replay[0].Reset();replay[1].Reset();return false;
+    }
+    bool record(ID3D11Device* dev,ID3D11Buffer* params,ID3D11ShaderResourceView* transmittance,ComPtr<ID3D11CommandList>* lists){
+        ComPtr<ID3D11DeviceContext> deferred;
+        if(FAILED(dev->CreateDeferredContext(0,&deferred)))return false;
+        D3D11_TEXTURE2D_DESC d{};scene->GetDesc(&d);
         for(int i=0;i<2;i++){
-            auto slot=i?second:first;
+            const auto& slot=slots[i];
             ComPtr<ID3D11ShaderResourceView> views[7];
             ID3D11ShaderResourceView* raw[7]{};
-            ID3D11Texture2D* src[]={scene.Get(),before.Get(),after.Get(),slot[0].image.Get(),nullptr,gameEnd.Get(),uiBg.Get()};
+            ID3D11Texture2D* src[]={scene.Get(),before.Get(),after.Get(),slot.finalImage.Get(),nullptr,gameEnd.Get(),uiBg.Get()};
             for(int j=0;j<7;j++){
                 if(!src[j])continue;
                 if(FAILED(dev->CreateShaderResourceView(src[j],nullptr,&views[j])))return false;
                 raw[j]=views[j].Get();
             }
             raw[4]=transmittance;
-            ID3D11UnorderedAccessView* dst[]={slot[5].uav.Get(),slot[3].uav.Get()};
+            ID3D11UnorderedAccessView* dst[]={slot.clean.Get(),slot.ui.Get()};
             deferred->CSSetShader(cs.Get(),nullptr,0);
             deferred->CSSetConstantBuffers(0,1,&params);
             deferred->CSSetShaderResources(0,7,raw);
             deferred->CSSetUnorderedAccessViews(0,2,dst,nullptr);
             deferred->Dispatch((d.Width+7)/8,(d.Height+7)/8,1);
-            if(FAILED(deferred->FinishCommandList(FALSE,&dispatch[i])))return false;
+            if(FAILED(deferred->FinishCommandList(FALSE,&lists[i])))return false;
         }
         return true;
     }

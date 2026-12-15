@@ -619,6 +619,8 @@ int main(int argc,char** argv){
             }
             if(fx){
                 printf("ReShade overlay %d/%d effects %d mask %d\n",overlays,accepted,pairs,int(e->maskReady));
+                if(!replay&&(e->uiT||e->maskFx.gameEnd||e->maskFx.uiBg||e->replayReady.load()))return 156;
+                if(replay&&e->replayReady!=1)return 157;
                 if(overlays!=accepted||!e->coverage.list||!e->maskReady||(cycle!=1&&!pairs))return 103;
             }
             if(dualTest){

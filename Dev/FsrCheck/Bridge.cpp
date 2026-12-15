@@ -280,7 +280,7 @@ struct Engine {
     ComPtr<ID3D12CommandAllocator> allocators[3];
     ComPtr<ID3D12GraphicsCommandList> cmd;
     Surface input[6]; // 0/4 real images, 1 depth, 2 motion, 3 midpoint, 5 pre-HUD scene
-    bool gotScene{},isolated{},hasLayers{},maskReady{};
+    bool gotScene{},isolated{},hasLayers{},maskReady{},sceneInMask{};
     layers::Mask maskFx;
     layers::Coverage coverage;
     void sampleCoverage(){
@@ -529,8 +529,7 @@ struct Engine {
                 }
                 firstSlot=input[0].image.Get();
                 if(hasLayers){
-                    uiCreate();
-                    maskReady=maskFx.init(a.Get(),input,work,maskParams.Get(),uiSrv.Get());
+                    maskReady=maskFx.init(a.Get(),input,work,maskParams.Get(),nullptr);
                     if(maskReady)coverage.init(a.Get(),maskFx.scene.Get(),maskFx.before.Get(),maskParams.Get());
                 }
                 return 0;
@@ -663,7 +662,7 @@ struct Engine {
         // scales and full-resolution DLAA use the original command list.
         const bool compactDepth=qualityConvert&&w<=qualityGroups(W)*8&&h<=qualityGroups(H)*8;
         ctx->ExecuteCommandList(compactDepth?qualityConvert.Get():convert.Get(),TRUE);
-        gotScene=false;sceneSource=nullptr;acrylicEdges=false;
+        gotScene=sceneInMask=false;sceneSource=nullptr;acrylicEdges=false;
         // Freeze the decision before any HUD callbacks or resource copies.
         const int choice=g_fsrUi.load();
         if(fsrChoice!=choice){dualFailed=false;fsrChoice=choice;}
@@ -704,6 +703,15 @@ struct Engine {
     bool uiOpen{},uiUnsafe{};
     UINT uiUavSlots{};
     bool uiFailed{},uiEnded{},uiBgTaken{};
+    std::atomic<int> replayReady{};
+    void prepareReplay(){
+        if(!maskReady||replayReady.load()!=0||!uiWanted())return;
+        if(uiCreate()&&maskFx.prepareReplay(a.Get(),maskParams.Get(),uiSrv.Get()))replayReady=1;
+        else{
+            uiRtv.Reset();uiSrv.Reset();uiT.Reset();uiBlend.Reset();
+            replayReady=-1;
+        }
+    }
     ID3D11RenderTargetView* uiLastRtv{};bool uiLastFull{};
     UINT uiAccepted{},uiRejected{},uiBgCopies{};bool uiBgStale{};
     bool uiCreate(){
@@ -748,7 +756,7 @@ struct Engine {
         fxEngine=this;armed=true;
         if(!commands||requestDual)return;
         drawSeen=false;
-        if(uiOpen||!uiWanted()||!uiSrv||!maskReady)return;
+        if(uiOpen||!uiWanted()||replayReady.load()!=1)return;
         uiOpen=true;uiLastRtv=nullptr;uiBgTaken=uiBgStale=false;uiBgCopies=0;
         g_uiPhase=renderThread;
     }
@@ -854,7 +862,8 @@ struct Engine {
         const UINT accepted=uiAccepted,rejected=uiRejected;uiAccepted=uiRejected=0;
         if(!uiWanted()){uiState=0;uiFallback=false;uiBad=uiGood=0;return false;}
         if(!maskReady){uiState=2;return false;}
-        if(uiFailed||!uiSrv){uiState=5;return false;}
+        const int available=replayReady.load();
+        if(available!=1){uiState=available<0?5:12;return false;}
         if(uiUnsafe){uiState=11;return false;}
         if(!snapshot){uiState=3;return false;}
         // A successful add-on registration does not imply draw-event support.
@@ -875,8 +884,9 @@ struct Engine {
         if(!sceneSource||!view||uiAccepted)return;
         ComPtr<ID3D11Resource> res;view->GetResource(&res);
         if(res.Get()!=sceneSource)return;
-        ctx->CopyResource(offscreen?hud.pre.Get():input[5].image.Get(),res.Get());
+        ctx->CopyResource(offscreen?hud.pre.Get():sceneDestination(),res.Get());
     }
+    ID3D11Texture2D* sceneDestination()const{return sceneInMask?maskFx.scene.Get():input[5].image.Get();}
     int saveOffscreen(ID3D11Texture2D* color){
         if(!ready)return -1;
         if(gotScene)return -2;
@@ -913,7 +923,8 @@ struct Engine {
         if(desc.Width!=W||desc.Height!=H||desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||desc.SampleDesc.Count!=1)return -4;
         ComPtr<ID3D11Device> dev;color->GetDevice(&dev);
         if(dev.Get()!=a.Get())return -5;
-        ctx->CopyResource(input[5].image.Get(),color.Get());
+        sceneInMask=maskReady;
+        ctx->CopyResource(sceneDestination(),color.Get());
         // At brightness 50 the scene and HUD are drawn straight onto the back buffer.
         sceneSource=color.Get();
         gotScene=true;
@@ -1073,11 +1084,13 @@ struct Engine {
         pushMaskParams(native,native&&uiEnded,native&&uiBgTaken);
         uiEnded=uiBgTaken=false;
         if(maskPath){
-            ctx->CopyResource(maskFx.scene.Get(),input[5].image.Get());
-            ctx->ExecuteCommandList(maskFx.dispatch[firstSlot!=input[0].image.Get()].Get(),TRUE);
+            if(!sceneInMask)ctx->CopyResource(maskFx.scene.Get(),input[5].image.Get());
+            auto& lists=native?maskFx.replay:maskFx.dispatch;
+            ctx->ExecuteCommandList(lists[firstSlot!=input[0].image.Get()].Get(),TRUE);
             if(!dual&&!s.partial&&g_uiMode==0)sampleCoverage();
-        }else if(isolated&&!dual){
-            ctx->ExecuteCommandList(input[0].overlay.Get(),TRUE);
+        }else if(isolated){
+            if(sceneInMask)ctx->CopyResource(input[5].image.Get(),maskFx.scene.Get());
+            if(!dual)ctx->ExecuteCommandList(input[0].overlay.Get(),TRUE);
         }
         queuedAt=steady_clock::now();
 #ifdef FPCN_COMBO_TEST
@@ -1317,7 +1330,9 @@ struct Engine {
         stamp=steady_clock::now();
 #endif
         Snapshot data=unified?takeFrame():Snapshot{frame,rw,rh,jx,jy,mx,my,dt,reset,isolated};
-        return recordPair(data,unified?work:input);
+        int result=recordPair(data,unified?work:input);
+        if(!result&&unified&&!data.plain&&!data.dual)prepareReplay();
+        return result;
     }
     int recordPair(Snapshot data,Surface* input){
         auto [frame,rw,rh,jx,jy,mx,my,dt,reset,isolated,plain,dual]=data;
