@@ -90,6 +90,7 @@ int main(int argc,char** argv){
         const auto start=GetTickCount64();
         // Never hand an unverified runtime or command list to a D3D11 cast.
         auto& probe=*s.e;
+        probe.frameMode=0;
         probe.hasLayers=true;probe.runtime=&s;probe.commands=&probe;
         probe.uiBegin();
         onLateEffects(&probe,1);

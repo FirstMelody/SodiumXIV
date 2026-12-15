@@ -11,7 +11,8 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
     private readonly string xeDir=Path.Combine(dir,"XeSS");
     private readonly string root=Path.Combine(dir,"FSR");
     private readonly object gate=new();
-    private nint module,engine;
+    private nint module,engine,standalone;
+    private delegate* unmanaged<nint*,nint*,void*,char*,int> standaloneOpen;
     private delegate* unmanaged<nint*,char*,void*,void*,uint,uint,float,float,float,float,int,int> capture;
     private delegate* unmanaged<nint,void*,int> present;
     private delegate* unmanaged<nint,uint> detail;
@@ -121,18 +122,25 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         readCadence=(delegate* unmanaged<nint,uint*,ulong>)NativeLibrary.GetExport(module,"readCadence");
         latencyStart=(delegate* unmanaged<nint,int,int,uint*,int>)NativeLibrary.GetExport(module,"latencyStart");
         LoadUnified();
+        if(NativeLibrary.TryGetExport(module,"standaloneOpen",out var open))standaloneOpen=(delegate* unmanaged<nint*,nint*,void*,char*,int>)open;
         release=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(module,"release");
     }
     private void Fail(string text){if(session!=0){ComboFail(text);return;} Enabled=false;Rate="";Note("已停用 · "+text);}
     private void Stop()
     {
-        if(engine!=0){release(engine);engine=0;}
+        if(engine==0||session!=0)return;
+        if(standalone!=0){
+            Retire(standalone);
+            standalone=0;
+        }else release(engine);
+        engine=0;
+        ResetUiSession();
     }
     internal void Capture(uint w,uint h,float x,float y,float mx,float my,byte reset,nint output=0)
     {
         if(!InWorld||Paused||(!Enabled&&!Combined))return;
         lock(gate)try{
-            if(!InWorld||disposed||Paused||inside||Flip)return;
+            if(!InWorld||disposed||Paused||inside||Flip||retiringWorker!=null)return;
             if(Combined ? (session==0||engine==0) : (!Enabled||session!=0))return;
             var rt=RenderTargetManager.Instance();
             if(rt==null||rt->DepthStencil==null||rt->Velocity==null||w==0||h==0)return;
@@ -144,8 +152,12 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             bool first=engine==0;
             int rc;
             var start=System.Diagnostics.Stopwatch.GetTimestamp();
-            fixed(nint* p=&engine)fixed(char* path=runtime)
-                rc=capture(p,path,z,v,w,h,x,y,MathF.CopySign(w,mx),MathF.CopySign(h,my),resetInput?1:reset);
+            fixed(nint* p=&engine)fixed(char* path=runtime){
+                if(first&&standaloneOpen!=null){
+                    fixed(nint* handle=&standalone)rc=standaloneOpen(handle,p,z,path);
+                    if(rc==0)rc=1;
+                }else rc=capture(p,path,z,v,w,h,x,y,MathF.CopySign(w,mx),MathF.CopySign(h,my),resetInput?1:reset);
+            }
             if(rc==0){
                 int mode=(FsrUi<<4)|(UiDetect<<2)|(UseXe?2:0)|(SeparateHud?1:0);
                 hudRouter.Begin(engine,w,h,currentChannel,mode,resetInput||first);
@@ -159,9 +171,8 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             sceneBound=gotHud=false;
             candidatePending=false;
             if(rc==0&&Combined&&ProtectInput&&UiDetect==0&&hudRouter.CheckDifference&&output!=0&&differenceScene!=null){
-                var resource=D3DUtil.ResolveResource(output);
-                if(resource!=null)try{candidatePending=differenceScene(engine,resource)==1;}
-                finally{resource->Release();}
+                var resource=((Texture*)output)->D3D11Texture2D;
+                if(resource!=null)candidatePending=differenceScene(engine,resource)==1;
             }
             if(!first&&!Combined)captureTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(rc<0)Fail($"输入 {rc} / 0x{detail(engine):X8}");
@@ -264,7 +275,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         targetHook?.Disable();
         targetCallbacks.Close(()=>targetHook?.Dispose());
         lock(gate){
-            disposed=true;Enabled=Flip=false;CloseCombined();retiringWorker?.Dispose();retiringWorker=null;Stop();
+            disposed=true;Enabled=Flip=false;CloseCombined();Stop();retiringWorker?.Dispose();retiringWorker=null;
             FinishFlipCheck(true);
             DisposeXe();
             if(module!=0){

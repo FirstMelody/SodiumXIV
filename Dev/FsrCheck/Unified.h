@@ -42,11 +42,11 @@ struct UnifiedWorker {
         return 0;
     }
 };
-static HRESULT launchUnified(UnifiedRef& ref,ID3D11Device* device,UINT w,UINT h,const wchar_t* path){
+static HRESULT launchUnified(UnifiedRef& ref,ID3D11Device* device,UINT w,UINT h,const wchar_t* path,bool unified=true){
     auto& e=*ref->e;
     if(!e.wake||!e.completed||(device->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED))return E_FAIL;
     e.window=ref->popup;
-    e.unified=true;
+    e.unified=unified;
     auto data=std::make_unique<UnifiedWorker>(UnifiedWorker{ref,path,device,nullptr,w,h});
 #ifndef FPCN_COMBO_TEST
     if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -61,6 +61,20 @@ static HRESULT launchUnified(UnifiedRef& ref,ID3D11Device* device,UINT w,UINT h,
     }
     ref->worker=thread;
     return S_OK;
+}
+API HRESULT standaloneOpen(UnifiedRef** out,Engine** engine,ID3D11Texture2D* depth,const wchar_t* path){
+    if(!out||!engine||!depth||!path||*out||*engine)return E_INVALIDARG;
+    try{
+        D3D11_TEXTURE2D_DESC desc{};depth->GetDesc(&desc);
+        if(desc.Width<640||desc.Width>3840||desc.Height<360||desc.Height>2160)return E_INVALIDARG;
+        ComPtr<ID3D11Device> device;depth->GetDevice(&device);
+        auto handle=std::make_unique<UnifiedRef>(std::make_shared<UnifiedSession>());
+        HRESULT result=launchUnified(*handle,device.Get(),desc.Width,desc.Height,path,false);
+        if(FAILED(result))return result;
+        *engine=(*handle)->e.get();
+        *out=handle.release();
+        return S_OK;
+    }catch(...){return E_FAIL;}
 }
 static HWND makeComboWindow(HWND owner,RECT bounds){
     // A layered window cannot be promoted to Independent Flip, which also keeps

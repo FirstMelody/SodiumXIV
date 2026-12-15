@@ -604,7 +604,7 @@ struct Engine {
         }
         if(fsrChoice!=choice){dualFailed=false;fsrChoice=choice;}
         requestDual=unified&&!useNv&&!useIntel&&!dualFailed&&
-            (choice==1||(choice==0&&!hasLayers&&g_uiMode==0));
+            (choice==1||(choice==0&&!hasLayers&&mode==0));
         uiOpen=uiEnded=uiBgTaken=uiUnsafe=resolved=false;offscreen.Reset();
         uiAccepted=uiRejected=0;
         ready=true;return 0;
@@ -642,7 +642,7 @@ struct Engine {
     bool uiFailed{},uiEnded{},uiBgTaken{};
     std::atomic<int> replayReady{};
     void prepareReplay(){
-        if(!compositor.maskReady||replayReady.load()!=0||!uiWanted())return;
+        if(!compositor.maskReady||replayReady.load()!=0)return;
         if(uiCreate()&&compositor.maskFx.prepareReplay(a.Get(),compositor.maskParams.Get(),uiSrv.Get()))replayReady=1;
         else{
             uiRtv.Reset();uiSrv.Reset();uiT.Reset();uiBlend.Reset();
@@ -786,9 +786,9 @@ struct Engine {
         if(!uiEscalated){if(cover>.75f){if(++uiHigh>=2){uiEscalated=true;uiLow=0;}}else uiHigh=0;}
         else if(cover<.6f){if(++uiLow>=5){uiEscalated=false;uiHigh=0;}}else uiLow=0;
     }
-    bool uiWanted()const{const int mode=g_uiMode.load();return mode==1||(mode==0&&uiEscalated.load());}
+    bool uiWanted()const{return frameMode==1||(frameMode==0&&uiEscalated.load());}
     bool uiChoose(bool snapshot){
-        const int mode=g_uiMode.load();
+        const int mode=frameMode;
         const UINT accepted=uiAccepted,rejected=uiRejected;uiAccepted=uiRejected=0;
         if(!uiWanted()){uiState=0;uiFallback=false;uiBad=uiGood=0;return false;}
         if(!compositor.maskReady){uiState=2;return false;}
@@ -1314,9 +1314,10 @@ struct Engine {
 #ifdef FPCN_COMBO_TEST
         stamp=steady_clock::now();
 #endif
+        const bool replay=unified&&isolated&&!queuedDual&&uiWanted();
         Snapshot data=unified?takeFrame():Snapshot{frame,rw,rh,jx,jy,mx,my,dt,reset,isolated};
         int result=recordPair(data,unified?work:input);
-        if(!result&&unified&&!data.plain&&!data.dual)prepareReplay();
+        if(!result&&replay)prepareReplay();
         return result;
     }
     int recordPair(Snapshot data,Surface* input){

@@ -89,7 +89,7 @@ internal sealed unsafe partial class FrameGeneration
             retiringWorker=null;
             retiringIntel=false;
             if(ComboStatus=="正在释放旧输出")ComboStatus="已关闭";
-            log($"联合输出 · 工作线程已退出，耗时 {elapsed} ms");
+            log($"输出 · 工作线程已退出，耗时 {elapsed} ms");
             return true; // Give the window pump a turn before creating a new chain.
         }
         if(result==258&&retiringStreamline&&cancelledBeforeChain&&
@@ -583,16 +583,22 @@ internal sealed unsafe partial class FrameGeneration
         DlssActive=false;
         IntelActive=false;Combined=false;combinedDeadline=0;showing=Paused=false;
         if(session==0)return;
-        afterEval=gotHud=sceneBound=false;
         Flip=false;
         var old=session;
         hasReShade=false;
+        ResetUiSession();
+        session=engine=sessionSource=0;
+        Rate="";
+        Retire(old);
+    }
+    private void ResetUiSession(){
+        afterEval=gotHud=sceneBound=candidatePending=false;
         uiReported=-1;
         UiSampleText=UiStatusText=LayerStatus=HudReport="";
         hudRouter=default;
         hudWindow.Reset();
-        session=engine=sessionSource=0;
-        Rate="";
+    }
+    private void Retire(nint old){
         retirementStarted=Environment.TickCount64;
         retirementWarned=false;
         retiringWorker=new SafeWaitHandle(unifiedCloseAsync(old),true);
@@ -642,6 +648,7 @@ internal sealed unsafe partial class FrameGeneration
     private void ComboTick(){
         lock(gate)try{
             if(disposed||(!Combined&&!Flip)){CloseCombined();return;}
+            if(retiringWorker!=null)return;
             long now=Environment.TickCount64;
             if(combinedDeadline!=0 && now>=combinedDeadline){
                 CloseCombined();ComboNote("限时测试结束");return;

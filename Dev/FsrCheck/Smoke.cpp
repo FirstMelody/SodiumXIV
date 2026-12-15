@@ -24,6 +24,9 @@ int main(){
     ComPtr<ID3D11Texture2D> source;CHECK(a->CreateTexture2D(&td,nullptr,&source));
     std::vector<UINT> pixels(W*H);
     Engine* e=nullptr;
+    UnifiedRef* standalone=nullptr;
+    CHECK(standaloneOpen(&standalone,&e,z.Get(),path));
+    if(!e||!standalone||e->unified)return 16;
     auto deadline=GetTickCount64()+15000;
     int passed=0;
     for(int i=0;i<12;i++){
@@ -82,5 +85,11 @@ int main(){
     }
     printf("asynchronous pairs %d/46\n",generated);
     if(!e->wait(e->frame*2))return 10;
-    release(e);return passed>=9&&generated>=36?0:4;
+    HANDLE worker=unifiedCloseAsync(standalone);
+    if(!worker)return 17;
+    DWORD exited=WaitForSingleObject(worker,3000);
+    CloseHandle(worker);
+    if(exited!=WAIT_OBJECT_0)return 18;
+    printf("standalone worker retired asynchronously\n");
+    return passed>=9&&generated>=36?0:4;
 }
