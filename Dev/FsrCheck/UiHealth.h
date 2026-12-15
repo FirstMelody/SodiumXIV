@@ -35,6 +35,15 @@ struct UiHealth {
     }
 };
 
+struct CandidateCheck {
+    UINT stable{},cooldown{};
+    bool ready()const{return stable>=3;}
+    void observe(const UiStats& sample){
+        if(sample.changed>1036||sample.invalid||sample.mismatch>2){stable=0;cooldown=120;}
+        else if(stable<3)++stable;
+    }
+};
+
 struct Coverage {
     ComPtr<ID3D11CommandList> lists[2][2];
     ComPtr<ID3D11Buffer> read;

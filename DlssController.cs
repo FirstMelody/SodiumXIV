@@ -443,7 +443,7 @@ internal sealed unsafe class DlssController : IDisposable
             var reset = *(byte*)(args + EvalReset);
             var umx = *(float*)(args + EvalMvScale);
             var umy = *(float*)(args + EvalMvScale + 4);
-            if(result!=0) this.Pacing?.Generation?.Capture(w,h,jx,jy,umx,umy,reset);
+            if(result!=0) this.Pacing?.Generation?.Capture(w,h,jx,jy,umx,umy,reset,*(nint*)(args+EvalOutputTexture));
             var dlss = *(nint*)(args + EvalDlss);
             uint ow = 0, oh = 0;
             if (dlss != 0)

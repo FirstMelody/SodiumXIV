@@ -113,6 +113,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         saveScene=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"saveScene");
         if(NativeLibrary.TryGetExport(module,"saveBound",out var bound))saveBound=(delegate* unmanaged<nint,void*,void*,int>)bound;
         if(NativeLibrary.TryGetExport(module,"protectCapture",out var protection))protectCapture=(delegate* unmanaged<nint,int,void>)protection;
+        if(NativeLibrary.TryGetExport(module,"differenceScene",out var candidate))differenceScene=(delegate* unmanaged<nint,void*,int>)candidate;
         present=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"presentPair");
         detail=(delegate* unmanaged<nint,uint>)NativeLibrary.GetExport(module,"detail");
         flipEligible=(delegate* unmanaged<nint,int>)NativeLibrary.GetExport(module,"flipEligible");
@@ -127,7 +128,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
     {
         if(engine!=0){release(engine);engine=0;}
     }
-    internal void Capture(uint w,uint h,float x,float y,float mx,float my,byte reset)
+    internal void Capture(uint w,uint h,float x,float y,float mx,float my,byte reset,nint output=0)
     {
         if(!InWorld||Paused||(!Enabled&&!Combined))return;
         lock(gate)try{
@@ -156,6 +157,12 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             afterEval=rc==0 && SeparateHud && targetHook?.IsEnabled==true;
             hudProbe=new HudProbe{Armed=afterEval};
             sceneBound=gotHud=false;
+            candidatePending=false;
+            if(rc==0&&Combined&&ProtectInput&&UiDetect==0&&hudRouter.CheckDifference&&output!=0&&differenceScene!=null){
+                var resource=D3DUtil.ResolveResource(output);
+                if(resource!=null)try{candidatePending=differenceScene(engine,resource)==1;}
+                finally{resource->Release();}
+            }
             if(!first&&!Combined)captureTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(rc<0)Fail($"输入 {rc} / 0x{detail(engine):X8}");
             else if(first)Note("后台初始化中");
@@ -167,6 +174,11 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         // No native state to advance when generation and spatial tracking are idle.
         if(!Enabled&&!Combined&&!UseXe&&engine==0&&session==0&&!afterEval)return;
         lock(gate)try{
+            if(candidatePending&&!inside&&!disposed&&!gotHud&&engine!=0&&Combined&&InWorld&&differenceScene!=null&&differenceScene(engine,null)==1){
+                hudProbe.Difference=gotHud=true;
+                hudProbe.Result=1;
+            }
+            candidatePending=false;
             if(!disposed&&!inside&&gotHud&&engine!=0&&finishHud!=null){
                 var game=(SwapChain*)swapChain;
                 int result=finishHud(engine,game==null?null:game->DXGISwapChain,AcrylicLoaded?1:0);

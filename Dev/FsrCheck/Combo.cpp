@@ -383,6 +383,7 @@ int main(int argc,char** argv){
         const bool hudProbe=mode=="hud-probe"||mode=="hud-probe-intel";
         const bool dualTest=mode=="dual";
         const bool protect=mode=="protect"||mode=="protect-intel";
+        const bool candidate=mode=="candidate";
         fsrUiMode(dualTest?0:2); // Existing mask tests explicitly exercise separate composition.
         const bool glass=mode=="glass";
         const bool limited=mode=="layers-limited";
@@ -422,7 +423,7 @@ int main(int argc,char** argv){
         int periodMs=mode=="cadence40"?25:10;
         const int profiles[]={3,0,1,2,2,1,0,3};
         bool focus=mode=="focus-fsr"||mode=="focus-intel";
-        for(int cycle=0;cycle<(mode=="mfg"?5:replay||protect?1:cadenceTest?8:bench?4:3);cycle++){
+        for(int cycle=0;cycle<(mode=="mfg"?5:replay||protect?1:candidate?2:cadenceTest?8:bench?4:3);cycle++){
             int passed=0;
             serialTest=!cadenceTest&&bench&&(cycle==0||cycle==3);
             legacyPacing=cadenceTest&&profiles[cycle]==3;
@@ -514,7 +515,15 @@ int main(int argc,char** argv){
                     // recovery with no stale tags and no swap-chain rebuild.
                     const bool missing=fx&&e->useIntel&&cycle==0&&(i==100||i==101);
                     if(protect)protectCapture(e,1);
-                    if(!missing&&!(protect&&accepted>=70&&accepted<75)&&(dualTest?!(cycle==1&&i>=100&&i<120):(glass||offscreen||bench||cycle!=1))){
+                    if(candidate){
+                        protectCapture(e,1);
+                        if(differenceScene(e,v.Get()))return 172;
+                        if(differenceScene(e,back.Get())&&!differenceScene(e,nullptr))return 173;
+                        if(cycle){
+                            float changed[]={.9f,.7f,.5f,1};
+                            ctx->ClearRenderTargetView(color.Get(),changed);
+                        }
+                    }else if(!missing&&!(protect&&accepted>=70&&accepted<75)&&(dualTest?!(cycle==1&&i>=100&&i<120):(glass||offscreen||bench||cycle!=1))){
                         if(offscreen){
                             ctx->ClearRenderTargetView(sceneView.Get(),bg);
                             if(saveOffscreen(e,v.Get())!=-8||saveOffscreen(e,sceneColor.Get())!=1)return 110;
@@ -586,6 +595,7 @@ int main(int argc,char** argv){
                         pairs+=status==3;overlays+=status>=2;
                     }
                     if(e->enqueue(sc.Get())!=1)return 18;
+                    if(candidate&&e->queuedPlain)passed++;
                     if(protect){
                         if(e->queuedPlain!=(accepted>=70&&accepted<82))return 163;
                         if(e->queuedPlain)passed++;
@@ -737,6 +747,11 @@ int main(int argc,char** argv){
                 if(std::abs(int(e->generatedCount)-expected)>10||xeOptions(e,0,0)!=e->intel.requested)return 127;
             }
             bool ok=accepted>70&&e->realCount==accepted&&e->generatedCount>accepted*0.8&&e->displayCount>accepted*1.8&&!e->fault;
+            if(candidate){
+                printf("Candidate: %d/%d protected, trusted %d\n",passed,accepted,int(e->reference.ready()));
+                if(cycle)ok=accepted>70&&passed==accepted&&e->realCount==accepted&&!e->generatedCount&&!e->fault&&!e->reference.ready();
+                else ok&=passed>=16&&e->reference.ready();
+            }
             if(focus){
                 printf("resumed %d/2 with same worker\n",resumed);
                 ok&=resumed==2;

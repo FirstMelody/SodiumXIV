@@ -285,19 +285,25 @@ struct Engine {
     layers::UiCompositor compositor;
     layers::Protection protection;
     layers::UiHealth health;
+    layers::CandidateCheck reference;
+    bool candidatePending{},candidateUsed{},previousCandidate{};
     std::atomic<UINT64> sampleStats{};
     void sampleCoverage(bool paired,bool native){
         auto& coverage=compositor.coverage;
         auto& list=coverage.lists[paired][compositor.firstSlot!=input[0].image.Get()];
         if(!list)return;
-        if(coverage.paired!=paired){coverage.due=coverage.next=0;health={};}
+        if(coverage.paired!=paired||candidateUsed!=previousCandidate){
+            coverage.due=coverage.next=0;health={};reference.stable=0;
+            previousCandidate=candidateUsed;
+        }
         if(coverage.due){
             if(frame<coverage.due)return;
             D3D11_MAPPED_SUBRESOURCE m{};
             if(FAILED(ctx->Map(coverage.read.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m)))return;
             const auto stats=*static_cast<const layers::UiStats*>(m.pData);
             ctx->Unmap(coverage.read.Get(),0);
-            if(paired)uiDiffTick(stats.changed/2304.f);
+            if(candidateUsed)reference.observe(stats);
+            else if(paired)uiDiffTick(stats.changed/2304.f);
             health.observe(stats,coverage.native);
             sampleStats=UINT64(stats.changed)|(UINT64(stats.invalid)<<16)|(UINT64(stats.mismatch)<<32)|(UINT64(stats.faint)<<48);
             if(health.burst)coverage.next=0;
@@ -307,7 +313,7 @@ struct Engine {
         if(now>=coverage.next){
             ctx->ExecuteCommandList(list.Get(),TRUE);
             coverage.native=native;coverage.paired=paired;
-            coverage.next=now+(health.burst?0:1000);coverage.due=frame+3;
+            coverage.next=now+(health.burst||(candidateUsed&&!reference.ready())?0:1000);coverage.due=frame+3;
         }
     }
     bool beginLayers(IDXGISwapChain* sc,bool plain,bool protect){
@@ -574,14 +580,20 @@ struct Engine {
         // scales and full-resolution DLAA use the original command list.
         const bool compactDepth=qualityConvert&&w<=qualityGroups(W)*8&&h<=qualityGroups(H)*8;
         ctx->ExecuteCommandList(compactDepth?qualityConvert.Get():convert.Get(),TRUE);
-        gotScene=sceneInMask=false;sceneSource=nullptr;acrylicEdges=false;
+        if(candidateUsed){
+            previousCandidate=true;
+        }else if(previousCandidate){
+            previousCandidate=false;reference.stable=0;compositor.coverage.due=0;
+        }
+        if(reference.cooldown)--reference.cooldown;
+        candidatePending=candidateUsed=gotScene=sceneInMask=false;sceneSource=nullptr;acrylicEdges=false;
         // Freeze the decision before any HUD callbacks or resource copies.
         const int choice=g_fsrUi.load();
         const int mode=g_uiMode.load();
         if(mode!=frameMode||choice!=fsrChoice||cut){
             frameMode=mode;
             compositor.coverage.due=compositor.coverage.next=0;
-            health={};sampleStats=0;
+            health={};reference={};sampleStats=0;
             uiEscalated=uiFallback=false;
             uiHigh=uiLow=uiGood=uiBad=0;
         }
@@ -801,6 +813,24 @@ struct Engine {
         ctx->CopyResource(offscreen?hud.pre.Get():sceneDestination(),res.Get());
     }
     ID3D11Texture2D* sceneDestination()const{return sceneInMask?compositor.maskFx.scene.Get():input[5].image.Get();}
+    int differenceScene(ID3D11Resource* source){
+        if(!ready||gotScene||!unified||!protection.active||frameMode!=0||reference.cooldown||!compositor.coverage.read)return 0;
+        if(!source){
+            if(!candidatePending)return 0;
+            candidatePending=false;candidateUsed=gotScene=true;
+            sceneInMask=compositor.maskReady;requestDual=false;
+            return 1;
+        }
+        ComPtr<ID3D11Texture2D> texture;
+        if(FAILED(source->QueryInterface(IID_PPV_ARGS(&texture))))return 0;
+        D3D11_TEXTURE2D_DESC desc{};texture->GetDesc(&desc);
+        if(desc.Width!=W||desc.Height!=H||desc.ArraySize!=1||desc.MipLevels!=1||desc.SampleDesc.Count!=1||
+           desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)return 0;
+        ComPtr<ID3D11Device> owner;texture->GetDevice(&owner);
+        if(owner!=a)return 0;
+        ctx->CopyResource(compositor.maskReady?compositor.maskFx.scene.Get():input[5].image.Get(),texture.Get());
+        candidatePending=true;return 1;
+    }
     int saveBound(IDXGISwapChain* chain,ID3D11Texture2D* expected){
         if(!ready||gotScene||!chain||!expected)return 0;
         ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
@@ -1010,7 +1040,8 @@ struct Engine {
         if(!staged)ctx->CopyResource(input[0].image.Get(),image.Get());
         const bool maskPath=isolated&&staged&&s.pair&&compositor.maskReady;
         const bool native=!dual&&uiChoose(maskPath&&uiDone&&!s.partial);
-        if(!plain&&protection.passthrough(gotScene&&!s.partial)){
+        const bool checking=candidateUsed&&(!reference.ready()||previousCandidate!=candidateUsed||compositor.coverage.paired!=maskPath);
+        if(!plain&&protection.passthrough(gotScene&&!s.partial&&!checking)){
             queuedPlain=true;reset=true;
             uiState=gotScene?14:13;
         }
@@ -1019,7 +1050,7 @@ struct Engine {
             else if(!gotScene)uiState=9;
             else if(dualFailed)uiState=10;
         }
-        if(isolated&&!queuedPlain){
+        if(isolated&&(!queuedPlain||checking)){
             const bool monitor=!dual&&!s.partial&&frameMode==0;
             const bool binary=monitor&&health.binary;
             const auto encoding=binary?layers::UiEncoding::Binary:useNv||(useIntel&&intel.canCompose())?layers::UiEncoding::Premultiplied:
@@ -1032,6 +1063,10 @@ struct Engine {
             compositor.compose(ctx.Get(),input,{encoding,maskPath,native,native&&uiEnded,native&&uiBgTaken,
                 resolved,soften&&(!hasLayers||native),dual,sceneInMask});
             if(monitor)sampleCoverage(maskPath,native);
+            if(candidateUsed){
+                if(!reference.ready()){queuedPlain=reset=true;uiState=18;}
+                else if(!queuedPlain)uiState=19;
+            }
         }
         uiEnded=uiBgTaken=false;
         queuedAt=steady_clock::now();
@@ -1513,6 +1548,7 @@ static bool onDraw(void* cmd,int indexed,UINT count,UINT instances,UINT first,IN
 static const bool drawHooked=(layers::drawHook=&onDraw,true);
 #define API extern "C" __declspec(dllexport)
 API int hasLayers(Engine* e){return e&&e->hasLayers;}
+API int differenceScene(Engine* engine,ID3D11Resource* source){return engine?engine->differenceScene(source):0;}
 API void protectCapture(Engine* engine,int active){
     if(engine&&engine->ready)engine->protection.active=active!=0;
 }
