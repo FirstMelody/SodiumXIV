@@ -693,8 +693,7 @@ struct Engine {
     static bool uiBlendCounts(const D3D11_RENDER_TARGET_BLEND_DESC& b){
         if(!b.BlendEnable||!(b.RenderTargetWriteMask&7)||b.BlendOp!=D3D11_BLEND_OP_ADD)return false;
         const bool src=b.SrcBlend==D3D11_BLEND_SRC_ALPHA||b.SrcBlend==D3D11_BLEND_ONE;
-        const bool dst=b.DestBlend==D3D11_BLEND_INV_SRC_ALPHA||b.DestBlend==D3D11_BLEND_ONE;
-        return src&&dst;
+        return src&&b.DestBlend==D3D11_BLEND_INV_SRC_ALPHA;
     }
     bool replayHasSideEffects(ID3D11DeviceContext* context)const{
         ID3D11UnorderedAccessView* outputs[D3D11_1_UAV_SLOT_COUNT]{};
@@ -733,7 +732,7 @@ struct Engine {
         D3D11_BLEND_DESC bd{};if(bs)bs->GetDesc(&bd);
         D3D11_PRIMITIVE_TOPOLOGY topo{};c->IAGetPrimitiveTopology(&topo);
         const bool tri=topo==D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST||topo==D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
-        if(!bs||!uiBlendCounts(bd.RenderTarget[0])||!tri){
+        if(!bs||bd.AlphaToCoverageEnable||!uiBlendCounts(bd.RenderTarget[0])||!tri){
             ++uiRejected;
             uiBgStale=true; // an opaque pass (AcrylicXIV blur) may have changed what the HUD is drawn over
             if(bs)bs->Release();

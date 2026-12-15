@@ -128,6 +128,77 @@ static int testUiState(ID3D11Device* device,ID3D11DeviceContext* context,ID3D11R
         if(sample.changed!=2304||sample.mismatch!=(slot?0:2304))return 175;
     }
     printf("PASS: midpoint detects missing UI and accepts matching real and generated pixels\n");
+    const char draws[]=R"(
+        float4 vs(uint vertex:SV_VertexID):SV_Position{return float4(vertex==2?3:-1,vertex==1?3:-1,0,1);}
+        float4 ps():SV_Target{return float4(1,0,0,.25);}
+    )";
+    ComPtr<ID3D11VertexShader> vertex;
+    ComPtr<ID3D11PixelShader> pixel;
+    CHECK(D3DCompile(draws,sizeof(draws)-1,nullptr,nullptr,nullptr,"vs","vs_5_0",0,0,&code,nullptr));
+    CHECK(device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&vertex));
+    CHECK(D3DCompile(draws,sizeof(draws)-1,nullptr,nullptr,nullptr,"ps","ps_5_0",0,0,&code,nullptr));
+    CHECK(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pixel));
+    context->VSSetShader(vertex.Get(),nullptr,0);
+    context->PSSetShader(pixel.Get(),nullptr,0);
+    desc.Width=width;desc.Height=height;desc.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;desc.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+    ComPtr<ID3D11Texture2D> depth;
+    ComPtr<ID3D11DepthStencilView> depthView;
+    CHECK(device->CreateTexture2D(&desc,nullptr,&depth));
+    CHECK(device->CreateDepthStencilView(depth.Get(),nullptr,&depthView));
+    context->OMSetRenderTargets(1,&target,depthView.Get());
+    D3D11_RASTERIZER_DESC rasterDesc{};
+    rasterDesc.CullMode=D3D11_CULL_NONE;rasterDesc.FillMode=D3D11_FILL_SOLID;rasterDesc.ScissorEnable=TRUE;
+    ComPtr<ID3D11RasterizerState> raster;
+    CHECK(device->CreateRasterizerState(&rasterDesc,&raster));
+    context->RSSetState(raster.Get());
+    D3D11_VIEWPORT viewport{0,0,64,64,0,1};D3D11_RECT rect{1,1,32,32};
+    context->RSSetViewports(1,&viewport);context->RSSetScissorRects(1,&rect);
+    D3D11_SAMPLER_DESC samplerDesc{};
+    samplerDesc.AddressU=samplerDesc.AddressV=samplerDesc.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+    samplerDesc.ComparisonFunc=D3D11_COMPARISON_NEVER;
+    ComPtr<ID3D11SamplerState> sampler;
+    CHECK(device->CreateSamplerState(&samplerDesc,&sampler));
+    context->PSSetSamplers(7,1,sampler.GetAddressOf());
+    const float clear[4]{16.f/255,64.f/255,128.f/255,32.f/255};
+    context->ClearRenderTargetView(target,clear);
+    engine.uiUnsafe=false;
+    rule.DestBlend=D3D11_BLEND_ONE;
+    ComPtr<ID3D11BlendState> additive;
+    CHECK(device->CreateBlendState(&blend,&additive));
+    context->OMSetBlendState(additive.Get(),nullptr,~0u);
+    engine.uiDraw(context,0,3,1,0,0,0);
+    if(engine.uiAccepted||engine.uiUnsafe)return 176;
+    context->OMSetBlendState(state.Get(),clear,0x12345679);
+    engine.uiDraw(context,0,3,1,0,0,0);
+    if(engine.uiAccepted!=1||engine.uiUnsafe)return 177;
+    ComPtr<ID3D11RenderTargetView> savedTarget;ComPtr<ID3D11DepthStencilView> savedDepth;
+    ComPtr<ID3D11BlendState> savedBlend;ComPtr<ID3D11RasterizerState> savedRaster;
+    ComPtr<ID3D11PixelShader> savedPixel;ComPtr<ID3D11VertexShader> savedVertex;ComPtr<ID3D11SamplerState> savedSampler;
+    D3D11_VIEWPORT savedViewport{};D3D11_RECT savedRect{};UINT views=1,rects=1,sampleMask{};float factors[4]{};
+    context->OMGetRenderTargets(1,&savedTarget,&savedDepth);context->OMGetBlendState(&savedBlend,factors,&sampleMask);
+    context->RSGetState(&savedRaster);context->RSGetViewports(&views,&savedViewport);context->RSGetScissorRects(&rects,&savedRect);
+    context->PSGetShader(&savedPixel,nullptr,nullptr);context->VSGetShader(&savedVertex,nullptr,nullptr);
+    context->PSGetShaderResources(7,1,&restored);context->PSGetSamplers(7,1,&savedSampler);
+    if(savedTarget.Get()!=target||savedDepth!=depthView||savedBlend!=state||sampleMask!=0x12345679||memcmp(factors,clear,sizeof(clear))||
+       savedRaster!=raster||views!=1||rects!=1||memcmp(&savedViewport,&viewport,sizeof(viewport))||memcmp(&savedRect,&rect,sizeof(rect))||
+       savedPixel!=pixel||savedVertex!=vertex||restored!=alias||savedSampler!=sampler)return 178;
+    ComPtr<ID3D11Resource> back;
+    target->GetResource(&back);
+    const D3D11_BOX sample{4,4,0,5,5,1};
+    context->CopySubresourceRegion(read.Get(),0,0,0,0,back.Get(),0,&sample);
+    CHECK(context->Map(read.Get(),0,D3D11_MAP_READ,0,&data));
+    const BYTE expected[]{16,64,128,32};bool intact=!memcmp(data.pData,expected,4);
+    context->Unmap(read.Get(),0);
+    if(!intact)return 179;
+    desc.Width=desc.Height=1;desc.Format=DXGI_FORMAT_R8_UNORM;desc.BindFlags=0;
+    desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    CHECK(device->CreateTexture2D(&desc,nullptr,&read));
+    context->CopySubresourceRegion(read.Get(),0,0,0,0,engine.uiT.Get(),0,&sample);
+    CHECK(context->Map(read.Get(),0,D3D11_MAP_READ,0,&data));
+    auto transmittance=*static_cast<const BYTE*>(data.pData);
+    context->Unmap(read.Get(),0);
+    if(abs(transmittance-191)>1)return 180;
+    printf("PASS: private mask %u, back buffer RGBA intact, OM/RS/VS/PS restored, UAV slot %u guarded\n",transmittance,engine.uiUavSlots-1);
     printf("PASS: OM UAV and stream output guards, PS alias isolation, straight and premultiplied RGBA8 ramps\n");
     return 0;
 }
