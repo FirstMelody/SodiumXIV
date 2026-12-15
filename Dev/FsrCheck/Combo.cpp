@@ -538,7 +538,7 @@ int main(int argc,char** argv){
                             }
                             if(!limited&&e->uiOpen&&!e->uiAccepted){printf("Draw event missing at %d\n",i);return 114;}
                             ctx->OMSetRenderTargets(0,nullptr,nullptr);
-                            e->coverage.next=0; // accelerate the automatic transition in both directions
+                            e->compositor.coverage.next=0; // accelerate the automatic transition in both directions
                             if(i==100||i==240){
                                 printf("Auto mask at %d = %d\n",i,uiStatus(e));
                                 if(uiStatus(e)!=(i==100?(limited?7:6):0))return 113;
@@ -628,10 +628,10 @@ int main(int argc,char** argv){
                 if(saved!=(cycle==1?0:accepted)||e->isolated!=(cycle!=1))return 107;
             }
             if(fx){
-                printf("ReShade overlay %d/%d effects %d mask %d\n",overlays,accepted,pairs,int(e->maskReady));
-                if(!replay&&(e->uiT||e->maskFx.gameEnd||e->maskFx.uiBg||e->replayReady.load()))return 156;
+                printf("ReShade overlay %d/%d effects %d mask %d\n",overlays,accepted,pairs,int(e->compositor.maskReady));
+                if(!replay&&(e->uiT||e->compositor.maskFx.gameEnd||e->compositor.maskFx.uiBg||e->replayReady.load()))return 156;
                 if(replay&&e->replayReady!=1)return 157;
-                if(overlays!=accepted||!e->coverage.list||!e->maskReady||(cycle!=1&&!pairs))return 103;
+                if(overlays!=accepted||!e->compositor.coverage.list||!e->compositor.maskReady||(cycle!=1&&!pairs))return 103;
             }
             if(dualTest){
                 printf("AMD dual %u separate %u full %u accepted %d\n",e->dualFrames,e->surfaceFrames,e->wholeFrames,accepted);

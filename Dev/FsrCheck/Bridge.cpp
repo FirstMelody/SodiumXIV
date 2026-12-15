@@ -72,6 +72,7 @@ static std::atomic<int> g_uiMode{};
 // 0 automatic, 1 AMD HUD-less input, 2 separate UI surface, 3 full frame.
 static std::atomic<int> g_fsrUi{};
 #include "ReShadeLayers.h"
+#include "UiComposition.h"
 #include "HudResolve.h"
 #include "IntelFG.h"
 #ifdef SODIUM_DLSSG
@@ -280,10 +281,10 @@ struct Engine {
     ComPtr<ID3D12CommandAllocator> allocators[3];
     ComPtr<ID3D12GraphicsCommandList> cmd;
     Surface input[6]; // 0/4 real images, 1 depth, 2 motion, 3 midpoint, 5 pre-HUD scene
-    bool gotScene{},isolated{},hasLayers{},maskReady{},sceneInMask{};
-    layers::Mask maskFx;
-    layers::Coverage coverage;
+    bool gotScene{},isolated{},hasLayers{},sceneInMask{};
+    layers::UiCompositor compositor;
     void sampleCoverage(){
+        auto& coverage=compositor.coverage;
         if(!coverage.list)return;
         if(coverage.due){
             if(frame<coverage.due)return;
@@ -300,8 +301,9 @@ struct Engine {
             coverage.next=now+1000;coverage.due=frame+3;
         }
     }
-    ID3D11Texture2D* firstSlot{};
     bool beginLayers(IDXGISwapChain* sc,bool plain,bool protect){
+        auto& maskFx=compositor.maskFx;
+        const bool maskReady=compositor.maskReady;
         if(!hasLayers||!initialized||busy||(!plain&&!ready)||!sc||layers::current.back)return false;
         ComPtr<ID3D11Texture2D> back;
         if(FAILED(sc->GetBuffer(0,IID_PPV_ARGS(&back))))return false;
@@ -331,19 +333,10 @@ struct Engine {
     bool ready{},reset=true;
     UINT rw{},rh{};
     float jx{},jy{},mx{},my{};
-    ComPtr<ID3D11Buffer> maskParams;
     HudResolve hud;
     ComPtr<ID3D11Texture2D> offscreen;
     bool resolved{};
     bool acrylicEdges{};
-    UINT lastFlags=~0u;
-    void pushMaskParams(bool native,bool ended,bool bg){
-        const UINT flags=UINT(native)|(ended<<1)|(bg<<2)|(resolved<<3)|(acrylicEdges<<4);
-        if(flags==lastFlags)return;
-        lastFlags=flags;
-        const float k[8]{resolved?1.f:0.f,acrylicEdges?1.f:0.f,useNv?1.f:0.f,.5f/255,native?1.f:0.f,useIntel?1.f:0.f,ended?1.f:0.f,bg?1.f:0.f};
-        ctx->UpdateSubresource(maskParams.Get(),0,nullptr,k,0,0);
-    }
     bool wait(UINT64 value){
         if(!value || (unified?displayFence:fence)->GetCompletedValue()>=value)return true;
         auto start=GetTickCount64();
@@ -471,97 +464,7 @@ struct Engine {
                 if(useNv&&UINT64(W)*H>=6000000)
                     CHECK(recordDepth(slot?workQualityConvert:qualityConvert,qualityGroups(W),qualityGroups(H)));
             }
-            // The combined swap chain handles UI extraction internally.
-            if(unified){
-                // Extract changed pixels before interpolation, including translucent panels.
-                // Preserve the final colour on real frames. Unchanged pixels stay transparent.
-                {
-                    D3D11_BUFFER_DESC bd{};bd.ByteWidth=32;bd.Usage=D3D11_USAGE_DEFAULT;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
-                    const float k[8]{0,0,0,.5f/255,0,0,0,0};
-                    D3D11_SUBRESOURCE_DATA sd{k};
-                    CHECK(a->CreateBuffer(&bd,&sd,&maskParams));
-                }
-                const std::string mask=std::string(layers::straightAlpha)+R"(
-                    cbuffer P:register(b0){float4 k;};
-                    Texture2D<float4> scene:register(t0);
-                    Texture2D<float4> finalColor:register(t1);
-                    RWTexture2D<unorm float4> ui:register(u0);
-                    [numthreads(8,8,1)] void main(uint3 id:SV_DispatchThreadID){
-                        float4 a=scene[id.xy];float3 b=finalColor[id.xy].rgb;
-                        float3 delta=b-a.rgb;
-                        float3 diff=abs(delta);
-                        float peak=max(diff.r,max(diff.g,diff.b));
-                        if(peak<=k.w){
-                            ui[id.xy]=(k.x>0&&a.a<.5)?float4(b,1):0;
-                            return;
-                        }
-                        // The final Acrylic composite no longer contains coverage.
-                        // Soften only small residuals, keeping high-contrast text
-                        // and the pixels next to it on the original opaque path.
-                        [branch] if(k.y>0 && peak<20.0/255){
-                            int2 p=id.xy;
-                            float3 nearby=0;
-                            [unroll] for(int j=0;j<4;j++){
-                                int2 q=p+int2(j==0?-1:j==1?1:0,j==2?-1:j==3?1:0);
-                                nearby=max(nearby,abs(scene[q].rgb-finalColor[q].rgb));
-                            }
-                            if(all(nearby<32.0/255)){
-                                ui[id.xy]=encodeUi(a.rgb,b,smoothstep(0,20.0/255,peak),k.z>0.5);
-                                return;
-                            }
-                        }
-                        ui[id.xy]=float4(b,1);
-                    })";
-                ComPtr<ID3DBlob> codeMask;ComPtr<ID3D11ComputeShader> extract;
-                CHECK(D3DCompile(mask.data(),mask.size(),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&codeMask,nullptr));
-                CHECK(a->CreateComputeShader(codeMask->GetBufferPointer(),codeMask->GetBufferSize(),nullptr,&extract));
-                for(auto surfaces:{input,work}){
-                    ComPtr<ID3D11ShaderResourceView> scene,finalColor;
-                    CHECK(a->CreateShaderResourceView(surfaces[5].image.Get(),nullptr,&scene));
-                    CHECK(a->CreateShaderResourceView(surfaces[0].image.Get(),nullptr,&finalColor));
-                    ID3D11ShaderResourceView* views[]={scene.Get(),finalColor.Get()};
-                    deferred->CSSetShader(extract.Get(),nullptr,0);
-                    deferred->CSSetConstantBuffers(0,1,maskParams.GetAddressOf());
-                    deferred->CSSetShaderResources(0,2,views);
-                    deferred->CSSetUnorderedAccessViews(0,1,surfaces[3].uav.GetAddressOf(),nullptr);
-                    deferred->Dispatch((W+7)/8,(H+7)/8,1);
-                    CHECK(deferred->FinishCommandList(FALSE,&surfaces[0].overlay));
-                }
-                firstSlot=input[0].image.Get();
-                if(hasLayers){
-                    maskReady=maskFx.init(a.Get(),input,work,maskParams.Get(),nullptr);
-                    if(maskReady)coverage.init(a.Get(),maskFx.scene.Get(),maskFx.before.Get(),maskParams.Get());
-                }
-                return 0;
-            }
-            // Keep the interpolated scene wherever the game did not draw the HUD.
-            // Preserve exact final RGB for all changed pixels, including font fringes.
-            const char hudShader[]=R"(
-                Texture2D<float4> scene : register(t0);
-                Texture2D<float4> finalColor : register(t1);
-                RWTexture2D<unorm float4> midpoint : register(u0);
-                [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID) {
-                    float4 color=finalColor.Load(int3(p.xy,0));
-                    float3 base=scene.Load(int3(p.xy,0)).rgb;
-                    if(any(abs(color.rgb-base)>0.5/255.0)) midpoint[p.xy]=color;
-                })";
-            ComPtr<ID3DBlob> hudCode;
-            CHECK(D3DCompile(hudShader,sizeof(hudShader)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&hudCode,nullptr));
-            ComPtr<ID3D11ComputeShader> composite;
-            CHECK(a->CreateComputeShader(hudCode->GetBufferPointer(),hudCode->GetBufferSize(),nullptr,&composite));
-            ComPtr<ID3D11ShaderResourceView> scene;
-            CHECK(a->CreateShaderResourceView(input[5].image.Get(),nullptr,&scene));
-            for(int i:{0,4}){
-                ComPtr<ID3D11ShaderResourceView> finalColor;
-                CHECK(a->CreateShaderResourceView(input[i].image.Get(),nullptr,&finalColor));
-                ID3D11ShaderResourceView* sources[]={scene.Get(),finalColor.Get()};
-                deferred->CSSetShader(composite.Get(),nullptr,0);
-                deferred->CSSetShaderResources(0,2,sources);
-                deferred->CSSetUnorderedAccessViews(0,1,input[3].uav.GetAddressOf(),nullptr);
-                deferred->Dispatch((W+7)/8,(H+7)/8,1);
-                CHECK(deferred->FinishCommandList(FALSE,&input[i].overlay));
-            }
-            return 0;
+            return compositor.init(a.Get(),deferred.Get(),input,work,W,H,unified,hasLayers,error);
         };
         int inputResult=0;
         // RAII joins on every early return, before device/context teardown.
@@ -705,8 +608,8 @@ struct Engine {
     bool uiFailed{},uiEnded{},uiBgTaken{};
     std::atomic<int> replayReady{};
     void prepareReplay(){
-        if(!maskReady||replayReady.load()!=0||!uiWanted())return;
-        if(uiCreate()&&maskFx.prepareReplay(a.Get(),maskParams.Get(),uiSrv.Get()))replayReady=1;
+        if(!compositor.maskReady||replayReady.load()!=0||!uiWanted())return;
+        if(uiCreate()&&compositor.maskFx.prepareReplay(a.Get(),compositor.maskParams.Get(),uiSrv.Get()))replayReady=1;
         else{
             uiRtv.Reset();uiSrv.Reset();uiT.Reset();uiBlend.Reset();
             replayReady=-1;
@@ -747,7 +650,7 @@ struct Engine {
         const int mode=g_uiMode.load();
         if(mode!=frameMode){
             frameMode=mode;
-            coverage.due=coverage.next=0;
+            compositor.coverage.due=compositor.coverage.next=0;
             uiEscalated=uiFallback=false;
             uiHigh=uiLow=uiGood=uiBad=0;
         }
@@ -818,6 +721,7 @@ struct Engine {
             const FLOAT one[4]{1,1,1,1};
             c->ClearRenderTargetView(uiRtv.Get(),one);
         }
+        auto& maskFx=compositor.maskFx;
         if((!uiBgCopies||uiBgStale)&&uiBgCopies<4&&maskFx.uiBg){
             // The target as the HUD finds it: whatever the HUD is blended over. Taken at the first HUD
             // draw and again after an opaque full-size pass: world-space draws (nameplates) can come
@@ -861,7 +765,7 @@ struct Engine {
         const int mode=g_uiMode.load();
         const UINT accepted=uiAccepted,rejected=uiRejected;uiAccepted=uiRejected=0;
         if(!uiWanted()){uiState=0;uiFallback=false;uiBad=uiGood=0;return false;}
-        if(!maskReady){uiState=2;return false;}
+        if(!compositor.maskReady){uiState=2;return false;}
         const int available=replayReady.load();
         if(available!=1){uiState=available<0?5:12;return false;}
         if(uiUnsafe){uiState=11;return false;}
@@ -886,7 +790,7 @@ struct Engine {
         if(res.Get()!=sceneSource)return;
         ctx->CopyResource(offscreen?hud.pre.Get():sceneDestination(),res.Get());
     }
-    ID3D11Texture2D* sceneDestination()const{return sceneInMask?maskFx.scene.Get():input[5].image.Get();}
+    ID3D11Texture2D* sceneDestination()const{return sceneInMask?compositor.maskFx.scene.Get():input[5].image.Get();}
     int saveBound(IDXGISwapChain* chain,ID3D11Texture2D* expected){
         if(!ready||gotScene||!chain||!expected)return 0;
         ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
@@ -943,7 +847,7 @@ struct Engine {
         if(desc.Width!=W||desc.Height!=H||desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||desc.SampleDesc.Count!=1)return -4;
         ComPtr<ID3D11Device> dev;color->GetDevice(&dev);
         if(dev.Get()!=a.Get())return -5;
-        sceneInMask=maskReady;
+        sceneInMask=compositor.maskReady;
         ctx->CopyResource(sceneDestination(),color.Get());
         // At brightness 50 the scene and HUD are drawn straight onto the back buffer.
         sceneSource=color.Get();
@@ -1091,27 +995,20 @@ struct Engine {
         queuedDual=dual;
         isolated=gotScene;
         if(!staged)ctx->CopyResource(input[0].image.Get(),image.Get());
-        const bool maskPath=isolated&&staged&&s.pair&&maskReady;
+        const bool maskPath=isolated&&staged&&s.pair&&compositor.maskReady;
         const bool native=!dual&&uiChoose(maskPath&&uiDone&&!s.partial);
         if(!plain&&!useIntel){
             if(dual)uiState=8;
             else if(!gotScene)uiState=9;
             else if(dualFailed)uiState=10;
         }
-        // Without a matched effect pair the difference may include a full-frame
-        // post-process. Only use the edge estimate on the direct game path.
-        if(hasLayers&&!native)acrylicEdges=false;
-        pushMaskParams(native,native&&uiEnded,native&&uiBgTaken);
-        uiEnded=uiBgTaken=false;
-        if(maskPath){
-            if(!sceneInMask)ctx->CopyResource(maskFx.scene.Get(),input[5].image.Get());
-            auto& lists=native?maskFx.replay:maskFx.dispatch;
-            ctx->ExecuteCommandList(lists[firstSlot!=input[0].image.Get()].Get(),TRUE);
-            if(!dual&&!s.partial&&g_uiMode==0)sampleCoverage();
-        }else if(isolated){
-            if(sceneInMask)ctx->CopyResource(input[5].image.Get(),maskFx.scene.Get());
-            if(!dual)ctx->ExecuteCommandList(input[0].overlay.Get(),TRUE);
+        if(isolated){
+            const auto encoding=useNv?layers::UiEncoding::Premultiplied:useIntel?layers::UiEncoding::Binary:layers::UiEncoding::Straight;
+            compositor.compose(ctx.Get(),input,{encoding,maskPath,native,native&&uiEnded,native&&uiBgTaken,
+                resolved,acrylicEdges&&(!hasLayers||native),dual,sceneInMask});
+            if(maskPath&&!dual&&!s.partial&&g_uiMode==0)sampleCoverage();
         }
+        uiEnded=uiBgTaken=false;
         queuedAt=steady_clock::now();
 #ifdef FPCN_COMBO_TEST
         enqueued[(frame+1)%512]=queuedAt;
