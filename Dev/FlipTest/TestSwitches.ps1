@@ -608,7 +608,7 @@ $window=$limiterType.GetMethod('ObserveWindow',$flags)
 $resolve=$limiterType.GetMethod("Resolve",$flags)
 $pace=$limiterType.GetMethod("Pace",$flags)
 function Assert-FrameCap([bool]$generating,[double]$expected){
-    $cap=$resolve.Invoke($limiter,@($settings,$generating))
+    $cap=$resolve.Invoke($limiter,@($settings,$generating,144))
     if([Math]::Abs($cap-$expected) -gt 0.01){throw "Expected $expected FPS, got $cap"}
 }
 try{
