@@ -44,7 +44,7 @@ internal struct HudRouter
         if(captured){
             var route=probe.Difference?HudRoute.Difference:probe.BoundCapture?HudRoute.Bound:probe.LateCapture?HudRoute.Late:
                 probe.Offscreen?HudRoute.Offscreen:HudRoute.Direct;
-            stable=candidate==route?Math.Min(30,stable+1):1;
+            stable=probe.Unverified?0:candidate==route?Math.Min(30,stable+1):1;
             candidate=route;
             if(route!=HudRoute.Difference)late=route==HudRoute.Late?3:0;
             misses=backoff=0;
@@ -63,6 +63,7 @@ internal struct HudRouter
 internal struct HudProbe
 {
     internal bool Offscreen,LateCapture,BoundCapture,Difference;
+    internal bool Unverified=>Difference&&Result==-10;
     private bool boundChecked;
     internal bool TryCheckBinding(){
         if(boundChecked||Scene.LatePair)return false;
@@ -90,6 +91,7 @@ internal struct HudProbe
         -5=>"设备不匹配",
         -8=>"离屏纹理格式不支持",
         -9=>"离屏纹理转换失败",
+        -10=>"超分候选尚未通过 GPU 验证",
         -6=>"捕获条件变化",
         -7=>"目标回调异常",
         _ when !Armed=>"未接入目标回调",

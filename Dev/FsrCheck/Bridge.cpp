@@ -310,7 +310,7 @@ struct Engine {
                 midpointCooldown=120;
                 uiState=health.periodic?21:20;
             }
-            sampleStats=UINT64(stats.changed)|(UINT64(stats.invalid)<<16)|(UINT64(stats.mismatch)<<32)|(UINT64(stats.faint)<<48);
+            sampleStats=(UINT64(1)<<63)|UINT64(stats.changed)|(UINT64(stats.invalid)<<16)|(UINT64(stats.mismatch)<<32)|(UINT64(stats.faint)<<48);
             if(health.burst)coverage.next=0;
             coverage.due=0;
         }
@@ -913,8 +913,10 @@ struct Engine {
         ComPtr<ID3D11Device> device;back->GetDevice(&device);if(device.Get()!=a.Get())return -__LINE__;
         if(midpointCooldown&&!--midpointCooldown){health={};uiState=0;}
         if(protection.passthrough(gotScene&&!midpointCooldown)){
+            if(!midpointCooldown)uiState=gotScene?14:13;
             pendingReal=false;skipped=reset=true;return 1;
         }
+        uiState=0;
         auto now=steady_clock::now();
         dt=duration<float,std::milli>(now-last).count();last=now;
         reset|=dt>100||isolated!=gotScene;
@@ -1051,7 +1053,7 @@ struct Engine {
         const bool checking=candidateUsed&&(!reference.ready()||previousCandidate!=candidateUsed||compositor.coverage.paired!=maskPath);
         if(!plain&&protection.passthrough(gotScene&&!s.partial&&!checking)){
             queuedPlain=true;reset=true;
-            uiState=gotScene?14:13;
+            uiState=gotScene?14:reference.cooldown?22:13;
         }
         if(!queuedPlain&&!useIntel){
             if(dual)uiState=8;
@@ -1072,7 +1074,7 @@ struct Engine {
                 resolved,soften&&(!hasLayers||native),dual,sceneInMask});
             if(monitor)sampleCoverage(maskPath,native);
             if(candidateUsed){
-                if(!reference.ready()){queuedPlain=reset=true;uiState=18;}
+                if(!reference.ready()){queuedPlain=reset=true;uiState=reference.cooldown?22:18;}
                 else if(!queuedPlain)uiState=19;
             }
         }
