@@ -28,7 +28,7 @@ GeForce RTX 20/30 的现有兼容目录需要匹配已固定版本的文件摘�
 
 ## 构建
 
-在 Dev 目录执行 .\DlssG\Test.ps1 -HeadersOnly、.\FsrCheck\BuildBridge.cmd build-only dlssg 和 .\Pack.ps1。省略 -HeadersOnly 可在单独的 official-probe 目录检查官方 SDK。早期 Reflex 等待只在可安全取得帧令牌时启用，其他帧回到输出线程。
+在 Dev 目录执行 .\DlssG\Test.ps1 -HeadersOnly、.\FsrCheck\BuildBridge.cmd build-only dlssg、.\DlssG\Native\Build.ps1 和 .\Pack.ps1。省略 -HeadersOnly 可在单独的 official-probe 目录检查官方 SDK。早期 Reflex 等待只在可安全取得帧令牌时启用，其他帧回到输出线程。
 
 ## SM86 离线卷积测试
 
