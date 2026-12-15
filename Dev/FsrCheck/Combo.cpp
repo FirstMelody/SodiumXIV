@@ -1,5 +1,6 @@
 #define FPCN_COMBO_TEST
 #include "Bridge.cpp"
+#include "UiTests.h"
 #define XE_TEST
 #undef API
 #include "../Xe/Xe.cpp"
@@ -146,6 +147,7 @@ int main(int argc,char** argv){
     ComPtr<ID3D11DeviceContext1> ctx1;CHECK(ctx.As(&ctx1));
     ComPtr<ID3D11RenderTargetView> color,motion;
     CHECK(a->CreateRenderTargetView(back.Get(),nullptr,&color));
+    if(argc>1&&std::string_view(argv[1])=="ui-state")return testUiState(a.Get(),ctx.Get(),color.Get(),W,H);
     CHECK(a->CreateRenderTargetView(v.Get(),nullptr,&motion));
     buffer=back.Get();
     float bg[4]={.1f,.2f,.3f,1.f};

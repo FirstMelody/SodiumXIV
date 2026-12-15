@@ -321,7 +321,7 @@ struct Engine {
         if(!plain&&gotScene&&maskReady){
             s.before=maskFx.before;s.after=maskFx.after;
             // Native UI mask: the game has finished drawing. Later changes before Present are overlays.
-            uiEnded=uiOpen&&uiAccepted;
+            uiEnded=uiOpen&&uiAccepted&&!uiUnsafe;
             if(uiEnded)ctx->CopyResource(maskFx.gameEnd.Get(),back.Get());
         }
         return true;
@@ -341,7 +341,7 @@ struct Engine {
         const UINT flags=UINT(native)|(ended<<1)|(bg<<2)|(resolved<<3)|(acrylicEdges<<4);
         if(flags==lastFlags)return;
         lastFlags=flags;
-        const float k[8]{resolved?1.f:0.f,acrylicEdges?1.f:0.f,0,.5f/255,native?1.f:0.f,useIntel?1.f:0.f,ended?1.f:0.f,bg?1.f:0.f};
+        const float k[8]{resolved?1.f:0.f,acrylicEdges?1.f:0.f,useNv?1.f:0.f,.5f/255,native?1.f:0.f,useIntel?1.f:0.f,ended?1.f:0.f,bg?1.f:0.f};
         ctx->UpdateSubresource(maskParams.Get(),0,nullptr,k,0,0);
     }
     bool wait(UINT64 value){
@@ -506,7 +506,7 @@ struct Engine {
                                 nearby=max(nearby,abs(scene[q].rgb-finalColor[q].rgb));
                             }
                             if(all(nearby<32.0/255)){
-                                ui[id.xy]=encodeUi(a.rgb,b,smoothstep(0,20.0/255,peak));
+                                ui[id.xy]=encodeUi(a.rgb,b,smoothstep(0,20.0/255,peak),k.z>0.5);
                                 return;
                             }
                         }
@@ -669,7 +669,7 @@ struct Engine {
         if(fsrChoice!=choice){dualFailed=false;fsrChoice=choice;}
         requestDual=unified&&!useNv&&!useIntel&&!dualFailed&&
             (choice==1||(choice==0&&!hasLayers&&g_uiMode==0));
-        uiOpen=uiEnded=uiBgTaken=resolved=false;offscreen.Reset();
+        uiOpen=uiEnded=uiBgTaken=uiUnsafe=resolved=false;offscreen.Reset();
         uiAccepted=uiRejected=0;
         ready=true;return 0;
     }
@@ -701,7 +701,8 @@ struct Engine {
     ComPtr<ID3D11RenderTargetView> uiRtv;
     ComPtr<ID3D11ShaderResourceView> uiSrv;
     ComPtr<ID3D11BlendState> uiBlend;
-    bool uiOpen{};
+    bool uiOpen{},uiUnsafe{};
+    UINT uiUavSlots{};
     bool uiFailed{},uiEnded{},uiBgTaken{};
     ID3D11RenderTargetView* uiLastRtv{};bool uiLastFull{};
     UINT uiAccepted{},uiRejected{},uiBgCopies{};bool uiBgStale{};
@@ -709,6 +710,7 @@ struct Engine {
         if(uiRtv)return true;
         if(uiFailed)return false;
         uiFailed=true;
+        uiUavSlots=a->GetFeatureLevel()>=D3D_FEATURE_LEVEL_11_1?D3D11_1_UAV_SLOT_COUNT:D3D11_PS_CS_UAV_REGISTER_COUNT;
         D3D11_TEXTURE2D_DESC td{};td.Width=W;td.Height=H;td.MipLevels=td.ArraySize=td.SampleDesc.Count=1;
         td.Format=DXGI_FORMAT_R8_UNORM;td.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
         if(FAILED(a->CreateTexture2D(&td,nullptr,&uiT))||FAILED(a->CreateRenderTargetView(uiT.Get(),nullptr,&uiRtv))||
@@ -756,8 +758,19 @@ struct Engine {
         const bool dst=b.DestBlend==D3D11_BLEND_INV_SRC_ALPHA||b.DestBlend==D3D11_BLEND_ONE;
         return src&&dst;
     }
+    bool replayHasSideEffects(ID3D11DeviceContext* context)const{
+        ID3D11UnorderedAccessView* outputs[D3D11_1_UAV_SLOT_COUNT]{};
+        context->OMGetRenderTargetsAndUnorderedAccessViews(0,nullptr,nullptr,1,uiUavSlots-1,outputs);
+        bool bound=false;
+        for(UINT slot=0;slot<uiUavSlots-1;++slot)if(outputs[slot]){outputs[slot]->Release();bound=true;}
+        if(bound)return true;
+        ID3D11Buffer* streams[D3D11_SO_BUFFER_SLOT_COUNT]{};
+        context->SOGetTargets(D3D11_SO_BUFFER_SLOT_COUNT,streams);
+        for(auto stream:streams)if(stream){stream->Release();bound=true;}
+        return bound;
+    }
     void uiDraw(ID3D11DeviceContext* c,int indexed,UINT count,UINT inst,UINT first,INT offset,UINT firstInst){
-        if(!uiOpen||!count||!inst)return;
+        if(!uiOpen||uiUnsafe||!count||!inst)return;
         if(!drawSeen){
             if(c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return;
             drawSeen=true;
@@ -788,6 +801,10 @@ struct Engine {
             if(bs)bs->Release();
             release();return;
         }
+        if(replayHasSideEffects(c)){
+            uiUnsafe=true;
+            bs->Release();release();return;
+        }
         if(!uiAccepted++){
             // Limited ReShade builds reject draw events. No draw, no mask clear.
             const FLOAT one[4]{1,1,1,1};
@@ -808,7 +825,7 @@ struct Engine {
         }
         ID3D11RenderTargetView* mask=uiRtv.Get();
         c->OMSetRenderTargets(1,&mask,nullptr);
-        c->OMSetBlendState(uiBlend.Get(),nullptr,0xFFFFFFFF);
+        c->OMSetBlendState(uiBlend.Get(),nullptr,sm);
         if(indexed)c->DrawIndexedInstanced(count,inst,first,offset,firstInst);
         else c->DrawInstanced(count,inst,first,firstInst);
         c->OMSetRenderTargets(1,rtv,dsv);
@@ -838,6 +855,7 @@ struct Engine {
         if(!uiWanted()){uiState=0;uiFallback=false;uiBad=uiGood=0;return false;}
         if(!maskReady){uiState=2;return false;}
         if(uiFailed||!uiSrv){uiState=5;return false;}
+        if(uiUnsafe){uiState=11;return false;}
         if(!snapshot){uiState=3;return false;}
         // A successful add-on registration does not imply draw-event support.
         // Never composite an empty (or stale) transmittance texture.

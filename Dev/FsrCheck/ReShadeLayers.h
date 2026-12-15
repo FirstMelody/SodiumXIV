@@ -174,6 +174,10 @@ inline constexpr char straightAlpha[]=R"(
         opacity=max(1.0,ceil(saturate(opacity)*255.0-0.00001))/255.0;
         return float4(saturate(base+delta/opacity),opacity);
     }
+    float4 encodeUi(float3 base,float3 finalRgb,float coverage,bool premultiply){
+        float4 value=encodeUi(base,finalRgb,coverage);
+        return premultiply?float4(value.rgb*value.a,value.a):value;
+    }
 )";
 struct Mask {
     ComPtr<ID3D11Texture2D> before,after,scene,gameEnd,uiBg;
@@ -211,7 +215,7 @@ struct Mask {
                     // Unknown replacement passes still require an opaque layer.
                     if(k.y<0.5&&m.w>0.5&&any(abs(bg[p.xy].rgb-raw)>3.0/255.0)){ui[p.xy]=float4(d.rgb,1);return;}
                     if(m.y>0.5||cover>254.5/255.0){ui[p.xy]=float4(d.rgb,1);return;}
-                    ui[p.xy]=encodeUi(a.rgb,d.rgb,cover);
+                    ui[p.xy]=encodeUi(a.rgb,d.rgb,cover,k.z>0.5);
                     return;
                 }
                 bool early=gameHud||any(abs(a.rgb-b.rgb)>k.w);

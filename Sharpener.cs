@@ -11,7 +11,7 @@ namespace FramePerfect;
 /// Contrast Adaptive Sharpening (AMD CAS) run on the DLSS output texture right after the game's DLSS
 /// evaluate, i.e. on the 3D scene before the UI is drawn. DLSS itself ignores its sharpness parameter
 /// since 2.5.1, so this replaces it. Runs on the render thread, on the device's immediate context,
-/// saving and restoring every compute-stage binding it touches.
+/// replaying an isolated command list for the current output.
 ///
 /// v4: the shader is compiled on a worker thread at plugin start (no render-thread stall on first use),
 /// and the strength glides to the slider value instead of jumping (no pop when it is switched on/off).
@@ -63,6 +63,7 @@ void main(uint3 id : SV_DispatchThreadID)
     private ID3D11Texture2D* copy;
     private ID3D11ShaderResourceView* copySrv;
     private ID3D11UnorderedAccessView* outputUav;
+    private ID3D11CommandList* commands;
     private ID3D11Resource* output; // AddRef'd, to notice when the game recreates its target
     private uint width;
     private uint height;
@@ -129,21 +130,7 @@ void main(uint3 id : SV_DispatchThreadID)
             ((uint*)p)[3] = this.height;
             ctx->UpdateSubresource((ID3D11Resource*)this.constants, 0, null, p, 0, 0);
 
-            var state = default(D3DUtil.ComputeState);
-            state.Save(ctx);
-            try
-            {
-                ctx->CopySubresourceRegion((ID3D11Resource*)this.copy, 0, 0, 0, 0, res, 0, null);
-                ctx->CSSetShader(this.shader, null, 0);
-                var srv = this.copySrv;
-                ctx->CSSetShaderResources(0, 1, &srv);
-                var uav = this.outputUav;
-                ctx->CSSetUnorderedAccessViews(0, 1, &uav, null);
-                var cb = this.constants;
-                ctx->CSSetConstantBuffers(0, 1, &cb);
-                ctx->Dispatch((this.width + 7) / 8, (this.height + 7) / 8, 1);
-            }
-            finally { state.Restore(ctx); }
+            ctx->ExecuteCommandList(this.commands, TRUE);
             State=activeState;
         }
         finally
@@ -155,7 +142,7 @@ void main(uint3 id : SV_DispatchThreadID)
 
     private bool EnsureResources(ID3D11Resource* res)
     {
-        if (this.output == res && this.copy != null)
+        if (this.output == res && this.commands != null)
             return true;
 
         ID3D11Texture2D* tex = null;
@@ -219,6 +206,27 @@ void main(uint3 id : SV_DispatchThreadID)
             return this.Fail($"CreateUnorderedAccessView(output) failed 0x{hr.Value:X8}");
         this.outputUav = u;
 
+        ID3D11DeviceContext* deferred = null;
+        hr = this.device->CreateDeferredContext(0, &deferred);
+        if (FAILED(hr))
+            return this.Fail($"CreateDeferredContext failed 0x{hr.Value:X8}");
+        try
+        {
+            var buffer = this.constants;
+            deferred->CopySubresourceRegion((ID3D11Resource*)c, 0, 0, 0, 0, res, 0, null);
+            deferred->CSSetShader(this.shader, null, 0);
+            deferred->CSSetShaderResources(0, 1, &s);
+            deferred->CSSetUnorderedAccessViews(0, 1, &u, null);
+            deferred->CSSetConstantBuffers(0, 1, &buffer);
+            deferred->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);
+            ID3D11CommandList* recorded = null;
+            hr = deferred->FinishCommandList(FALSE, &recorded);
+            if (FAILED(hr) || recorded == null)
+                return this.Fail($"FinishCommandList failed 0x{hr.Value:X8}");
+            this.commands = recorded;
+        }
+        finally { deferred->Release(); }
+
         res->AddRef();
         this.output = res;
         activeState=$"active {desc.Width}x{desc.Height} {desc.Format}";
@@ -242,6 +250,7 @@ void main(uint3 id : SV_DispatchThreadID)
 
     private void ReleaseTargets()
     {
+        if (this.commands != null) { this.commands->Release(); this.commands = null; }
         if (this.outputUav != null) { this.outputUav->Release(); this.outputUav = null; }
         if (this.copySrv != null) { this.copySrv->Release(); this.copySrv = null; }
         if (this.copy != null) { this.copy->Release(); this.copy = null; }
