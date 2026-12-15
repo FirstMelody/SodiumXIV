@@ -115,6 +115,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         if(NativeLibrary.TryGetExport(module,"saveBound",out var bound))saveBound=(delegate* unmanaged<nint,void*,void*,int>)bound;
         if(NativeLibrary.TryGetExport(module,"protectCapture",out var protection))protectCapture=(delegate* unmanaged<nint,int,void>)protection;
         if(NativeLibrary.TryGetExport(module,"differenceScene",out var candidate))differenceScene=(delegate* unmanaged<nint,void*,int>)candidate;
+        if(NativeLibrary.TryGetExport(module,"probeDraw",out var draw))probeDraw=(delegate* unmanaged<nint,void*,void*,int>)draw;
         present=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"presentPair");
         detail=(delegate* unmanaged<nint,uint>)NativeLibrary.GetExport(module,"detail");
         flipEligible=(delegate* unmanaged<nint,int>)NativeLibrary.GetExport(module,"flipEligible");
@@ -169,7 +170,13 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             afterEval=rc==0 && SeparateHud && targetHook?.IsEnabled==true;
             hudProbe=new HudProbe{Armed=afterEval};
             sceneBound=gotHud=false;
-            candidatePending=false;
+            candidatePending=drawPending=false;
+            if(rc==0&&Combined&&ProtectInput&&UiDetect==0&&hudRouter.CheckDraw&&hasReShade&&probeDraw!=null){
+                var device=Device.Instance();
+                var chain=device==null?null:device->SwapChain;
+                if(chain!=null&&chain->BackBuffer!=null&&chain->DepthStencil!=null&&chain->BackBuffer->D3D11Texture2D!=null)
+                    drawPending=probeDraw(engine,chain->BackBuffer->D3D11Texture2D,chain->DepthStencil->D3D11Texture2D)==1;
+            }
             if(rc==0&&Combined&&ProtectInput&&UiDetect==0&&hudRouter.CheckDifference&&output!=0&&differenceScene!=null){
                 var resource=((Texture*)output)->D3D11Texture2D;
                 if(resource!=null)candidatePending=differenceScene(engine,resource)==1;
@@ -185,6 +192,11 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         // No native state to advance when generation and spatial tracking are idle.
         if(!Enabled&&!Combined&&!UseXe&&engine==0&&session==0&&!afterEval)return;
         lock(gate)try{
+            if(drawPending&&!inside&&!disposed&&engine!=0&&Combined&&probeDraw!=null&&probeDraw(engine,null,null)==1&&InWorld){
+                hudProbe.DrawCapture=gotHud=true;
+                hudProbe.Result=1;
+            }
+            drawPending=false;
             if(candidatePending&&!inside&&!disposed&&!gotHud&&engine!=0&&Combined&&InWorld&&differenceScene!=null&&differenceScene(engine,null)==1){
                 hudProbe.Difference=gotHud=true;
                 hudProbe.Result=1;

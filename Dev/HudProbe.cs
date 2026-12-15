@@ -22,7 +22,7 @@ internal struct SceneTarget
     }
 }
 
-internal enum HudRoute { None,Direct,Offscreen,Late,Bound,Difference }
+internal enum HudRoute { None,Direct,Offscreen,Late,Bound,Draw,Difference }
 
 internal struct HudRouter
 {
@@ -33,6 +33,7 @@ internal struct HudRouter
     internal bool Enabled=>late>=3;
     internal bool CheckOffscreen=>Locked!=HudRoute.Direct;
     internal bool CheckBound=>candidate==HudRoute.Bound||misses>=3&&backoff==0;
+    internal bool CheckDraw=>candidate==HudRoute.Draw||misses>=3&&backoff==0;
     internal bool CheckDifference=>candidate==HudRoute.Difference||misses>=6&&backoff==0;
     internal void Begin(nint engine,uint width,uint height,int channel,int mode,bool reset)
     {
@@ -42,7 +43,7 @@ internal struct HudRouter
     internal void Complete(HudProbe probe,bool captured)
     {
         if(captured){
-            var route=probe.Difference?HudRoute.Difference:probe.BoundCapture?HudRoute.Bound:probe.LateCapture?HudRoute.Late:
+            var route=probe.DrawCapture?HudRoute.Draw:probe.Difference?HudRoute.Difference:probe.BoundCapture?HudRoute.Bound:probe.LateCapture?HudRoute.Late:
                 probe.Offscreen?HudRoute.Offscreen:HudRoute.Direct;
             stable=probe.Unverified?0:candidate==route?Math.Min(30,stable+1):1;
             candidate=route;
@@ -62,8 +63,8 @@ internal struct HudRouter
 
 internal struct HudProbe
 {
-    internal bool Offscreen,LateCapture,BoundCapture,Difference;
-    internal bool Unverified=>Difference&&Result==-10;
+    internal bool Offscreen,LateCapture,BoundCapture,DrawCapture,Difference;
+    internal bool Unverified=>(DrawCapture||Difference)&&Result==-10;
     private bool boundChecked;
     internal bool TryCheckBinding(){
         if(boundChecked||Scene.LatePair)return false;
@@ -91,7 +92,7 @@ internal struct HudProbe
         -5=>"设备不匹配",
         -8=>"离屏纹理格式不支持",
         -9=>"离屏纹理转换失败",
-        -10=>"超分候选尚未通过 GPU 验证",
+        -10=>"候选底图尚未通过 GPU 验证",
         -11=>"后台准备离屏底图资源",
         -6=>"捕获条件变化",
         -7=>"目标回调异常",
@@ -108,7 +109,7 @@ internal struct HudProbe
 
 internal sealed class HudWindow
 {
-    private int count,success,offscreen,late,bound,difference,armed,observed,color,attempted;
+    private int count,success,offscreen,late,bound,draw,difference,armed,observed,color,attempted;
     private HudProbe missed;
     internal void Add(HudProbe probe,bool captured)
     {
@@ -120,6 +121,7 @@ internal sealed class HudWindow
         if(captured){success++;if(probe.Offscreen)offscreen++;if(probe.LateCapture)late++;}
         else missed=probe;
         if(captured&&probe.BoundCapture)bound++;
+        if(captured&&probe.DrawCapture)draw++;
         if(captured&&probe.Difference)difference++;
     }
     internal string Finish()
@@ -129,11 +131,12 @@ internal sealed class HudWindow
         if(offscreen>0)result+=$" · 离屏 {offscreen}";
         if(late>0)result+=$" · 延后匹配 {late}";
         if(bound>0)result+=$" · D3D11 绑定 {bound}";
+        if(draw>0)result+=$" · D3D11 绘制 {draw}";
         if(difference>0)result+=$" · 超分候选 {difference}";
         if(count!=success)
             result+=$" · 监听 {armed} / 有命令 {observed} / 颜色 {color} / 匹配 {attempted} · 末次失败 {missed.Reason} · 目标命令 {missed.Commands} · 其他目标带深度 {missed.OtherDepth} · 非单目标 {missed.Multiple}";
         Reset();
         return result;
     }
-    internal void Reset(){count=success=offscreen=late=bound=difference=armed=observed=color=attempted=0;missed=default;}
+    internal void Reset(){count=success=offscreen=late=bound=draw=difference=armed=observed=color=attempted=0;missed=default;}
 }

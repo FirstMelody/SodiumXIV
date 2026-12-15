@@ -287,15 +287,17 @@ struct Engine {
     layers::UiHealth health;
     layers::CandidateCheck reference;
     UINT midpointCooldown{};
-    bool candidatePending{},candidateUsed{},previousCandidate{};
+    bool candidatePending{},candidateUsed{},previousCandidate{},drawCandidate{},previousDraw{};
+    bool referenceChanged()const{return candidateUsed!=previousCandidate||(candidateUsed&&drawCandidate!=previousDraw);}
     std::atomic<UINT64> sampleStats{};
     void sampleCoverage(bool paired,bool native){
         auto& coverage=compositor.coverage;
         auto& list=coverage.lists[paired][compositor.firstSlot!=input[0].image.Get()];
         if(!list)return;
-        if(coverage.paired!=paired||candidateUsed!=previousCandidate){
+        if(coverage.paired!=paired||referenceChanged()){
             coverage.due=coverage.next=0;health={};reference.stable=0;
             previousCandidate=candidateUsed;
+            previousDraw=drawCandidate;
         }
         if(coverage.due){
             if(frame<coverage.due)return;
@@ -592,7 +594,7 @@ struct Engine {
             previousCandidate=false;reference.stable=0;compositor.coverage.due=0;
         }
         if(reference.cooldown)--reference.cooldown;
-        candidatePending=candidateUsed=gotScene=sceneInMask=false;sceneSource=nullptr;acrylicEdges=false;
+        candidatePending=candidateUsed=drawCandidate=gotScene=sceneInMask=false;sceneSource=nullptr;acrylicEdges=false;
         // Freeze the decision before any HUD callbacks or resource copies.
         const int choice=g_fsrUi.load();
         const int mode=g_uiMode.load();
@@ -672,17 +674,22 @@ struct Engine {
     void* commands{};
     DWORD renderThread{};
     std::atomic<bool> armed{};
+    UINT drawBudget{};
+    ID3D11Resource* probeColor{};
+    ID3D11Resource* probeDepth{};
     bool drawSeen{};
     int frameMode=-1;
     void closeEvents(){
         if(!armed.load())return;
         std::lock_guard fx(fxLock);
         if(fxEngine==this){fxEngine=nullptr;g_uiPhase=0;}
+        drawBudget=0;probeColor=probeDepth=nullptr;
         armed=false;
     }
     void uiBegin(){
         if(!hasLayers||!runtime)return;
         std::lock_guard fx(fxLock);
+        if(drawBudget){drawBudget=0;g_uiPhase=0;}
         renderThread=GetCurrentThreadId();
         fxEngine=this;armed=true;
         if(!commands||requestDual)return;
@@ -695,6 +702,53 @@ struct Engine {
         if(!b.BlendEnable||!(b.RenderTargetWriteMask&7)||b.BlendOp!=D3D11_BLEND_OP_ADD)return false;
         const bool src=b.SrcBlend==D3D11_BLEND_SRC_ALPHA||b.SrcBlend==D3D11_BLEND_ONE;
         return src&&b.DestBlend==D3D11_BLEND_INV_SRC_ALPHA;
+    }
+    int probeDraw(ID3D11Texture2D* color,ID3D11Texture2D* depth){
+        if(!color){
+            closeEvents();
+            return drawCandidate&&!gotScene?differenceScene(nullptr):0;
+        }
+        if(!depth||!ready||gotScene||!hasLayers||!runtime||!commands||!compositor.maskReady||
+           !protection.active||frameMode!=0||reference.cooldown||!compositor.coverage.read)return 0;
+        D3D11_TEXTURE2D_DESC desc{};color->GetDesc(&desc);
+        if(desc.Width!=W||desc.Height!=H||desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||
+           desc.ArraySize!=1||desc.MipLevels!=1||desc.SampleDesc.Count!=1)return 0;
+        ComPtr<ID3D11Device> owner;color->GetDevice(&owner);
+        if(owner!=a)return 0;
+        std::lock_guard fx(fxLock);
+        probeColor=color;probeDepth=depth;drawBudget=16;
+        renderThread=GetCurrentThreadId();fxEngine=this;armed=true;g_uiPhase=renderThread;
+        return 1;
+    }
+    void observeDraw(ID3D11DeviceContext* context){
+        if(!--drawBudget)g_uiPhase=0;
+        ComPtr<ID3D11BlendState> blend;
+        context->OMGetBlendState(&blend,nullptr,nullptr);
+        if(!blend)return;
+        D3D11_BLEND_DESC desc{};blend->GetDesc(&desc);
+        if(desc.AlphaToCoverageEnable||!uiBlendCounts(desc.RenderTarget[0])||(desc.RenderTarget[0].RenderTargetWriteMask&7)!=7)return;
+        D3D11_PRIMITIVE_TOPOLOGY topology{};context->IAGetPrimitiveTopology(&topology);
+        if(topology!=D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST&&topology!=D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP)return;
+        UINT count=1;D3D11_VIEWPORT viewport{};context->RSGetViewports(&count,&viewport);
+        if(count!=1||viewport.TopLeftX!=0||viewport.TopLeftY!=0||viewport.Width!=W||viewport.Height!=H)return;
+        ComPtr<ID3D11DepthStencilState> depthState;
+        context->OMGetDepthStencilState(&depthState,nullptr);
+        if(!depthState)return;
+        D3D11_DEPTH_STENCIL_DESC depthDesc{};depthState->GetDesc(&depthDesc);
+        if(depthDesc.DepthEnable&&depthDesc.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO)return;
+        ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+        ComPtr<ID3D11DepthStencilView> depth;
+        context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,targets,&depth);
+        ComPtr<ID3D11RenderTargetView> color;color.Attach(targets[0]);
+        bool multiple=false;
+        for(UINT slot=1;slot<D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT;slot++)
+            if(targets[slot]){targets[slot]->Release();multiple=true;}
+        if(multiple||!color||!depth)return;
+        ComPtr<ID3D11Resource> target,stencil;color->GetResource(&target);depth->GetResource(&stencil);
+        if(target.Get()!=probeColor||stencil.Get()!=probeDepth)return;
+        context->CopyResource(compositor.maskFx.scene.Get(),target.Get());
+        candidatePending=drawCandidate=true;
+        drawBudget=0;g_uiPhase=0;
     }
     bool replayHasSideEffects(ID3D11DeviceContext* context)const{
         ID3D11UnorderedAccessView* outputs[D3D11_1_UAV_SLOT_COUNT]{};
@@ -1037,7 +1091,7 @@ struct Engine {
         if(staged&&s.runtime&&(s.overlay||s.pair)){
             if(runtime!=s.runtime)commands=nullptr;
             runtime=s.runtime;
-            if(s.pair)commands=s.commands;
+            if(s.commands)commands=s.commands;
         }
         if(s.back&&!staged){skipped=true;return 0;}
         ComPtr<ID3D11Texture2D> image;
@@ -1058,7 +1112,7 @@ struct Engine {
         if(!staged)ctx->CopyResource(input[0].image.Get(),image.Get());
         const bool maskPath=isolated&&staged&&s.pair&&compositor.maskReady;
         const bool native=!dual&&uiChoose(maskPath&&uiDone&&!s.partial);
-        const bool checking=candidateUsed&&(!reference.ready()||previousCandidate!=candidateUsed||compositor.coverage.paired!=maskPath);
+        const bool checking=candidateUsed&&(!reference.ready()||referenceChanged()||compositor.coverage.paired!=maskPath);
         if(!plain&&protection.passthrough(gotScene&&!s.partial&&!checking)){
             queuedPlain=true;reset=true;
             uiState=gotScene?14:reference.cooldown?22:13;
@@ -1083,7 +1137,7 @@ struct Engine {
             if(monitor)sampleCoverage(maskPath,native);
             if(candidateUsed){
                 if(!reference.ready()){queuedPlain=reset=true;uiState=reference.cooldown?22:18;}
-                else if(!queuedPlain)uiState=19;
+                else if(!queuedPlain)uiState=drawCandidate?23:19;
             }
         }
         uiEnded=uiBgTaken=false;
@@ -1565,13 +1619,15 @@ static bool onDraw(void* cmd,int indexed,UINT count,UINT instances,UINT first,IN
     auto c=reinterpret_cast<ID3D11DeviceContext*>(native);
     if(!c)return false;
     replaying=true;
-    fxEngine->uiDraw(c,indexed,count,instances,first,offset,firstInst);
+    if(fxEngine->drawBudget&&count&&instances)fxEngine->observeDraw(c);
+    else fxEngine->uiDraw(c,indexed,count,instances,first,offset,firstInst);
     replaying=false;
     return false;
 }
 static const bool drawHooked=(layers::drawHook=&onDraw,true);
 #define API extern "C" __declspec(dllexport)
 API int hasLayers(Engine* e){return e&&e->hasLayers;}
+API int probeDraw(Engine* engine,ID3D11Texture2D* color,ID3D11Texture2D* depth){return engine?engine->probeDraw(color,depth):0;}
 API int differenceScene(Engine* engine,ID3D11Resource* source){return engine?engine->differenceScene(source):0;}
 API void protectCapture(Engine* engine,int active){
     if(engine&&engine->ready)engine->protection.active=active!=0;

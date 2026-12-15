@@ -17,7 +17,8 @@ internal sealed unsafe partial class FrameGeneration
     private delegate* unmanaged<nint,void*,void*,int> saveBound;
     private delegate* unmanaged<nint,int,void> protectCapture;
     private delegate* unmanaged<nint,void*,int> differenceScene;
-    private bool candidatePending;
+    private delegate* unmanaged<nint,void*,void*,int> probeDraw;
+    private bool candidatePending,drawPending;
     private bool ProtectInput=>SeparateHud&&(DlssActive||IntelActive||!Combined||FsrUi!=1);
     private string NvLabel=>DlssXefg?"CUDA XeFG":"DLSSG";
     private readonly HudWindow hudWindow=new();

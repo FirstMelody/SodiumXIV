@@ -15,9 +15,9 @@ struct Frame {
 inline thread_local Frame current;
 inline void beginEffects(void* runtime,void* cmd,UINT64,UINT64){
     auto& s=current;
-    if(!s.before||s.runtime)return;
+    if(!s.back||s.runtime)return;
     s.runtime=runtime;s.commands=cmd;
-    s.context->CopyResource(s.before.Get(),s.back.Get());
+    if(s.before)s.context->CopyResource(s.before.Get(),s.back.Get());
 }
 // Effects rendered mid-frame (Shader Toggler "before UI" groups) arrive outside
 // the Present scope. The bridge refreshes its pre-HUD snapshot from that target.

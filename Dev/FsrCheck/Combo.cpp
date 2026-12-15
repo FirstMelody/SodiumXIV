@@ -389,8 +389,9 @@ int main(int argc,char** argv){
         fsrUiMode(dualTest?0:2); // Existing mask tests explicitly exercise separate composition.
         const bool glass=mode=="glass";
         const bool limited=mode=="layers-limited";
+        const bool observe=mode=="layers-probe";
         const bool replay=mode=="layers-native"||limited;
-        bool fx=replay||mode=="layers"||mode=="layers-intel";
+        bool fx=observe||replay||mode=="layers"||mode=="layers-intel";
         if(fx&&!layers::connect(sc.Get())){printf("ReShade not registered\n");return 101;}
         if(fx){
             auto event=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(GetModuleHandleW(L"dxgi.dll"),"ReShadeRegisterEvent"));
@@ -400,7 +401,19 @@ int main(int argc,char** argv){
         ComPtr<ID3D11VertexShader> hudVs;
         ComPtr<ID3D11PixelShader> hudPs;
         ComPtr<ID3D11BlendState> hudBlend;
-        if(replay){
+        ComPtr<ID3D11DepthStencilView> hudDepth;
+        ComPtr<ID3D11DepthStencilState> readOnly;
+        ComPtr<ID3D11RasterizerState> clipped;
+        if(observe){
+            D3D11_DEPTH_STENCIL_VIEW_DESC view{};view.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;view.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+            CHECK(a->CreateDepthStencilView(z.Get(),&view,&hudDepth));
+            D3D11_DEPTH_STENCIL_DESC state{};state.DepthFunc=D3D11_COMPARISON_ALWAYS;
+            CHECK(a->CreateDepthStencilState(&state,&readOnly));
+            D3D11_RASTERIZER_DESC raster{};
+            raster.FillMode=D3D11_FILL_SOLID;raster.CullMode=D3D11_CULL_NONE;raster.ScissorEnable=TRUE;
+            CHECK(a->CreateRasterizerState(&raster,&clipped));
+        }
+        if(replay||observe){
             const char shaders[]=R"(
                 float4 vs(uint id:SV_VertexID):SV_Position{
                     return float4(id==2?3:-1,id==1?3:-1,0,1);
@@ -425,7 +438,7 @@ int main(int argc,char** argv){
         int periodMs=mode=="cadence40"?25:10;
         const int profiles[]={3,0,1,2,2,1,0,3};
         bool focus=mode=="focus-fsr"||mode=="focus-intel";
-        for(int cycle=0;cycle<(mode=="mfg"?5:replay||protect?1:candidate?2:cadenceTest?8:bench?4:3);cycle++){
+        for(int cycle=0;cycle<(mode=="mfg"?5:replay||protect||observe?1:candidate?2:cadenceTest?8:bench?4:3);cycle++){
             int passed=0;
             serialTest=!cadenceTest&&bench&&(cycle==0||cycle==3);
             legacyPacing=cadenceTest&&profiles[cycle]==3;
@@ -449,6 +462,10 @@ int main(int argc,char** argv){
             e->unified=true;e->window=makeComboWindow(window,RECT{0,0,W,H});
             HWND out=e->window;
             e->worker=std::thread([=]{e->run(a.Get(),path,W,H);});
+            struct StopOnFailure {
+                UnifiedSession& session;
+                ~StopOnFailure(){if(session.e)release(session.e.release());}
+            } stopOnFailure{session};
             ComPtr<ID3D11Texture2D> sceneColor;
             ComPtr<ID3D11RenderTargetView> sceneView;
             if(offscreen){
@@ -516,8 +533,12 @@ int main(int argc,char** argv){
                     // Drop a pair of HUD captures mid-session to exercise XeFG
                     // recovery with no stale tags and no swap-chain rebuild.
                     const bool missing=fx&&e->useIntel&&cycle==0&&(i==100||i==101);
-                    if(protect||offscreen)protectCapture(e,1);
-                    if(candidate){
+                    if(protect||offscreen||observe)protectCapture(e,1);
+                    bool armedProbe=false;
+                    if(observe){
+                        armedProbe=probeDraw(e,back.Get(),z.Get())==1;
+                        if(!armedProbe&&(saved||accepted>30))return 184;
+                    }else if(candidate){
                         protectCapture(e,1);
                         if(differenceScene(e,v.Get()))return 172;
                         if(differenceScene(e,back.Get())&&!differenceScene(e,nullptr))return 173;
@@ -546,7 +567,24 @@ int main(int argc,char** argv){
                             float corrected[]={i%2?.25f:.75f,.4f,.6f,1};
                             ctx->ClearRenderTargetView(color.Get(),corrected);
                         }
-                        if(replay){
+                        if(observe){
+                            D3D11_VIEWPORT viewport{0,0,float(W),float(H),0,1};
+                            ctx->RSSetViewports(1,&viewport);ctx->RSSetState(clipped.Get());
+                            D3D11_RECT empty{};ctx->RSSetScissorRects(1,&empty);
+                            ctx->OMSetRenderTargets(1,color.GetAddressOf(),nullptr);
+                            ctx->OMSetDepthStencilState(readOnly.Get(),0);
+                            ctx->OMSetBlendState(hudBlend.Get(),nullptr,~0u);
+                            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                            ctx->VSSetShader(hudVs.Get(),nullptr,0);ctx->PSSetShader(hudPs.Get(),nullptr,0);
+                            ctx->Draw(3,0);
+                            if(e->drawCandidate)return 185;
+                            ctx->RSSetScissorRects(1,&badge);
+                            ctx->OMSetRenderTargets(1,color.GetAddressOf(),hudDepth.Get());
+                            ctx->Draw(3,0);
+                            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                            if(probeDraw(e,nullptr,nullptr)!=int(armedProbe)||e->armed.load())return 186;
+                            if(e->gotScene)saved++;
+                        }else if(replay){
                             // Simulate a full-screen background pass followed by an alpha HUD draw.
                             float altered[]={.55f,.5f,.45f,1};
                             if(i<120)ctx->ClearRenderTargetView(color.Get(),altered);
@@ -595,12 +633,12 @@ int main(int argc,char** argv){
                         CHECK(sc->Present(0,0));
                         lateContext=nullptr;
                         auto status=stageLayers(1);
-                        if((cycle==1||missing)&&status!=4)return 106;
+                        if((cycle==1||missing||(observe&&!armedProbe))&&status!=4)return 106;
                         if(e->useIntel&&(cycle==1||missing)&&(e->gotScene||layers::current.before))return 127;
                         pairs+=status==3;overlays+=status>=2;
                     }
                     if(e->enqueue(sc.Get())!=1)return 18;
-                    if(candidate&&e->queuedPlain)passed++;
+                    if((candidate||observe)&&e->queuedPlain)passed++;
                     if(offscreen&&e->queuedPlain!=(saved<8))return 182;
                     if(protect){
                         if(e->queuedPlain!=(accepted>=70&&accepted<82))return 163;
@@ -667,6 +705,10 @@ int main(int argc,char** argv){
                 if(e->intel.canCompose()&&e->intel.composing!=e->isolated)return 164;
             }
             if(protect&&passed!=12)return 165;
+            if(observe){
+                printf("Draw probe %d/%d, protected %d, status %d\n",saved,accepted,passed,uiStatus(e));
+                if(saved<accepted-31||saved==accepted||passed<8||passed>=accepted/2||uiStatus(e)!=23)return 187;
+            }
             if(hudProbe){
                 printf("HUD scene %d/%d, isolated %d, generated %u, presented %u\n",saved,accepted,int(e->isolated),e->generatedCount.load(),e->displayCount.load());
                 if(saved!=(cycle==1?0:accepted)||e->isolated!=(cycle!=1))return 107;

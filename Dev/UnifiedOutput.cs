@@ -447,11 +447,12 @@ internal sealed unsafe partial class FrameGeneration
             15=>"UI 保护 · Alpha 或重建异常，改用不透明遮罩",
             16=>"UI 保护 · 合成结果持续异常，仅显示原始帧",
             17=>"UI 保护 · 输入重建误差交替出现，仅显示原始帧",
-            18=>"UI 保护 · 正在验证超分输出与最终画面的差异，仅显示原始帧",
+            18=>"UI 保护 · 正在验证候选底图与最终画面的差异，仅显示原始帧",
             19=>"UI 识别 · 超分底图已通过 GPU 差异验证",
             20=>"UI 保护 · 原帧与补帧 UI 持续不一致，暂时透传",
             21=>"UI 保护 · 原帧与补帧 UI 偏差交替出现，暂时透传",
-            22=>"UI 保护 · 超分候选与最终画面不匹配，暂停探测，仅显示原始帧",
+            22=>"UI 保护 · 候选底图与最终画面不匹配，暂停探测，仅显示原始帧",
+            23=>"UI 识别 · D3D11 绘制前底图已通过 GPU 差异验证",
             1=>"UI 识别 · 原生遮罩",
             7=>"UI 识别 · 画面差异（未收到绘制事件，请检查 ReShade 完整插件支持）",
             6=>"UI 识别 · 原生遮罩（画面差异覆盖过大，已自动切换）",
@@ -593,7 +594,7 @@ internal sealed unsafe partial class FrameGeneration
         Retire(old);
     }
     private void ResetUiSession(){
-        afterEval=gotHud=sceneBound=candidatePending=false;
+        afterEval=gotHud=sceneBound=candidatePending=drawPending=false;
         uiReported=-1;
         UiSampleText=UiStatusText=LayerStatus=HudReport="";
         hudRouter=default;
@@ -861,7 +862,7 @@ internal sealed unsafe partial class FrameGeneration
             else {
                 submittedInputs++;
                 if(SeparateHud&&!PlainFrames){
-                    if(gotHud&&hudProbe.Difference&&(uiStatus==null||uiStatus(engine)!=19))hudProbe.Result=-10;
+                    if(gotHud&&(hudProbe.Difference||hudProbe.DrawCapture)&&(uiStatus==null||uiStatus(engine) is not (19 or 23)))hudProbe.Result=-10;
                     hudRouter.Complete(hudProbe,gotHud);
                     bool confirmed=gotHud&&!hudProbe.Unverified;
                     if(confirmed)hudCaptured++;
