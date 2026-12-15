@@ -15,16 +15,6 @@ foreach($model in 'NVIDIA GeForce RTX 4090','NVIDIA GeForce RTX 5090','NVIDIA RT
     if($route.Invoke($null,@($model))){throw "Wrong SM86 route $model"}
 }
 'PASS: native and compatibility runtime isolation'
-$claim=$type.GetMethod('ClaimSm86Bridge',$static)
-$key=$type.GetField('Sm86OwnerKey',$static).GetRawConstantValue()
-$previous=[AppDomain]::CurrentDomain.GetData($key)
-try {
-    $first=[object[]]@([IntPtr]1234,$false)
-    $same=[object[]]@([IntPtr]1234,$false)
-    $other=[object[]]@([IntPtr]5678,$false)
-    if(!$claim.Invoke($null,$first) -or !$first[1] -or !$claim.Invoke($null,$same) -or $same[1] -or $claim.Invoke($null,$other) -or $other[1]){throw 'SM86 bridge ownership'}
-} finally { [AppDomain]::CurrentDomain.SetData($key,$previous) }
-'PASS: SM86 retains one bridge reference across reloads and rejects different builds'
 $expand=$type.GetMethod('ExpandCameraView',$static)
 $raw=[Numerics.Matrix4x4]::new(0,-0.70710665,0.7071067,4.5904e-41,0,0.70710665,0.7071067,7.64e-43,-0.9999999,0,0,0,111.22406,-155.8779,125.50266,0)
 $view=$expand.Invoke($null,@($raw))
@@ -99,7 +89,7 @@ $instance=$ctor.Invoke(@($PSScriptRoot,[Action[string]]{param($line) [Console]::
 $emptyRoot=[IO.Directory]::CreateTempSubdirectory('SodiumInstall-')
 $assets=$asm.GetType('FramePerfect.NativeAssets',$true).GetMethod('Ensure',$static)
 $assets.Invoke($null,@($emptyRoot.FullName,$package,[Action[string]]{param($line)}))
-foreach($folder in 'FSR','XeSS'){
+foreach($folder in 'FSR','XeSS','Streamline'){
     $hash=(Get-Content "$($emptyRoot.FullName)/$folder/bridge.sha256" -Raw).Trim()
     if((Get-FileHash "$($emptyRoot.FullName)/$folder/$hash.dll").Hash -ne $hash){throw 'Missing bridge'}
 }
@@ -487,6 +477,32 @@ foreach($name in 'Native','Flip','Fsr','FsrFlip','IntelFlip','DlssFlip','CudaFli
 'PASS: restart restores seven output modes, engine, schedule, limits, HUD and quality switches'
 $worker=$type.GetField('retiringWorker',$flags)
 $started=$type.GetField('retirementStarted',$flags)
+foreach($cancelled in $false,$true){
+    $old=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+    $next=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+    $done=[Threading.ManualResetEvent]::new($false)
+    try{
+        $worker.SetValue($old,$done.SafeWaitHandle)
+        $started.SetValue($old,[Environment]::TickCount64)
+        $type.GetField('retiringStreamline',$flags).SetValue($old,$true)
+        $type.GetField('cancelledBeforeChain',$flags).SetValue($old,$cancelled)
+        $old.Dispose()
+        $type.GetMethod('AdoptWorker',$flags).Invoke($next,@())
+        if($worker.GetValue($old) -or $worker.GetValue($next) -ne $done.SafeWaitHandle -or
+            !$type.GetProperty('ReserveLatency',$flags).GetValue($next) -or
+            $type.GetField('cancelledBeforeChain',$flags).GetValue($next) -ne $cancelled){throw 'Worker handoff lost ownership or cancellation'}
+        $request.Invoke($next,@([Enum]::Parse($modes,'Flip'),$false))
+        $apply.Invoke($next,@())
+        if($actualMode.GetValue($next).ToString() -ne 'Native'){throw 'Started Flip during handoff'}
+        if(!$cancelled){
+            [void]$done.Set()
+            $apply.Invoke($next,@())
+        }
+        $apply.Invoke($next,@())
+        if($worker.GetValue($next) -or $actualMode.GetValue($next).ToString() -ne 'Flip'){throw 'Worker handoff did not resume Flip'}
+    }finally{$next.Dispose();$done.Dispose()}
+}
+'PASS: Streamline worker ownership crosses plugin disposal without blocking the window pump'
 foreach($timeout in $false,$true){
     $done=[Threading.ManualResetEvent]::new($false)
     try{

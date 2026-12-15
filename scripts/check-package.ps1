@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $archive = [IO.Compression.ZipFile]::OpenRead($Path)
 try {
     $allowed = @('SodiumXIV.dll','DLSSG/SodiumDlssg.dll')
-    foreach ($dir in 'FSR','XeSS') {
+    foreach ($dir in 'FSR','XeSS','Streamline') {
         $reader = [IO.StreamReader]::new($archive.GetEntry("$dir/bridge.sha256").Open())
         try { $hash = $reader.ReadToEnd().Trim() } finally { $reader.Dispose() }
         if ($hash -notmatch '^[A-Fa-f0-9]{64}$') { throw "Invalid bridge digest for $dir" }

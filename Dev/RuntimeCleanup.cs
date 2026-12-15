@@ -16,7 +16,7 @@ internal static class RuntimeCleanup
         long freed=0;
         try{
             root=Path.GetFullPath(root);
-            foreach(var folder in new[]{"FSR","XeSS"}){
+            foreach(var folder in new[]{"FSR","XeSS","Streamline"}){
                 var dir=Path.Combine(root,folder);
                 var pointer=Path.Combine(dir,"bridge.sha256");
                 if(!File.Exists(pointer))continue;
@@ -53,7 +53,12 @@ internal static class RuntimeCleanup
                     file.Position=0;
                     byte[] bytes=new byte[length];
                     file.ReadExactly(bytes);
-                    if(bytes.AsSpan().IndexOf(bridge=="FSR"?"unifiedOpen\0"u8:"adapterInfo\0"u8)<0)return 0;
+                    ReadOnlySpan<byte> symbol=bridge switch{
+                        "FSR"=>"unifiedOpen\0"u8,
+                        "Streamline"=>"sodiumStreamlineHost\0"u8,
+                        _=>"adapterInfo\0"u8
+                    };
+                    if(bytes.AsSpan().IndexOf(symbol)<0)return 0;
                 }
             }
             File.Delete(path);

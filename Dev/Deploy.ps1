@@ -9,7 +9,7 @@ $env:DALAMUD_HOME = Join-Path $root 'addon\Hooks\dev'
 $env:HTTP_PROXY = $env:HTTPS_PROXY = 'http://127.0.0.1:10808'
 & "$PSScriptRoot/Pack.ps1"
 $stage=Join-Path $PSScriptRoot 'bin/Release/SodiumXIV'
-foreach($folder in 'FSR','XeSS'){
+foreach($folder in 'Streamline','FSR','XeSS'){
     $target=Join-Path $dest $folder
     New-Item -ItemType Directory -Force $target | Out-Null
     foreach($asset in Get-ChildItem (Join-Path $stage $folder) -File | Sort-Object { $_.Name -eq 'bridge.sha256' }){

@@ -5,9 +5,9 @@ namespace FramePerfect;
 internal static class NativeAssets
 {
     // A development directory may still contain large files from older builds.
-    // Only deploy the two plugin-owned bridges, writing each pointer last.
+    // Only deploy plugin-owned bridges, writing each pointer last.
     internal static void Ensure(string configDir,string pluginDir,Action<string> log){
-        foreach(var folder in new[]{"FSR","XeSS"}){
+        foreach(var folder in new[]{"Streamline","FSR","XeSS"}){
             var source=Path.Combine(pluginDir,folder);
             var target=Path.Combine(configDir,folder);
             var shipped=Path.Combine(source,"bridge.sha256");

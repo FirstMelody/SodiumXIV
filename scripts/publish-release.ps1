@@ -28,7 +28,8 @@ try {
     $reader = [IO.StreamReader]::new($archive.GetEntry('SodiumXIV.json').Open())
     try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
     if ($manifest.InternalName -cne 'SodiumXIV' -or $manifest.AssemblyVersion -cne $version.ToString() -or
-        !$archive.GetEntry('SodiumXIV.dll') -or !$archive.GetEntry('FSR/bridge.sha256') -or !$archive.GetEntry('XeSS/bridge.sha256')) {
+        !$archive.GetEntry('SodiumXIV.dll') -or !$archive.GetEntry('FSR/bridge.sha256') -or !$archive.GetEntry('XeSS/bridge.sha256') -or
+        !$archive.GetEntry('Streamline/bridge.sha256')) {
         throw 'ZIP contents do not match release.'
     }
 } finally { $archive.Dispose() }

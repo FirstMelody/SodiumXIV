@@ -248,6 +248,7 @@ internal sealed unsafe partial class FrameGeneration
     private delegate* unmanaged<nint,uint*,int> nvStartup;
     private long nvStarted;
     private void CheckDlss(OutputMode mode){
+        hostWaitingSince=0;
         DlssError="";checkingMode=mode;
         bool xefg=mode==OutputMode.CudaFlip;
         bool compatible=checkingCompat=WantsCompat(mode);
@@ -285,10 +286,7 @@ internal sealed unsafe partial class FrameGeneration
         try{
             dlssCheck.GetAwaiter().GetResult();
             if(module==0)Load();
-            if(!NativeLibrary.TryGetExport(module,"dlssgBridgeVersion",out var symbol)||
-               ((delegate* unmanaged<int>)symbol)()!=1)throw new IOException("当前原生桥未启用 DLSS FG 测试");
-            if(!ClaimSm86Bridge(module,ref retainBridge))
-                throw new IOException("Streamline 已绑定另一版原生桥，更新原生桥后需重启游戏");
+            if(!HostReady())return false;
             if(nvOptions==null)throw new IOException("请更新补帧原生桥并重启游戏");
             if(mode==OutputMode.CudaFlip&&dlssgEngine==null)throw new IOException("当前原生桥不支持 CUDA XeFG");
             return true;
@@ -580,8 +578,10 @@ internal sealed unsafe partial class FrameGeneration
         return true;
     }
     private void CloseCombined(){
-        cancelledBeforeChain=session!=0&&DlssActive&&engine!=0&&nvStartup!=null&&nvStartup(engine,null)!=0;
-        if(session!=0){retiringStreamline=DlssActive;retiringIntel=IntelActive||DlssActive;}
+        if(session!=0){
+            cancelledBeforeChain=DlssActive&&engine!=0&&nvStartup!=null&&nvStartup(engine,null)!=0;
+            retiringStreamline=DlssActive;retiringIntel=IntelActive||DlssActive;
+        }
         DlssActive=false;
         IntelActive=false;Combined=false;combinedDeadline=0;showing=Paused=false;
         if(session==0)return;

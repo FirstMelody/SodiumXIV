@@ -12,7 +12,11 @@ dotnet build (Join-Path $root 'SodiumXIV.csproj') -c Release @options
 if ($LASTEXITCODE -ne 0) { throw '编译失败' }
 
 $stage = Join-Path $root 'bin\Release\SodiumXIV'
-if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+if (Test-Path -LiteralPath $stage) {
+    $directory = Get-Item -LiteralPath $stage -Force
+    if ($directory.FullName -ne [IO.Path]::GetFullPath($stage) -or $directory.LinkType) { throw 'Unexpected package staging path' }
+    Remove-Item -LiteralPath $directory.FullName -Recurse -Force
+}
 New-Item -ItemType Directory -Force $stage | Out-Null
 foreach ($name in 'SodiumXIV.dll', 'SodiumXIV.json', 'SodiumXIV.deps.json') {
     Copy-Item (Join-Path $root "bin\Release\$name") $stage
@@ -35,6 +39,13 @@ $fg = Join-Path $stage 'FSR'
 New-Item -ItemType Directory -Force $fg | Out-Null
 Copy-Item (Join-Path $native 'FpFg.dll') (Join-Path $fg "$fgHash.dll")
 Set-Content (Join-Path $fg 'bridge.sha256') $fgHash
+
+$hostDll = Join-Path $native 'SodiumStreamlineHost.dll'
+if (!(Test-Path -LiteralPath $hostDll)) { throw '请先运行 FsrCheck\BuildBridge.cmd build-only dlssg' }
+$hostHash = (Get-FileHash -LiteralPath $hostDll).Hash
+$hostDir = New-Item -ItemType Directory -Force (Join-Path $stage 'Streamline')
+Copy-Item -LiteralPath $hostDll -Destination (Join-Path $hostDir "$hostHash.dll")
+Set-Content -LiteralPath (Join-Path $hostDir 'bridge.sha256') -Value $hostHash
 
 $xe = Join-Path $root 'obj\XeSS'
 $xeDll = Join-Path $xe 'bin\libxess.dll'
