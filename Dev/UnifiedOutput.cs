@@ -23,6 +23,20 @@ internal sealed unsafe partial class FrameGeneration
     internal bool ReserveLatency=>WantsStreamline||WantsXeLL||retiringIntel;
     internal static OutputMode XeLLRecovery(bool repeated,bool fsrAvailable)=>
         !repeated?OutputMode.IntelFlip:fsrAvailable?OutputMode.FsrFlip:OutputMode.Native;
+    private static string SupportFailure(uint code)=>code switch{
+        2=>"显卡驱动版本过旧",
+        3=>"Windows 版本过旧",
+        4=>"Windows 未开启硬件加速 GPU 计划（设置 → 系统 → 屏幕 → 显示卡 → 更改默认图形设置）",
+        6=>"未找到支持的显卡",
+        7=>"显卡不受支持",
+        8=>"Streamline 插件文件不完整",
+        31=>"缺少 DLSS FG 功能组件",
+        32=>"当前功能不受支持",
+        33=>"缺少必要的 API 挂钩",
+        34=>"功能组件加载失败",
+        36=>"功能依赖缺失",
+        _=>$"Streamline 返回 0x{code:X}"
+    };
 
     private bool RecoverXeLL(long now){
         if(!IntelActive||session==0||engine==0||pendingMode!=null||latencyError==null)return false;
@@ -687,8 +701,8 @@ internal sealed unsafe partial class FrameGeneration
                     -3101=>"其他组件已加载 Streamline，无法创建第二个输出会话",
                     -3102=>"Streamline 运行库加载失败",
                     -3103=>$"Streamline 初始化失败 0x{detail(engine):X}，重启游戏前请使用其他引擎",
-                    -3104=>"当前游戏显卡不支持官方 DLSS FG",
-                    -3105=>"当前显卡无法启用 Streamline Reflex",
+                    -3104=>$"官方 DLSS FG 不可用 · {SupportFailure(detail(engine))}",
+                    -3105=>$"Streamline Reflex 不可用 · {SupportFailure(detail(engine))}",
                     -3106=>$"Streamline 设备绑定失败 0x{detail(engine):X}，重启游戏前请使用其他引擎",
                     -3118=>"Streamline 设备或运行库已改变，请重启游戏",
                     -3120=>"Streamline 资源未安全释放，请切换其他引擎或重启游戏",

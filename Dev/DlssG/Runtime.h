@@ -219,13 +219,11 @@ struct Runtime {
         chain.Reset();
         if(!drain(3))return fail(hr);
         retirement=4;
-        if(fg.hasResources()){
-            auto release=(PFun_slFreeResources*)GetProcAddress(module,"slFreeResources");
-            if(!release)return fail(ERROR_PROC_NOT_FOUND);
-            result=release(sl::kFeatureDLSS_G,sl::ViewportHandle{0});
-            if(result!=sl::Result::eOk)return fail(unsigned(result));
-            fg.released();
-        }
+        auto release=(PFun_slFreeResources*)GetProcAddress(module,"slFreeResources");
+        if(!release)return fail(ERROR_PROC_NOT_FOUND);
+        result=release(sl::kFeatureDLSS_G,sl::ViewportHandle{0});
+        if(result!=sl::Result::eOk)return fail(unsigned(result));
+        fg.released();
         stats=sl::DLSSGState{};
         retirement=5;
         return 0;
@@ -427,8 +425,10 @@ struct Runtime {
         sl::AdapterInfo info{};
         info.deviceLUID=(uint8_t*)&luid;
         info.deviceLUIDSizeInBytes=sizeof(luid);
-        if(supported(sl::kFeatureDLSS_G,info)!=sl::Result::eOk)return failure=-3104;
-        if(supported(sl::kFeatureReflex,info)!=sl::Result::eOk)return failure=-3105;
+        auto fgSupport=supported(sl::kFeatureDLSS_G,info);
+        if(fgSupport!=sl::Result::eOk){sdkResult=unsigned(fgSupport);return failure=-3104;}
+        auto reflexSupport=supported(sl::kFeatureReflex,info);
+        if(reflexSupport!=sl::Result::eOk){sdkResult=unsigned(reflexSupport);return failure=-3105;}
         failure=0;
         return 0;
     }
