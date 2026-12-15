@@ -147,7 +147,17 @@ int main(int argc,char** argv){
     ComPtr<ID3D11DeviceContext1> ctx1;CHECK(ctx.As(&ctx1));
     ComPtr<ID3D11RenderTargetView> color,motion;
     CHECK(a->CreateRenderTargetView(back.Get(),nullptr,&color));
-    if(argc>1&&std::string_view(argv[1])=="ui-state")return testUiState(a.Get(),ctx.Get(),color.Get(),W,H);
+    if(argc>1&&std::string_view(argv[1])=="ui-state"){
+        Engine probe;
+        CHECK(a.As(&probe.a));CHECK(ctx.As(&probe.ctx));
+        probe.ready=true;probe.W=W;probe.H=H;
+        td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        CHECK(a->CreateTexture2D(&td,nullptr,&probe.input[5].image));
+        ctx->OMSetRenderTargets(1,color.GetAddressOf(),nullptr);
+        if(probe.saveBound(sc.Get(),v.Get())!=0||probe.saveBound(sc.Get(),back.Get())!=1||!probe.gotScene)return 158;
+        if(probe.saveBound(sc.Get(),back.Get())!=0)return 159;
+        return testUiState(a.Get(),ctx.Get(),color.Get(),W,H);
+    }
     CHECK(a->CreateRenderTargetView(v.Get(),nullptr,&motion));
     buffer=back.Get();
     float bg[4]={.1f,.2f,.3f,1.f};

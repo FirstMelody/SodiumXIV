@@ -13,14 +13,18 @@ internal sealed unsafe partial class FrameGeneration
     private bool afterEval,sceneBound,gotHud;
     private int hudFrames;
     private HudProbe hudProbe;
+    private HudRouter hudRouter;
+    private delegate* unmanaged<nint,void*,void*,int> saveBound;
+    private string NvLabel=>DlssXefg?"CUDA XeFG":"DLSSG";
     private readonly HudWindow hudWindow=new();
     private long nextHudLog;
     internal volatile string HudReport="";
     private void ReportHud(bool intel,long now)
     {
         string summary=hudWindow.Finish();
+        if(summary.Length>0&&hudRouter.Locked!=HudRoute.None)summary+=$" · 已锁定 {hudRouter.Locked}";
         HudReport=SeparateHud&&summary.Length>0
-            ? $"{summary} · {(UseXe?"XeSS":"游戏")}（{(currentChannel==2?"DLSS":currentChannel==1?"FSR":"未知")} 通道） · {(intel?"XeFG 默认插值":"FSR FG")}"
+            ? $"{summary} · {(UseXe?"XeSS":"游戏")}（{(currentChannel==2?"DLSS":currentChannel==1?"FSR":"未知")} 通道） · {(DlssActive?NvLabel:intel?"XeFG 默认插值":"FSR FG")}"
             : "";
         if(HudReport.Length>0&&now>=nextHudLog){
             nextHudLog=now+30000;
@@ -54,24 +58,31 @@ internal sealed unsafe partial class FrameGeneration
             try{
                 var dev=Device.Instance();
                 var sc=dev==null?null:dev->SwapChain;
-                bool back=sc!=null && sc->BackBuffer!=null && cmd->RenderTargets[0].Value==sc->BackBuffer;
-                hudProbe.Target(true,back,cmd->DepthBuffer!=null);
                 var target=cmd->RenderTargets[0].Value;
-                if(sc!=null&&sc->BackBuffer!=null&&target!=null&&
-                    hudProbe.Scene.Match((nint)target,back,
-                        target->ActualWidth==sc->BackBuffer->ActualWidth&&target->ActualHeight==sc->BackBuffer->ActualHeight,
-                        cmd->DepthBuffer!=null,cmd->DepthBuffer==sc->DepthStencil)){
+                var depth=cmd->DepthBuffer;
+                // Different game texture wrappers can refer to the same D3D resource.
+                bool back=sc!=null&&sc->BackBuffer!=null&&target!=null&&
+                    (target==sc->BackBuffer||target->D3D11Texture2D!=null&&target->D3D11Texture2D==sc->BackBuffer->D3D11Texture2D);
+                hudProbe.Target(true,back,depth!=null);
+                bool full=sc!=null&&sc->BackBuffer!=null&&target!=null&&
+                    target->ActualWidth==sc->BackBuffer->ActualWidth&&target->ActualHeight==sc->BackBuffer->ActualHeight;
+                bool swapDepth=full&&depth!=null&&sc->DepthStencil!=null&&(depth==sc->DepthStencil||
+                    depth->D3D11Texture2D!=null&&depth->D3D11Texture2D==sc->DepthStencil->D3D11Texture2D);
+                if(hudRouter.CheckOffscreen&&target!=null&&
+                    hudProbe.Scene.Match((nint)target->D3D11Texture2D,back,full,depth!=null,swapDepth,
+                        hudRouter.Enabled&&sceneBound&&!hudProbe.Depth)){
                     lock(gate){
                         if(InWorld&&!disposed&&(Enabled||Combined)&&engine!=0&&saveOffscreen!=null){
                             hudProbe.Result=saveOffscreen(engine,target->D3D11Texture2D);
                             if(hudProbe.Result==1){
                                 gotHud=hudProbe.Offscreen=true;
+                                hudProbe.LateCapture=hudProbe.Scene.LatePair;
                                 afterEval=false;
                             }
                         }
                     }
                 }
-                if(back){
+                if(afterEval&&back){
                     // After DLSS the first color-only pass writes the final scene.
                     // The next depth-bound pass starts the UI / nameplate draws.
                     if(cmd->DepthBuffer==null)sceneBound=true;
@@ -82,6 +93,20 @@ internal sealed unsafe partial class FrameGeneration
                                 hudProbe.Result=saveScene(engine,sc->DXGISwapChain);
                             else hudProbe.Result=-6;
                             gotHud=hudProbe.Result==1;
+                        }
+                    }
+                }
+                if(afterEval&&swapDepth&&hudRouter.CheckBound&&saveBound!=null&&
+                   target->D3D11Texture2D!=null&&(back||!sceneBound)&&hudProbe.TryCheckBinding()){
+                    lock(gate){
+                        if(InWorld&&!disposed&&(Enabled||Combined)&&engine!=0){
+                            int result=saveBound(engine,sc->DXGISwapChain,target->D3D11Texture2D);
+                            if(result>0){
+                                hudProbe.Result=1;
+                                hudProbe.Offscreen=result==2;
+                                gotHud=hudProbe.BoundCapture=true;
+                                afterEval=false;
+                            }else if(result<0)hudProbe.Result=result;
                         }
                     }
                 }

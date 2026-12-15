@@ -431,8 +431,11 @@ internal sealed unsafe partial class FrameGeneration
         uiReported=s;
         UiStatusText=s switch{
             8=>"FSR FG · AMD 双输入（完整画面 + 无 UI 底图）",
+            9 when DlssActive=>$"{NvLabel} · 缺少 UI 前底图，暂停补帧，仅提交原始帧",
             9=>"FSR FG · 底图缺失，本帧使用完整画面",
             10=>"FSR FG · 双输入不可用，回退独立合成",
+            11=>"UI 识别 · 画面差异（绘制有额外输出，已停用本帧的原生遮罩）",
+            12=>"UI 识别 · 画面差异（正在准备原生遮罩）",
             1=>"UI 识别 · 原生遮罩",
             7=>"UI 识别 · 画面差异（未收到绘制事件，请检查 ReShade 完整插件支持）",
             6=>"UI 识别 · 原生遮罩（画面差异覆盖过大，已自动切换）",
@@ -462,6 +465,7 @@ internal sealed unsafe partial class FrameGeneration
         try{
             int status=stageLayers(1);
             LayerStatus=status switch{
+                4 when DlssActive=>$"ReShade · {NvLabel} 缺少底图，仅提交原始帧",
                 4 when !IntelActive&&FsrUi==1=>"ReShade · 缺少底图，FSR FG 使用完整画面",
                 4 when IntelActive=>"ReShade · 缺少游戏 UI 前画面，XeFG 使用完整画面插值",
                 4=>"ReShade · 仅保护叠加层，缺少游戏 UI 前画面",
@@ -568,6 +572,7 @@ internal sealed unsafe partial class FrameGeneration
         hasReShade=false;
         uiReported=-1;
         UiStatusText=LayerStatus=HudReport="";
+        hudRouter=default;
         hudWindow.Reset();
         session=engine=sessionSource=0;
         Rate="";
@@ -777,7 +782,9 @@ internal sealed unsafe partial class FrameGeneration
                 double k=1000.0/(now-combinedSample);
                 if(IntelActive)ActiveXe=xeOptions==null?2:xeOptions(engine,0,0);
                 int activeMultiplier=DlssActive&&nvOptions!=null?nvOptions(engine,0,0):2;
-                Rate=$"{(DlssActive?(DlssXefg?"XeFG":"DLSSG")+$" ×{activeMultiplier}":IntelActive?$"XeFG ×{ActiveXe}":"FSR FG")} +{(info[1]-lastGenerated)*k:F0}/s";
+                Rate=DlssActive&&submittedInputs>0&&info[1]==lastGenerated
+                    ?$"{NvLabel} +0/s · {(hudCaptured==0?"缺底图，补帧暂停":"未生成")}"
+                    :$"{(DlssActive?NvLabel+$" ×{activeMultiplier}":IntelActive?$"XeFG ×{ActiveXe}":"FSR FG")} +{(info[1]-lastGenerated)*k:F0}/s";
                 ComboHud=$"输入 {(submittedInputs+missed)*k:F0}  ·  {Rate}  ·  提交 {(info[2]-lastDisplay)*k:F0}/s";
                 ComboStatus=$"{ComboHud} · 跳过 {missed}";
                 if(Limiter.Current>0)ComboStatus+=$" · 原始帧上限 {Limiter.Current:F1} FPS";
@@ -828,6 +835,7 @@ internal sealed unsafe partial class FrameGeneration
             }
             else {
                 submittedInputs++;
+                if(SeparateHud&&!PlainFrames)hudRouter.Complete(hudProbe,gotHud);
                 if(gotHud)hudCaptured++;
                 if(SeparateHud&&!PlainFrames)hudWindow.Add(hudProbe,gotHud);
             }

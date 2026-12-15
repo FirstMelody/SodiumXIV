@@ -111,6 +111,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         finishHud=(delegate* unmanaged<nint,void*,int,int>)NativeLibrary.GetExport(module,"finishHud");
         saveOffscreen=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"saveOffscreen");
         saveScene=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"saveScene");
+        if(NativeLibrary.TryGetExport(module,"saveBound",out var bound))saveBound=(delegate* unmanaged<nint,void*,void*,int>)bound;
         present=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"presentPair");
         detail=(delegate* unmanaged<nint,uint>)NativeLibrary.GetExport(module,"detail");
         flipEligible=(delegate* unmanaged<nint,int>)NativeLibrary.GetExport(module,"flipEligible");
@@ -143,7 +144,11 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             var start=System.Diagnostics.Stopwatch.GetTimestamp();
             fixed(nint* p=&engine)fixed(char* path=runtime)
                 rc=capture(p,path,z,v,w,h,x,y,MathF.CopySign(w,mx),MathF.CopySign(h,my),resetInput?1:reset);
-            if(rc==0)resetInput=false;
+            if(rc==0){
+                int mode=(FsrUi<<4)|(UiDetect<<2)|(UseXe?2:0)|(SeparateHud?1:0);
+                hudRouter.Begin(engine,w,h,currentChannel,mode,resetInput||first);
+                resetInput=false;
+            }
             if(first&&engine!=0)ApplyCadence();
             captureBusy=Combined&&rc==2;
             afterEval=rc==0 && SeparateHud && targetHook?.IsEnabled==true;
@@ -183,6 +188,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(rc<0){Fail($"呈现 {rc} / 0x{detail(engine):X8}");return;}
             if(rc==0 && ++misses>=5){Limiter.ResetSample();Rate="";Status="暂停 · 等待前台超分输入";sample=0;return;}
             if(rc!=0)misses=0;
+            if(rc!=0&&SeparateHud)hudRouter.Complete(hudProbe,gotHud);
             // Count only frames after the sampling boundary. Adjacent windows share
             // a timestamp, never a frame. Avoid the extra +1 FPS at each reset.
             if(sample==0){

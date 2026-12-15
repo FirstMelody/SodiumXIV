@@ -887,6 +887,26 @@ struct Engine {
         ctx->CopyResource(offscreen?hud.pre.Get():sceneDestination(),res.Get());
     }
     ID3D11Texture2D* sceneDestination()const{return sceneInMask?maskFx.scene.Get():input[5].image.Get();}
+    int saveBound(IDXGISwapChain* chain,ID3D11Texture2D* expected){
+        if(!ready||gotScene||!chain||!expected)return 0;
+        ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+        ComPtr<ID3D11DepthStencilView> depthView;
+        ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,targets,&depthView);
+        ComPtr<ID3D11RenderTargetView> color;color.Attach(targets[0]);
+        bool multiple=false;
+        for(UINT slot=1;slot<D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT;++slot)
+            if(targets[slot]){targets[slot]->Release();multiple=true;}
+        if(multiple||!color||depthView)return 0;
+        D3D11_RENDER_TARGET_VIEW_DESC view{};color->GetDesc(&view);
+        if(view.ViewDimension!=D3D11_RTV_DIMENSION_TEXTURE2D||view.Texture2D.MipSlice)return 0;
+        ComPtr<ID3D11Resource> actual;color->GetResource(&actual);
+        if(actual.Get()!=expected)return 0;
+        ComPtr<ID3D11Texture2D> back;
+        if(FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&back))))return -3;
+        if(back.Get()==expected)return saveScene(chain);
+        int result=saveOffscreen(expected);
+        return result==1?2:result;
+    }
     int saveOffscreen(ID3D11Texture2D* color){
         if(!ready)return -1;
         if(gotScene)return -2;
@@ -1566,6 +1586,9 @@ static bool onDraw(void* cmd,int indexed,UINT count,UINT instances,UINT first,IN
 static const bool drawHooked=(layers::drawHook=&onDraw,true);
 #define API extern "C" __declspec(dllexport)
 API int hasLayers(Engine* e){return e&&e->hasLayers;}
+API int saveBound(Engine* engine,IDXGISwapChain* chain,ID3D11Texture2D* expected){
+    return engine?engine->saveBound(chain,expected):0;
+}
 API int beginLayers(Engine* e,IDXGISwapChain* sc,int flags){
     return e&&e->beginLayers(sc,(flags&1)!=0,(flags&2)!=0);
 }
