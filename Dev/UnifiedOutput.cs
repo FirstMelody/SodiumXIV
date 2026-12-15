@@ -166,7 +166,7 @@ internal sealed unsafe partial class FrameGeneration
             latencyTicks=0;latencyCalls=0;
         }finally{Monitor.Exit(gate);}
     }
-    private ImDrawCallback? submitCallback;
+    private UiTail? uiTail;
     internal volatile bool Combined;
     internal volatile bool DlssActive;
     internal volatile bool DlssXefg;
@@ -826,8 +826,8 @@ internal sealed unsafe partial class FrameGeneration
     private void QueueCombined(){
         if(Paused||(!Combined&&!SessionFlip)||session==0||disposed)return;
         try{
-            submitCallback??=SubmitCombined;
-            ImGui.GetForegroundDrawList(ImGui.GetMainViewport()).AddCallback(submitCallback,null);
+            uiTail??=new UiTail(SubmitCombined,log);
+            uiTail.Queue();
         }catch(Exception ex){ComboFail(ex.Message);}
     }
     private void SubmitCombined(ImDrawList* list,ImDrawCmd* command){

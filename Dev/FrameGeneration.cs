@@ -259,6 +259,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         }
     }
     public void Dispose(){
+        uiTail?.Dispose();
         Limiter.Dispose();
         targetHook?.Disable();
         targetCallbacks.Close(()=>targetHook?.Dispose());
