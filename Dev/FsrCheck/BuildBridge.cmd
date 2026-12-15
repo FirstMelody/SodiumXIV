@@ -10,7 +10,7 @@ set libs=d3d12.lib d3d11.lib d3dcompiler.lib dxgi.lib dxguid.lib user32.lib
 if /i "%~1"=="build-only" goto bridge
 cl %opts% ..\..\FlipTest\Pair.cpp /Fe:Pair.exe %libs% || exit /b 1
 Pair.exe || exit /b 1
-cl %opts% ..\..\FsrCheck\Smoke.cpp /Fe:Smoke.exe %libs% || exit /b 1
+cl %opts% ..\..\FsrCheck\Smoke.cpp %mfg% /Fe:Smoke.exe %libs% || exit /b 1
 Smoke.exe || exit /b 1
 :bridge
 cl %opts% /LD ..\..\FsrCheck\Bridge.cpp %mfg% /Fe:FpFg.dll %libs%

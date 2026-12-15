@@ -65,12 +65,19 @@ struct Coverage {
                     uint2 p=(uint2(j%64,j/64)*2+1)*uint2(width,height)/uint2(128,72);
                     float4 raw=scene[p],layer=ui[p];
                     float3 delta=abs(raw.rgb-pre[p].rgb);
+                    #ifdef MIDPOINT
+                    if(any(delta>0.5/255)){
+                        totals.x++;
+                        if(any(abs(layer.rgb-finalColor[p].rgb)>2.0/255))totals.z++;
+                    }
+                    #else
                     if((k.x>0&&raw.a<.5)||any(delta>k.w))totals.x++;
                     if(any(delta>k.w)&&all(delta<20.0/255))totals.w++;
                     bool premul=k.z>.5;
                     if((layer.a==0&&any(layer.rgb>0))||(premul&&any(layer.rgb>layer.a+k.w)))totals.y++;
                     float3 result=clean[p].rgb*(1-layer.a)+layer.rgb*(premul?1:layer.a);
                     if(any(abs(result-finalColor[p].rgb)>2.0/255))totals.z++;
+                    #endif
                 }
                 InterlockedAdd(changed,totals.x);InterlockedAdd(invalid,totals.y);
                 InterlockedAdd(mismatch,totals.z);InterlockedAdd(faint,totals.w);
@@ -85,15 +92,16 @@ struct Coverage {
         D3D11_UNORDERED_ACCESS_VIEW_DESC view{};view.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;
         view.Format=DXGI_FORMAT_R32_UINT;view.Buffer.NumElements=4;
         ComPtr<ID3D11UnorderedAccessView> output;
-        if(FAILED(D3DCompile(source,sizeof(source)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&code,nullptr))||
+        const D3D_SHADER_MACRO standalone[]={{"MIDPOINT","1"},{nullptr,nullptr}};
+        if(FAILED(D3DCompile(source,sizeof(source)-1,nullptr,second?nullptr:standalone,nullptr,"main","cs_5_0",0,0,&code,nullptr))||
            FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader))||
            FAILED(device->CreateDeferredContext(0,&deferred))||FAILED(device->CreateBuffer(&desc,nullptr,&result))||
            FAILED(device->CreateUnorderedAccessView(result.Get(),&view,&output)))return false;
         desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         if(FAILED(device->CreateBuffer(&desc,nullptr,&read)))return false;
         for(int pair=0;pair<=(scene&&before?1:0);++pair)for(int slot=0;slot<2;++slot){
-            auto surfaces=slot?second:first;
-            auto clean=surfaces[5].image.Get(),last=surfaces[0].image.Get();
+            auto surfaces=slot&&second?second:first;
+            auto clean=surfaces[5].image.Get(),last=surfaces[slot&&!second?4:0].image.Get();
             ID3D11Texture2D* sources[]={pair?scene:clean,pair?before:last,clean,surfaces[3].image.Get(),last};
             ComPtr<ID3D11ShaderResourceView> views[5];
             ID3D11ShaderResourceView* raw[5]{};

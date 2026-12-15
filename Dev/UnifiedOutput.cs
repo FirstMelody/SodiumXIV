@@ -430,7 +430,9 @@ internal sealed unsafe partial class FrameGeneration
         if(uiStatus==null||engine==0)return;
         int s=uiStatus(engine);
         ulong stats=uiSamples==null?0:uiSamples(engine);
-        UiSampleText=stats==0?"":$"UI 抽样 2304 点 · 变化 {stats&65535} · Alpha 异常 {(stats>>16)&65535} · 重建偏差 {(stats>>32)&65535} · 微色差 {stats>>48}";
+        UiSampleText=stats==0?"":Combined
+            ?$"UI 抽样 2304 点 · 变化 {stats&65535} · Alpha 异常 {(stats>>16)&65535} · 重建偏差 {(stats>>32)&65535} · 微色差 {stats>>48}"
+            :$"UI 抽样 2304 点 · 覆盖 {stats&65535} · 原帧与补帧偏差 {(stats>>32)&65535}";
         if(s==uiReported)return;
         uiReported=s;
         UiStatusText=s switch{
@@ -447,6 +449,8 @@ internal sealed unsafe partial class FrameGeneration
             17=>"UI 保护 · 输入重建误差交替出现，仅显示原始帧",
             18=>"UI 保护 · 正在验证超分输出与最终画面的差异，仅显示原始帧",
             19=>"UI 识别 · 超分底图已通过 GPU 差异验证",
+            20=>"UI 保护 · 原帧与补帧 UI 持续不一致，暂时透传",
+            21=>"UI 保护 · 原帧与补帧 UI 偏差交替出现，暂时透传",
             1=>"UI 识别 · 原生遮罩",
             7=>"UI 识别 · 画面差异（未收到绘制事件，请检查 ReShade 完整插件支持）",
             6=>"UI 识别 · 原生遮罩（画面差异覆盖过大，已自动切换）",

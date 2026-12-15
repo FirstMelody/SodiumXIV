@@ -39,6 +39,8 @@ int main(){
         auto r=capture(&e,path,z.Get(),v.Get(),W,H,0,0,W,H,i==0);
         if(r>0){Sleep(1);i--;continue;}
         if(!r&&saveScene(e,sc.Get())!=1)return 11;
+        if(!e->compositor.coverage.read)return 14;
+        e->compositor.coverage.next=0;
         // Move the simulated HUD every frame. Its old position must be empty,
         // including when an earlier frame placed the HUD over a different pixel.
         LONG start=80+i*40;
@@ -63,6 +65,7 @@ int main(){
         CHECK(sc->Present(0,0));
     }
     printf("caller=%lu worker=%lu passed=%d/11\n",GetCurrentThreadId(),e->workerId,passed);
+    if(uiSamples(e)>>32&65535)return 15;
     if(e->workerId==GetCurrentThreadId())return 6;
     // Repeat without staging Map, which would otherwise force a submission.
     int generated=0;float black[4]{};

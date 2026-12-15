@@ -286,6 +286,7 @@ struct Engine {
     layers::Protection protection;
     layers::UiHealth health;
     layers::CandidateCheck reference;
+    UINT midpointCooldown{};
     bool candidatePending{},candidateUsed{},previousCandidate{};
     std::atomic<UINT64> sampleStats{};
     void sampleCoverage(bool paired,bool native){
@@ -305,6 +306,10 @@ struct Engine {
             if(candidateUsed)reference.observe(stats);
             else if(paired)uiDiffTick(stats.changed/2304.f);
             health.observe(stats,coverage.native);
+            if(!unified&&health.unsafe&&protection.active){
+                midpointCooldown=120;
+                uiState=health.periodic?21:20;
+            }
             sampleStats=UINT64(stats.changed)|(UINT64(stats.invalid)<<16)|(UINT64(stats.mismatch)<<32)|(UINT64(stats.faint)<<48);
             if(health.burst)coverage.next=0;
             coverage.due=0;
@@ -593,7 +598,7 @@ struct Engine {
         if(mode!=frameMode||choice!=fsrChoice||cut){
             frameMode=mode;
             compositor.coverage.due=compositor.coverage.next=0;
-            health={};reference={};sampleStats=0;
+            health={};reference={};sampleStats=0;midpointCooldown=0;
             uiEscalated=uiFallback=false;
             uiHigh=uiLow=uiGood=uiBad=0;
         }
@@ -907,7 +912,8 @@ struct Engine {
         error=bd.Format;
         if(bd.Width!=W||bd.Height!=H||bd.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)return -__LINE__;
         ComPtr<ID3D11Device> device;back->GetDevice(&device);if(device.Get()!=a.Get())return -__LINE__;
-        if(protection.passthrough(gotScene)){
+        if(midpointCooldown&&!--midpointCooldown){health={};uiState=0;}
+        if(protection.passthrough(gotScene&&!midpointCooldown)){
             pendingReal=false;skipped=reset=true;return 1;
         }
         auto now=steady_clock::now();
@@ -954,7 +960,10 @@ struct Engine {
         CHECK(ctx->Wait(sharedFence.Get(),target));
         if(!warmup){
             CHECK(ctx->Wait(displayGate.Get(),target));
-            if(isolated)ctx->ExecuteCommandList(input[0].overlay.Get(),TRUE);
+            if(isolated){
+                ctx->ExecuteCommandList(input[0].overlay.Get(),TRUE);
+                if(frameMode==0)sampleCoverage(false,false);
+            }
             ctx->CopyResource(back,input[3].image.Get());
             pendingReal=true;
         }

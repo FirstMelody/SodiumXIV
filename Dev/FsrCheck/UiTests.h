@@ -114,6 +114,20 @@ static int testUiState(ID3D11Device* device,ID3D11DeviceContext* context,ID3D11R
         if(sample.invalid!=slot*2304||sample.mismatch!=slot*2304||sample.changed||sample.faint)return 171;
     }
     printf("PASS: 2304 clean samples and 2304 injected alpha and reconstruction errors\n");
+    inputs[4].image=inputs[0].image;
+    layers::Coverage midpoint;
+    if(!midpoint.init(device,inputs,nullptr,nullptr,nullptr,nullptr))return 174;
+    const float white[4]{1,1,1,1};
+    context->ClearUnorderedAccessViewFloat(inputs[0].uav.Get(),white);
+    for(int slot=0;slot<2;++slot){
+        if(slot)context->ClearUnorderedAccessViewFloat(inputs[3].uav.Get(),white);
+        context->ExecuteCommandList(midpoint.lists[0][slot].Get(),TRUE);
+        CHECK(context->Map(midpoint.read.Get(),0,D3D11_MAP_READ,0,&data));
+        const auto sample=*static_cast<const layers::UiStats*>(data.pData);
+        context->Unmap(midpoint.read.Get(),0);
+        if(sample.changed!=2304||sample.mismatch!=(slot?0:2304))return 175;
+    }
+    printf("PASS: midpoint detects missing UI and accepts matching real and generated pixels\n");
     printf("PASS: OM UAV and stream output guards, PS alias isolation, straight and premultiplied RGBA8 ramps\n");
     return 0;
 }

@@ -223,6 +223,8 @@ struct UiCompositor {
             deferred->Dispatch((W+7)/8,(H+7)/8,1);
             CHECK(deferred->FinishCommandList(FALSE,&input[i].overlay));
         }
+        firstSlot=input[0].image.Get();
+        if(!coverage.init(device,input,nullptr,nullptr,nullptr,nullptr))coverage={};
         return 0;
     }
     void compose(ID3D11DeviceContext* context,Surface* input,const UiFrame& frame){
