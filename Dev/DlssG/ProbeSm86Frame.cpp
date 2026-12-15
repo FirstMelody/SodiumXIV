@@ -71,7 +71,7 @@ static void ForceForeground(HWND window) {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) {
-        fwprintf(stderr, L"usage: ProbeSm86Frame <Streamline DLL directory> [frames] [--repeat|--stress]\n");
+        fwprintf(stderr, L"usage: ProbeSm86Frame <Streamline DLL directory> [frames] [--repeat|--stress|--resume]\n");
         return 2;
     }
     setvbuf(stdout,nullptr,_IONBF,0);
@@ -88,10 +88,11 @@ int wmain(int argc, wchar_t** argv) {
         std::filesystem::path path = std::filesystem::path(argv[1]) / L"sl.interposer.dll";
         sodium::Runtime host;
         bool stress=argc>3 && !wcscmp(argv[3],L"--stress");
-        bool repeat=stress||(argc>3 && !wcscmp(argv[3],L"--repeat"));
+        bool resume=argc>3 && !wcscmp(argv[3],L"--resume");
+        bool repeat=resume||stress||(argc>3 && !wcscmp(argv[3],L"--repeat"));
         for(int pass=0;pass<(stress?12:repeat?6:1);++pass){
         auto session=[&]()->int{
-        if(repeat)sodium::g_dlssgEngine=pass%2;
+        if(repeat)sodium::g_dlssgEngine=resume?0:pass%2;
         auto began=GetTickCount64();
         int rc = host.open(path.c_str(), desc.AdapterLuid);
         fwprintf(stdout, L"Adapter %ls LUID=%08x:%08x, Sodium host admission %d\n",
@@ -110,10 +111,10 @@ int wmain(int argc, wchar_t** argv) {
         windowClass.hInstance = GetModuleHandleW(nullptr);
         windowClass.lpszClassName = L"SodiumSm86Probe";
         RegisterClassW(&windowClass);
-        const bool large=stress&&(pass%4>=2);
-        const UINT width=large?3840:1280,height=large?2036:720;
+        const bool large=resume||(stress&&(pass%4>=2));
+        const UINT width=large?3840:1280,height=resume?2160:large?2036:720;
         HWND window = CreateWindowExW(0, windowClass.lpszClassName, L"Sodium SM86 DLSSG probe",
-                                      WS_OVERLAPPEDWINDOW, 100, 100, width, height,
+                                      WS_OVERLAPPEDWINDOW, 100, 100, resume?480:width, resume?270:height,
                                       nullptr, nullptr, windowClass.hInstance, nullptr);
         if (!window) return 11;
         if(!repeat)ShowWindow(window, SW_SHOW);
@@ -162,9 +163,10 @@ int wmain(int argc, wchar_t** argv) {
         frame.my = -1;
         frame.camera = reinterpret_cast<const float*>(matrices);
 
-        if(!repeat)ForceForeground(window);
+        if(!repeat||resume)ForceForeground(window);
         ComPtr<ID3D12Fence> fence;
         if(FAILED(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence))))return 40;
+        int foregroundFrames=0,generatedFrames=0;
         int result = 0;
         for (int i = 0; i < frames; ++i) {
             MSG msg{};
@@ -176,6 +178,7 @@ int wmain(int argc, wchar_t** argv) {
             HRESULT hr = chain->GetBuffer(chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back));
             frame.back=back.Get();
             if (FAILED(hr)) { result = 17; break; }
+            if(resume&&i==3&&host.stats.numFramesToGenerateMax>=3&&host.fg.update(4)!=sl::Result::eOk)return 46;
             if(stress&&i==frames/2){
                 if(host.fg.stop()!=sl::Result::eOk||host.fg.enable()!=sl::Result::eOk)return 44;
             }
@@ -204,11 +207,20 @@ int wmain(int argc, wchar_t** argv) {
                      host.stats.numFramesActuallyPresented,
                      host.stats.numFramesToGenerateMax,
                      static_cast<unsigned long long>(host.stats.estimatedVRAMUsageInBytes));
+            foregroundFrames+=GetForegroundWindow()==window;
+            generatedFrames+=host.stats.numFramesActuallyPresented>1;
             if (host.stats.status != sl::DLSSGStatus::eOk) { result = 21; break; }
         }
         if(stress)fwprintf(stdout,L"stress %ux%u inputFence=%d value=%llu multiplier=%u\n",
             width,height,host.stats.inputsProcessingCompletionFence!=nullptr,
             host.stats.lastPresentInputsProcessingCompletionFenceValue,host.fg.multiplier());
+        if(resume){
+            fwprintf(stdout,L"resume foreground=%d generated=%d/%d\n",foregroundFrames,generatedFrames,frames);
+            if(!generatedFrames)result=49;
+            if(host.fg.stop()!=sl::Result::eOk)return 47;
+            for(int j=0;j<8;++j)
+                if(FAILED(chain->Present(0,DXGI_PRESENT_ALLOW_TEARING)))return 48;
+        }
         if(host.releaseOutput(chain,queue.Get())||chain||host.retirement!=5||host.fg.hasResources())return 43;
         for (auto moduleName : {L"nvngx_dlssg.dll", L"sm86_backend.dll", L"fg_kernels.dll", L"xefg_kernels.dll"}) {
             HMODULE loaded = GetModuleHandleW(moduleName);

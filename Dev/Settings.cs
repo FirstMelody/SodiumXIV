@@ -259,8 +259,9 @@ public sealed partial class Plugin
                 "适当延后过早到达的帧，减少提交间隔波动。可能增加延迟。"]))
                 draft.Cadence=(FrameCadence)cadence;
             Row("帧率策略");
-            int strategy=draft.Adaptive?1:0;
-            if(Segments("strategy",["垂直同步","自适应目标"],ref strategy)){
+            int strategy=draft.Adaptive?1:draft.FollowRefresh?2:0;
+            if(Segments("strategy",["原始帧优先","自适应目标","跟随刷新率"],ref strategy)){
+                draft.FollowRefresh=strategy==2;
                 if(strategy==1){
                     draft.Adaptive=true;
                     draft.Target=Math.Clamp(quality.OutputTarget,60,480);
@@ -272,11 +273,12 @@ public sealed partial class Plugin
             if(draft.Adaptive){
                 FpsSlider("目标提交帧率",ref draft.Target,60,480);
                 if(ImGui.IsItemHovered())ImGui.SetTooltip("按插帧提交比例调整原始帧上限，按实际提交倍率计算。Ctrl + 点击输入数值。");
-            }else{
+            }else if(draft.FollowRefresh){
                 Row("目标刷新率");
                 ImGui.TextColored(Subtle,$"{draft.Target} Hz");
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("以显示器当前刷新率为目标提交，按实际提交倍率调节原始帧上限。G-Sync/FreeSync 由显卡驱动启用，无边框全屏时自动生效。");
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("按刷新率和实测倍率限制原始帧。例如 144 Hz、×4 时约为 36 FPS。");
             }
+            else ImGui.TextWrapped("不按倍率限制原始帧率。手动上限仍生效。");
             bool fsrFlip=draft.Flip&&!draft.Streamline&&!draft.Intel;
             if(fsrFlip){
                 Row("UI 处理");
@@ -313,7 +315,7 @@ public sealed partial class Plugin
         var hint=cap>0?$"当前上限 {cap:0.#} FPS":"仅前台生效";
         int multiplier=draft.Flip&&draft.Streamline?(draft.Multiplier==0?4:draft.Multiplier):
             draft.Flip&&draft.Intel&&gen.Radeon&&gen.XeMfg.Installed?(draft.XeMultiplier==0?4:draft.XeMultiplier):2;
-        if(draft.Limit&&draft.Generation&&multiplier*draft.Original<draft.Target)
+        if((draft.Adaptive||draft.FollowRefresh)&&draft.Limit&&draft.Generation&&multiplier*draft.Original<draft.Target)
             hint=$"手动限制后最高 {multiplier*draft.Original} FPS";
         ImGui.TextColored(Subtle,hint);
         if(draft.Limit){

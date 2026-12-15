@@ -219,11 +219,13 @@ struct Runtime {
         chain.Reset();
         if(!drain(3))return fail(hr);
         retirement=4;
-        auto release=(PFun_slFreeResources*)GetProcAddress(module,"slFreeResources");
-        if(!release)return fail(ERROR_PROC_NOT_FOUND);
-        result=release(sl::kFeatureDLSS_G,sl::ViewportHandle{0});
-        if(result!=sl::Result::eOk)return fail(unsigned(result));
-        fg.released();
+        if(fg.hasResources()){
+            auto release=(PFun_slFreeResources*)GetProcAddress(module,"slFreeResources");
+            if(!release)return fail(ERROR_PROC_NOT_FOUND);
+            result=release(sl::kFeatureDLSS_G,sl::ViewportHandle{0});
+            if(result!=sl::Result::eOk)return fail(unsigned(result));
+            fg.released();
+        }
         stats=sl::DLSSGState{};
         retirement=5;
         return 0;

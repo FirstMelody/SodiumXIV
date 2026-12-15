@@ -92,6 +92,8 @@ class Backend {
     R setMultiplier(unsigned n){
         sl::DLSSGOptions opt{};
         opt.mode=sl::DLSSGMode::eOn;
+        // Keep the viewport alive until the proxy has retired its last Present.
+        opt.flags=sl::DLSSGFlags::eRetainResourcesWhenOff;
         opt.numFramesToGenerate=n-1;
         opt.queueParallelismMode=sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
         opt.enableUserInterfaceRecomposition=sl::eTrue;
@@ -221,12 +223,13 @@ public:
         if (enabled) {
             sl::DLSSGOptions off{};
             off.mode=sl::DLSSGMode::eOff;
+            off.flags=sl::DLSSGFlags::eRetainResourcesWhenOff;
             auto r=configure(viewport,off);
             if(r!=R::eOk)return r;
             latency(sl::ReflexOptions{});
         }
         enabled=false;
-        retained=false;
+        // Only releaseOutput clears retained, after slFreeResources succeeds.
         recorded=false;
         token=nullptr;
         history={};

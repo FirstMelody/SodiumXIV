@@ -105,6 +105,7 @@ public sealed class Configuration : IPluginConfiguration
     public int FsrUi { get; set; } = -1; // Migrate the old shared ProtectHud switch on first read.
     public FrameCadence Cadence { get; set; } = FrameCadence.Balanced;
     public bool StopSlowGeneration { get; set; }
+    public bool FollowRefresh { get; set; }
     public bool AdaptiveOutput { get; set; }
     public int OutputTarget { get; set; } = 144;
     public bool LimitOriginal { get; set; }

@@ -28,9 +28,9 @@ AMD Radeon 的 XeFG 默认使用 Intel 原版 ×2。选择「补帧与 Flip → 
 
 RTX 40 的 DLSS FG 和 CUDA XeFG 均使用 Compatibility/DLSSG 下的第三方兼容包。×2、×3、×4 和自适应共用同一后端，切换倍率不用重启，不回退到官方包。RTX 50 的 DLSS FG 使用官方包，CUDA XeFG 使用第三方兼容包，切换运行库需重启。实际倍率受运行库报告的能力限制。第三方上游仅建议离线使用，尚未在 RTX 40/50 上实机验证。
 
-「帧率策略」的「垂直同步」以显示器当前刷新率为目标，按实际提交倍率换算原始帧上限，不再使用固定的提交帧率。「自适应目标」则按设定的目标提交帧率换算。G-Sync 和 FreeSync 由显卡驱动启用，插件不再使用分层窗口，无边框全屏时输出走独立翻转，不会阻挡可变刷新率。
+「帧率策略」默认选择「原始帧优先」，保留手动限帧，不按补帧倍率压低游戏帧率。「跟随刷新率」按显示器刷新率和实际提交倍率计算输入上限，例如 144 Hz 下 ×4 约为 36 FPS。「自适应目标」按自定义目标计算。升级时保留自定义目标，原先跟随刷新率的配置默认改为原始帧优先。
 
-DLSS FG 和 CUDA XeFG 需要 Flip 和额外的运行库。首次安装按当前选择推荐组件，切换引擎时可在补帧页或「运行库与状态」补装。RTX 50 的 DLSSG 使用官方 NVIDIA Streamline。RTX 20/30/40 的第三方兼容包需手动勾选，上游仅建议离线使用。[运行库与倍率说明](https://github.com/FirstMelody/SodiumXIV/blob/main/Dev/DlssG/README.md)。关闭补帧并保留 Flip 可复用当前输出会话。
+DLSS FG 和 CUDA XeFG 需要 Flip 和额外的运行库。首次安装按当前选择推荐组件，切换引擎时可在补帧页或「运行库与状态」补装。RTX 50 的 DLSSG 使用官方 NVIDIA Streamline。RTX 20/30/40 的第三方兼容包需手动勾选，上游仅建议离线使用。[运行库与倍率说明](https://github.com/FirstMelody/SodiumXIV/blob/main/Dev/DlssG/README.md)。关闭补帧时可保留 Flip。再次开启官方 DLSSG 会等待旧输出退出并重建交换链。
 
 在「补帧与 Flip」页选择引擎和 UI 处理方式，点击「应用」。底图计数表示成功取得 UI 绘制前画面的帧数，无法单独证明遮罩正确。
 

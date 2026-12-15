@@ -7,7 +7,7 @@ internal record struct OutputSettings
 {
     internal bool Streamline,Cuda;
     internal int Multiplier,XeMultiplier,Flow;
-    internal bool Flip,Generation,Intel,Adaptive,Protect,Limit,StopSlow;
+    internal bool Flip,Generation,Intel,Adaptive,FollowRefresh,Protect,Limit,StopSlow;
     internal int Target,Original,UiDetect,FsrUi;
     internal FrameCadence Cadence;
     internal readonly OutputMode Mode=>Flip
@@ -58,7 +58,7 @@ internal record struct OutputSettings
         XeMultiplier=ClampMultiplier(c.XeFgMultiplier),
         Multiplier=ClampMultiplier(c.FgMultiplier),
         Intel=mode is OutputMode.IntelFlip || (mode!=OutputMode.FsrFlip && c.PreferIntel),
-        StopSlow=c.StopSlowGeneration,Cadence=c.Cadence,Adaptive=c.AdaptiveOutput,Protect=c.ProtectHud,Limit=c.LimitOriginal,
+        StopSlow=c.StopSlowGeneration,Cadence=c.Cadence,Adaptive=c.AdaptiveOutput,FollowRefresh=c.FollowRefresh,Protect=c.ProtectHud,Limit=c.LimitOriginal,
         Target=ResolveTarget(c,CachedRefreshTarget()),Original=c.OriginalLimit,UiDetect=Math.Clamp(c.UiDetection,0,2),FsrUi=SavedFsrUi(c)
     };
     internal readonly void Write(Configuration c){
@@ -70,7 +70,7 @@ internal record struct OutputSettings
         c.XeFgMultiplier=ClampMultiplier(XeMultiplier);
         c.FgMultiplier=ClampMultiplier(Multiplier);
         c.StopSlowGeneration=StopSlow;
-        c.Cadence=Cadence;c.AdaptiveOutput=Adaptive;c.ProtectHud=Protect;c.LimitOriginal=Limit;
+        c.Cadence=Cadence;c.AdaptiveOutput=Adaptive;c.FollowRefresh=FollowRefresh&&!Adaptive;c.ProtectHud=Protect;c.LimitOriginal=Limit;
         if(Adaptive)c.OutputTarget=Math.Clamp(Target,60,480);
         c.OriginalLimit=Original;c.UiDetection=UiDetect;c.FsrUi=FsrUi;
     }

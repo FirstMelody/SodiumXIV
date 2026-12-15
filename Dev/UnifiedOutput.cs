@@ -76,6 +76,12 @@ internal sealed unsafe partial class FrameGeneration
             if(retiringStreamline&&!cancelledBeforeChain&&nvTiming!=null&&module!=0){
                 ulong* data=stackalloc ulong[2];
                 nvTiming(0,data);
+                if(data[1]!=0&&pendingMode is OutputMode.DlssFlip or OutputMode.CudaFlip){
+                    pendingMode=null;
+                    pendingTrial=false;
+                    DlssError=$"Streamline 释放失败（阶段 {data[0]}，0x{data[1]:X}），已取消重新启用，请重启游戏";
+                    ComboNote(DlssError);
+                }
                 log($"Streamline 释放 · 阶段 {data[0]}/5 · 结果 0x{data[1]:X} · {elapsed} ms");
             }
             retiringStreamline=cancelledBeforeChain=false;
@@ -199,7 +205,9 @@ internal sealed unsafe partial class FrameGeneration
     private bool WantsCompat(OutputMode mode)=>CompatibleGpu(AdapterName)||IsAdaGaming(AdapterName)||
         (ModernGpu(AdapterName)&&mode==OutputMode.CudaFlip);
     private int cudaFlow=1,sessionFlow=1;
-    private bool CanReuseNv(OutputMode mode)=>DlssActive&&NvMode==mode&&sessionCompat==WantsCompat(mode)&&(!DlssXefg||sessionFlow==cudaFlow);
+    // An official DLSSG proxy that presented plain frames must retire before
+    // reactivation. Keep the bound device, never resume the old proxy queue.
+    private bool CanReuseNv(OutputMode mode)=>DlssActive&&!(SessionFlip&&!sessionCompat&&mode==OutputMode.DlssFlip)&&NvMode==mode&&sessionCompat==WantsCompat(mode)&&(!DlssXefg||sessionFlow==cudaFlow);
     private OutputMode NvMode=>DlssXefg?OutputMode.CudaFlip:OutputMode.DlssFlip;
     private OutputMode checkingMode;
     private delegate* unmanaged<nint,int,int,int> nvOptions;
@@ -516,7 +524,11 @@ internal sealed unsafe partial class FrameGeneration
     private bool TryKeepSwapChain(OutputMode mode){
         if(session==0||engine==0)return false;
         bool plain=mode==OutputMode.Flip;
-        if(!plain&&DlssActive&&!CanReuseNv(mode))return false;
+        if(!plain&&DlssActive&&!CanReuseNv(mode)){
+            if(SessionFlip&&!sessionCompat&&mode==OutputMode.DlssFlip)
+                log("DLSSG 恢复 · 等待旧队列退出，再重建交换链");
+            return false;
+        }
         if(!plain&&IntelActive&&!CanReuseXe)return false;
         if(DlssActive)DlssError="";
         var currentBackend=DlssActive?NvMode:IntelActive?OutputMode.IntelFlip:OutputMode.FsrFlip;
@@ -705,6 +717,7 @@ internal sealed unsafe partial class FrameGeneration
                     -3105=>$"Streamline Reflex 不可用 · {SupportFailure(detail(engine))}",
                     -3106=>$"Streamline 设备绑定失败 0x{detail(engine):X}，重启游戏前请使用其他引擎",
                     -3118=>"Streamline 设备或运行库已改变，请重启游戏",
+                    -3121=>$"DLSSG GPU 围栏等待超时（{detail(engine)} ms）",
                     -3120=>"Streamline 资源未安全释放，请切换其他引擎或重启游戏",
                     -3119=>"旧 Streamline 会话尚未退出，请稍后重试",
                     -3107=>"DLSS FG 交换链创建失败",
@@ -767,6 +780,7 @@ internal sealed unsafe partial class FrameGeneration
                 Rate=$"{(DlssActive?(DlssXefg?"XeFG":"DLSSG")+$" ×{activeMultiplier}":IntelActive?$"XeFG ×{ActiveXe}":"FSR FG")} +{(info[1]-lastGenerated)*k:F0}/s";
                 ComboHud=$"输入 {(submittedInputs+missed)*k:F0}  ·  {Rate}  ·  提交 {(info[2]-lastDisplay)*k:F0}/s";
                 ComboStatus=$"{ComboHud} · 跳过 {missed}";
+                if(Limiter.Current>0)ComboStatus+=$" · 原始帧上限 {Limiter.Current:F1} FPS";
                 if(IntelActive&&(requestedXe>2||requestedXe==0)&&XeFallback.Length>0)ComboStatus+=" · "+XeFallback;
                 if(DlssActive&&StreamlineLimit>0&&requestedMultiplier>StreamlineLimit)
                     ComboStatus+=$" · 请求 ×{requestedMultiplier}，当前后端上限 ×{StreamlineLimit}";

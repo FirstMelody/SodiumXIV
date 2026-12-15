@@ -298,6 +298,18 @@ foreach($backend in 'FsrFlip','IntelFlip','DlssFlip','CudaFlip'){
     $intelActive.SetValue($probe,($backend -eq 'IntelFlip'))
     $type.GetField('DlssActive',$flags).SetValue($probe,($backend -in 'DlssFlip','CudaFlip'))
     $type.GetField('DlssXefg',$flags).SetValue($probe,($backend -eq 'CudaFlip'))
+    if($backend -eq 'DlssFlip'){
+        $type.GetField('AdapterName',$flags).SetValue($probe,'GeForce RTX 5080')
+        $request.Invoke($probe,@([Enum]::Parse($modes,'Flip'),$false))
+        $apply.Invoke($probe,@())
+        if(!$type.GetProperty('SessionFlip',$flags).GetValue($probe)){throw 'Lost plain Flip'}
+        if($type.GetMethod('CanReuseNv',$flags).Invoke($probe,@($dlssMode))){throw 'Reused paused official DLSSG queue'}
+        $type.GetMethod('ToggleOutput',$flags).Invoke($probe,@($false,$false))
+        $type.GetField('session',$flags).SetValue($probe,[IntPtr]::Zero)
+        $type.GetField('engine',$flags).SetValue($probe,[IntPtr]::Zero)
+        $probe.Dispose()
+        continue
+    }
     foreach($name in 'Flip',$backend,'Flip',$backend){
         $request.Invoke($probe,@([Enum]::Parse($modes,$name),$false))
         $apply.Invoke($probe,@())
@@ -317,7 +329,7 @@ foreach($backend in 'FsrFlip','IntelFlip','DlssFlip','CudaFlip'){
     $type.GetField('session',$flags).SetValue($probe,[IntPtr]::Zero)
     $probe.Dispose()
 }
-'PASS: applying Flip preserves all four live backend sessions'
+'PASS: Flip remains active, official DLSSG requires a fresh proxy on resume'
 $world=$type.GetMethod("UpdateGameplay",$flags)
 $track=$type.GetMethod('TrackDeficit',$flags)
 $behind=$type.GetProperty('GenerationBehind',$flags)
@@ -613,6 +625,15 @@ function Assert-FrameCap([bool]$generating,[double]$expected){
 }
 try{
     Assert-FrameCap $true 0
+    $settings.AdaptiveOutput=$false
+    $settings.LimitOriginal=$false
+    $window.Invoke($limiter,@([long]80,[long]320,[int]0))
+    Assert-FrameCap $true 0
+    $settings.FollowRefresh=$true
+    Assert-FrameCap $true 36
+    $settings.FollowRefresh=$false
+    $limiterType.GetMethod('ResetSample',$flags).Invoke($limiter,@())
+    'PASS: 144 Hz x4 only caps at 36 when explicitly requested'
     $settings.AdaptiveOutput=$true
     $settings.OutputTarget=144
     Assert-FrameCap $true 0

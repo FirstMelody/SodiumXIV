@@ -1224,7 +1224,12 @@ struct Engine {
 #endif
         if(retire->GetCompletedValue()<retireValue){
             CHECK(retire->SetEventOnCompletion(retireValue,completed));
-            if(WaitForSingleObject(completed,500)!=WAIT_OBJECT_0||retire->GetCompletedValue()<retireValue)return -__LINE__;
+            DWORD waited=WaitForSingleObject(completed,500);
+            if(retire->GetCompletedValue()<retireValue){
+                if(useNv&&waited==WAIT_TIMEOUT){error=500;return -3121;}
+                return -__LINE__;
+            }
+            if(retire->GetCompletedValue()==UINT64_MAX)CHECK(b->GetDeviceRemovedReason());
         }
 #ifdef SODIUM_DLSSG
         if(useNv&&!plainOutput){
