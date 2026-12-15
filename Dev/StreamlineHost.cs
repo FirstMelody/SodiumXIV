@@ -9,6 +9,7 @@ internal sealed unsafe partial class FrameGeneration
     private const string OwnerKey="SodiumXIV.SM86.NativeBridge.v1";
     private const string HostDigestKey="SodiumXIV.Streamline.HostDigest.v1";
     private const string WorkerKey="SodiumXIV.Streamline.Retirement.v1";
+    private const int HostWaitLimitMs=15000;
     private delegate* unmanaged<int> hostBusy;
     private long hostWaitingSince;
 
@@ -57,7 +58,7 @@ internal sealed unsafe partial class FrameGeneration
             hostWaitingSince=now;
             ComboNote("正在等待上一版 Streamline 会话退出");
         }
-        if(now-hostWaitingSince<15000)return false;
+        if(now-hostWaitingSince<HostWaitLimitMs)return false;
         throw new IOException("Streamline 旧会话未退出，已取消启动，请重启游戏");
     }
 

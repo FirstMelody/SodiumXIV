@@ -30,4 +30,8 @@ try {
     if ($LASTEXITCODE) { throw 'Probe failed' }
     .\Probe.exe --host
     if ($LASTEXITCODE) { throw 'Host test failed' }
+    if(Test-Path -LiteralPath (Join-Path $root 'FsrCheck\SodiumStreamlineHost.dll')){
+        .\Probe.exe --resident
+        if ($LASTEXITCODE) { throw 'Resident host admission test failed' }
+    }
 } finally { Pop-Location }

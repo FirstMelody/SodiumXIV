@@ -88,13 +88,31 @@ int main(int argc,char** argv) {
         printf("camera accepted=%d near=%g far=%g\n",int(ok),c.cameraNear,c.cameraFar);
         return ok?0:10;
     }
-    if(argc==2 && !strcmp(argv[1],"--host")){
+    if(argc==2 && (!strcmp(argv[1],"--host")||!strcmp(argv[1],"--resident"))){
         ComPtr<IDXGIFactory1> factory;
         if(FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))return 7;
         ComPtr<IDXGIAdapter1> adapter;
         for(UINT i=0;SUCCEEDED(factory->EnumAdapters1(i,adapter.ReleaseAndGetAddressOf()));i++){
             DXGI_ADAPTER_DESC1 desc{};
             if(FAILED(adapter->GetDesc1(&desc))||desc.VendorId!=0x10de)continue;
+            if(!strcmp(argv[1],"--resident")){
+                auto folder=std::filesystem::current_path();
+                auto library=LoadLibraryW((folder.parent_path()/L"FsrCheck"/L"SodiumStreamlineHost.dll").c_str());
+                auto api=sodium::queryHost(library);
+                if(!api)return 11;
+                int previous{};
+                for(int pass=0;pass<3;++pass){
+                    if(api->acquire()!=0)return 12;
+                    ComPtr<ID3D12Device> device;
+                    UINT detail{};
+                    int result=api->open((folder/L"sl.interposer.dll").c_str(),desc.AdapterLuid,2,0x408,device.GetAddressOf(),&detail);
+                    api->release();
+                    printf("Resident admission %d: %d (SDK %u)\n",pass,result,detail);
+                    if((result&&result!=-3104&&result!=-3105)||(pass&&previous!=result)||api->busy())return 13;
+                    previous=result;
+                }
+                return 0;
+            }
             sodium::Runtime host;
             int rc=host.open((std::filesystem::current_path()/L"sl.interposer.dll").c_str(),desc.AdapterLuid);
             printf("Sodium host admission %d\n",rc);

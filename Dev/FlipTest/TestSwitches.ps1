@@ -15,6 +15,8 @@ foreach($model in 'NVIDIA GeForce RTX 4090','NVIDIA GeForce RTX 5090','NVIDIA RT
     if($route.Invoke($null,@($model))){throw "Wrong SM86 route $model"}
 }
 'PASS: native and compatibility runtime isolation'
+& (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File "$PSScriptRoot/../DlssG/TestReload.ps1"
+if($LASTEXITCODE){throw 'Streamline reload test failed'}
 $expand=$type.GetMethod('ExpandCameraView',$static)
 $raw=[Numerics.Matrix4x4]::new(0,-0.70710665,0.7071067,4.5904e-41,0,0.70710665,0.7071067,7.64e-43,-0.9999999,0,0,0,111.22406,-155.8779,125.50266,0)
 $view=$expand.Invoke($null,@($raw))
@@ -503,6 +505,25 @@ foreach($cancelled in $false,$true){
     }finally{$next.Dispose();$done.Dispose()}
 }
 'PASS: Streamline worker ownership crosses plugin disposal without blocking the window pump'
+$stalled=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+$done=[Threading.ManualResetEvent]::new($false)
+try{
+    $worker.SetValue($stalled,$done.SafeWaitHandle)
+    $started.SetValue($stalled,[Environment]::TickCount64-16000L)
+    $type.GetField('retiringStreamline',$flags).SetValue($stalled,$true)
+    $type.GetField('pendingMode',$flags).SetValue($stalled,[Enum]::Parse($modes,'CudaFlip'))
+    $apply.Invoke($stalled,@())
+    if($type.GetProperty('Changing',$flags).GetValue($stalled) -or !$worker.GetValue($stalled) -or
+       $actualMode.GetValue($stalled).ToString() -ne 'Native' -or !$type.GetProperty('DlssError',$flags).GetValue($stalled)){
+        throw 'Stalled Streamline worker was dropped or a restart was attempted'
+    }
+}finally{
+    [void]$done.Set()
+    $apply.Invoke($stalled,@())
+    $done.Dispose()
+    $stalled.Dispose()
+}
+'PASS: bounded Streamline restart preserves the stalled worker and native output'
 foreach($timeout in $false,$true){
     $done=[Threading.ManualResetEvent]::new($false)
     try{

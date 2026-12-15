@@ -61,13 +61,13 @@ Dalamud 的提交标记放在主视口 ImGui 帧末，覆盖该标记前的背�
 
 ## 构建
 
-在 Windows x64 使用 .NET 10、Dalamud API 15、Visual Studio C++ Build Tools 和 PowerShell 7。进入 Dev 目录，依次运行 Xe/Prepare.ps1、FsrCheck/Test-Fsr.ps1、FsrCheck/BuildBridge.cmd、DlssG/Native/Build.ps1 和 Pack.ps1。按本机环境调整脚本中的代理和 SDK 路径。运行 FlipTest/TestSwitches.ps1 检查打包产物。在仓库根目录运行 `dotnet run --project tests/CoreTests.csproj -c Release` 可检查性能统计、回调和日志。
+在 Windows x64 使用 .NET 10、Dalamud API 15、Visual Studio C++ Build Tools 和 PowerShell 7。进入 Dev 目录，依次运行 `Xe/Prepare.ps1`、`FsrCheck/Test-Fsr.ps1`、`DlssG/Test.ps1 -HeadersOnly`、`FsrCheck/BuildBridge.cmd build-only dlssg`、`DlssG/Native/Build.ps1` 和 `Pack.ps1`。按本机环境调整脚本中的代理和 SDK 路径。运行 `FlipTest/TestSwitches.ps1` 检查打包产物和[驻留宿主热重载](Dev/DlssG/README.md#插件热重载)。在仓库根目录运行 `dotnet run --project tests/CoreTests.csproj -c Release` 可检查性能统计、回调和日志。
 
 UI 回归：在仓库根运行 `dotnet run --project tests/ImGui/ImGui.csproj -c Release` 检查帧末提交顺序，使用其他 SDK 目录时指定 `-p:DalamudDir=路径`。准备好原生依赖后运行 `Dev\FsrCheck\TestCombo.cmd ui-state` 检查状态恢复和 Alpha，再进入 `Dev\obj\FsrCheck` 运行 `Combo.exe protect`、`Combo.exe candidate`、`Combo.exe offscreen`，使用 `protect-intel` 和 `offscreen-intel` 检查 Intel 后端。`layers-probe`、`layers-native` 和 `layers-limited` 需要另外配置相应的 ReShade 测试环境。测试程序会主动读回像素做断言，插件运行时不做同步回读。
 
 ## 自动构建与发布
 
-推送 main、提出 PR 或手动运行 [Build and release](https://github.com/FirstMelody/SodiumXIV/actions/workflows/build-release.yml) 时，工作流会校验 Dalamud 和 SDK 依赖，编译托管插件及三个原生桥接库，运行离线回归，上传 `SodiumXIV.zip` 和候选 `repo.json`。实际 GPU 插帧与游戏内切换仍需本地验证。
+推送 main、提出 PR 或手动运行 [Build and release](https://github.com/FirstMelody/SodiumXIV/actions/workflows/build-release.yml) 时，工作流会校验 Dalamud 和 SDK 依赖，编译托管插件、三个原生桥接库和常驻 Streamline 宿主，运行离线回归，上传 `SodiumXIV.zip` 和候选 `repo.json`。实际 GPU 插帧与游戏内切换仍需本地验证。
 
 ## 来源
 

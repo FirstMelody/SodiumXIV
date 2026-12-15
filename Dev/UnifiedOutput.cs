@@ -73,7 +73,7 @@ internal sealed unsafe partial class FrameGeneration
         var elapsed=Environment.TickCount64-retirementStarted;
         uint result=retiringWorker.IsInvalid?uint.MaxValue:WaitForSingleObject(retiringWorker,0);
         if(result==0){
-            if(retiringStreamline&&!cancelledBeforeChain&&nvTiming!=null&&module!=0){
+            if(retiringStreamline&&!cancelledBeforeChain&&hostBusy!=null&&nvTiming!=null&&module!=0){
                 ulong* data=stackalloc ulong[2];
                 nvTiming(0,data);
                 if(data[1]!=0&&pendingMode is OutputMode.DlssFlip or OutputMode.CudaFlip){
@@ -103,9 +103,18 @@ internal sealed unsafe partial class FrameGeneration
             return true;
         }
         if(result==258&&retiringStreamline){
+            if(elapsed>=HostWaitLimitMs&&pendingMode is OutputMode.DlssFlip or OutputMode.CudaFlip){
+                pendingMode=null;
+                pendingTrial=false;
+                retirementWarned=true;
+                FinishFlipCheck(true);
+                DlssError="Streamline 旧线程未退出，已取消恢复并保留游戏原生输出，请重启游戏";
+                ComboNote(DlssError);
+                return true;
+            }
             if(elapsed>=3000&&!retirementWarned){
                 retirementWarned=true;
-                if(nvTiming!=null&&module!=0){
+                if(hostBusy!=null&&nvTiming!=null&&module!=0){
                     ulong* data=stackalloc ulong[2];
                     nvTiming(0,data);
                     log($"Streamline 释放等待 · 阶段 {data[0]}/5 · 结果 0x{data[1]:X}");
