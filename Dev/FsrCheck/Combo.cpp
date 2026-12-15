@@ -516,7 +516,7 @@ int main(int argc,char** argv){
                     // Drop a pair of HUD captures mid-session to exercise XeFG
                     // recovery with no stale tags and no swap-chain rebuild.
                     const bool missing=fx&&e->useIntel&&cycle==0&&(i==100||i==101);
-                    if(protect)protectCapture(e,1);
+                    if(protect||offscreen)protectCapture(e,1);
                     if(candidate){
                         protectCapture(e,1);
                         if(differenceScene(e,v.Get()))return 172;
@@ -528,9 +528,12 @@ int main(int argc,char** argv){
                     }else if(!missing&&!(protect&&accepted>=70&&accepted<75)&&(dualTest?!(cycle==1&&i>=100&&i<120):(glass||offscreen||bench||cycle!=1))){
                         if(offscreen){
                             ctx->ClearRenderTargetView(sceneView.Get(),bg);
-                            if(saveOffscreen(e,v.Get())!=-8||saveOffscreen(e,sceneColor.Get())!=1)return 110;
+                            if(saveOffscreen(e,v.Get())!=-8)return 110;
+                            int result=saveOffscreen(e,sceneColor.Get());
+                            if(result!=1&&(result!=-11||saved))return 110;
+                            if(!accepted&&result!=-11)return 181;
                         }else if(e->saveScene(sc.Get())!=1)return 17;
-                        saved++;
+                        if(e->gotScene)saved++;
                     }
                     if(dualTest||glass||offscreen||hudProbe||cadenceTest||cycle!=1){
                         if(!hudProbe||cycle!=1)lastBadge=i;
@@ -582,7 +585,7 @@ int main(int argc,char** argv){
                             ctx1->ClearView(color.Get(),fringe,&edge,1);
                             if(finishHud(e,sc.Get(),cycle!=1)!=1)return 122;
                         }
-                        if(offscreen&&finishHud(e,sc.Get())!=1)return 111;
+                        if(offscreen&&finishHud(e,sc.Get())!=int(saved!=0))return 111;
                     }
                     if(fx){
                         if(!e->beginLayers(sc.Get(),false,true))return 102;
@@ -598,6 +601,7 @@ int main(int argc,char** argv){
                     }
                     if(e->enqueue(sc.Get())!=1)return 18;
                     if(candidate&&e->queuedPlain)passed++;
+                    if(offscreen&&e->queuedPlain!=(saved<8))return 182;
                     if(protect){
                         if(e->queuedPlain!=(accepted>=70&&accepted<82))return 163;
                         if(e->queuedPlain)passed++;
@@ -652,11 +656,14 @@ int main(int argc,char** argv){
             while((e->busy||e->rendering)&&!e->fault)Sleep(1);
             CloseHandle(timer);
             if(!accepted)return 38;
-            if(offscreen)printf("Offscreen %s %d/%d\n",cycle?"BGRA":"RGBA",saved,accepted);
+            if(offscreen){
+                printf("Offscreen %s %d/%d\n",cycle?"BGRA":"RGBA",saved,accepted);
+                if(saved<accepted-10||saved==accepted)return 183;
+            }
             if(e->useIntel){
                 printf("XeFG paired %u/%d, composition %d, rejected %d\n",
                        e->intel.pairedInputs,saved,int(e->intel.composing),int(e->intel.rejectedUi.load()));
-                if(e->intel.pairedInputs!=UINT(saved-(protect?7:0)))return 126;
+                if(e->intel.pairedInputs!=UINT(saved-(protect||offscreen?7:0)))return 126;
                 if(e->intel.canCompose()&&e->intel.composing!=e->isolated)return 164;
             }
             if(protect&&passed!=12)return 165;

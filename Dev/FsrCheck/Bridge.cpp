@@ -354,6 +354,7 @@ struct Engine {
     UINT rw{},rh{};
     float jx{},jy{},mx{},my{};
     HudResolve hud;
+    std::atomic<DXGI_FORMAT> hudRequest{DXGI_FORMAT_UNKNOWN};
     ComPtr<ID3D11Texture2D> offscreen;
     bool resolved{};
     bool acrylicEdges{};
@@ -859,7 +860,6 @@ struct Engine {
         if(!ready)return -1;
         if(gotScene)return -2;
         if(!color)return -3;
-        sceneSource=color;
         D3D11_TEXTURE2D_DESC d{};color->GetDesc(&d);
         if(d.Width!=W||d.Height!=H||d.ArraySize!=1||d.MipLevels!=1||d.SampleDesc.Count!=1)return -4;
         ComPtr<ID3D11Device> dev;color->GetDevice(&dev);
@@ -874,7 +874,15 @@ struct Engine {
         case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:fmt=DXGI_FORMAT_B8G8R8A8_UNORM;break;
         default:return -8;
         }
-        if(!hud.prepare(a.Get(),input,unified?work:nullptr,fmt))return -9;
+        if(hudRequest.load()!=DXGI_FORMAT_UNKNOWN)return -11;
+        if(!hud.shader)return -9;
+        if(hud.format!=fmt){
+            hudRequest=fmt;
+            SetEvent(wake);
+            return -11;
+        }
+        if(!hud.lists[0])return -9;
+        sceneSource=color;
         offscreen=color;
         ctx->CopyResource(hud.pre.Get(),color);
         gotScene=true;
@@ -1497,6 +1505,11 @@ struct Engine {
             if(useNv){cleanup();phase=6;return;}
         }else {phase=2;initialized=true;}
         while(true){
+            const auto requested=hudRequest.load();
+            if(requested!=DXGI_FORMAT_UNKNOWN&&!stopping){
+                hud.prepare(a.Get(),input,unified?work:nullptr,requested);
+                hudRequest=DXGI_FORMAT_UNKNOWN;
+            }
             if(busy){
                 try{rc=generate();}catch(...){rc=-__LINE__;}
                 if(unified){
