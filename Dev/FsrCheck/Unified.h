@@ -138,6 +138,11 @@ API int dlssgHostBusy(){
     auto api=streamline.load();
     return api&&api->busy();
 }
+API void nvReadyTiming(Engine* e,UINT64* out){
+    if(!e||!out)return;
+    out[0]=e->nvProducerWait.exchange(0,std::memory_order_relaxed);
+    out[1]=e->nvCopyWait.exchange(0,std::memory_order_relaxed);
+}
 API void nvTiming(Engine* e,UINT64* out){
     if(!out)return;
     if(!e){

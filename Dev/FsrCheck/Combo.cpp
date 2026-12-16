@@ -177,6 +177,86 @@ int main(int argc,char** argv){
     ComPtr<ID3D11DeviceContext1> ctx1;CHECK(ctx.As(&ctx1));
     ComPtr<ID3D11RenderTargetView> color,motion;
     CHECK(a->CreateRenderTargetView(back.Get(),nullptr,&color));
+    if(argc>1&&std::string_view(argv[1])=="sync-cost"){
+        Engine sync;
+        ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> gpu;
+        CHECK(a.As(&dx));CHECK(dx->GetAdapter(&gpu));
+        CHECK(D3D12CreateDevice(gpu.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&sync.b)));
+        ComPtr<ID3D11Device5> dev;CHECK(a.As(&dev));CHECK(ctx.As(&sync.ctx));
+        D3D12_COMMAND_QUEUE_DESC q{};
+        CHECK(sync.b->CreateCommandQueue(&q,IID_PPV_ARGS(&sync.queue)));
+        CHECK(sync.b->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&sync.fence)));
+        CHECK(sync.b->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&sync.displayFence)));
+        HANDLE handle{};
+        CHECK(sync.b->CreateSharedHandle(sync.fence.Get(),nullptr,GENERIC_ALL,nullptr,&handle));
+        CHECK(dev->OpenSharedFence(handle,IID_PPV_ARGS(&sync.sharedFence)));CloseHandle(handle);
+        back->GetDesc(&td);td.MiscFlags=D3D11_RESOURCE_MISC_SHARED_NTHANDLE|D3D11_RESOURCE_MISC_SHARED;
+        td.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
+        ComPtr<ID3D11Texture2D> image;CHECK(a->CreateTexture2D(&td,nullptr,&image));
+        ComPtr<IDXGIResource1> resource;CHECK(image.As(&resource));
+        CHECK(resource->CreateSharedHandle(nullptr,DXGI_SHARED_RESOURCE_READ|DXGI_SHARED_RESOURCE_WRITE,nullptr,&handle));
+        ComPtr<ID3D12Resource> source,out;
+        CHECK(sync.b->OpenSharedHandle(handle,IID_PPV_ARGS(&source)));CloseHandle(handle);
+        D3D12_HEAP_PROPERTIES heap{};heap.Type=D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC desc{};desc.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;
+        desc.Width=256;desc.Height=desc.DepthOrArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+        desc.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        CHECK(sync.b->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&out)));
+        CHECK(sync.b->CreateCommandAllocator(q.Type,IID_PPV_ARGS(&sync.allocators[0])));
+        CHECK(sync.b->CreateCommandList(0,q.Type,sync.allocators[0].Get(),nullptr,IID_PPV_ARGS(&sync.cmd)));
+        heap.Type=D3D12_HEAP_TYPE_DEFAULT;
+        auto full=source->GetDesc();full.Flags=D3D12_RESOURCE_FLAG_NONE;
+        ComPtr<ID3D12Resource> local;
+        CHECK(sync.b->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&full,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&local)));
+        CHECK(sync.cmd->Close());
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Transition={local.Get(),0,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COPY_SOURCE};
+        D3D12_TEXTURE_COPY_LOCATION dst{},src{};
+        dst.pResource=out.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint.Footprint={td.Format,1,1,1,256};
+        src.pResource=local.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        D3D12_BOX pixel{0,0,0,1,1,1};
+
+        ID3D12CommandList* lists[]={sync.cmd.Get()};
+        void* mapped{};CHECK(out->Map(0,nullptr,&mapped));
+        double producer[2]{},copy[2]{};
+        for(UINT i=1;i<=1200;i++){
+            heartbeat=GetTickCount64();tick=i;
+            int mode=(i/50)%2;
+            const float clear[]={0,0,0,1};ctx->ClearRenderTargetView(color.Get(),clear);
+            ctx->CopyResource(image.Get(),back.Get());
+            D3D11_BOX box{0,0,0,1,1,1};ctx->UpdateSubresource(image.Get(),0,&box,&i,4,0);
+            CHECK(sync.ctx->Signal(sync.sharedFence.Get(),i));ctx->Flush();
+            auto start=steady_clock::now();
+            CHECK(sync.allocators[0]->Reset());
+            CHECK(sync.cmd->Reset(sync.allocators[0].Get(),nullptr));
+            sync.cmd->CopyResource(local.Get(),source.Get());
+            sync.cmd->ResourceBarrier(1,&barrier);
+            sync.cmd->CopyTextureRegion(&dst,0,0,0,&src,&pixel);
+            std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
+            sync.cmd->ResourceBarrier(1,&barrier);
+            std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
+            if(mode&&sync.fence->GetCompletedValue()<i){
+                if(sync.queueInputCopy(i,sync.allocators[0].Get()))return 166;
+            }
+            if(sync.awaitInput(sync.fence.Get(),i))return 163;
+            auto midpoint=steady_clock::now();
+            CHECK(sync.cmd->Close());
+            if(!mode)CHECK(sync.queue->Wait(sync.fence.Get(),i));
+            sync.queue->ExecuteCommandLists(1,lists);
+            CHECK(sync.queue->Signal(sync.displayFence.Get(),i));
+            if(sync.awaitInput(sync.displayFence.Get(),i))return 164;
+            auto end=steady_clock::now();
+            if(*static_cast<volatile UINT*>(mapped)!=i)return 165;
+            if(i>200){
+                producer[mode]+=duration<double,std::micro>(midpoint-start).count();
+                copy[mode]+=duration<double,std::micro>(end-midpoint).count();
+            }
+        }
+        out->Unmap(0,nullptr);
+        for(int k=0;k<2;k++)printf("PASS %s producer %.2f copy %.2f us, 500 verified frames\n",k?"overlap":"serial",producer[k]/500,copy[k]/500);
+        return 0;
+    }
     if(argc>1&&std::string_view(argv[1])=="ui-state"){
         {
             Engine sync;

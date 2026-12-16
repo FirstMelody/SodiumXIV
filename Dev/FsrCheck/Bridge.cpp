@@ -120,6 +120,18 @@ struct Engine {
     bool nvCancelled(){return InterlockedCompareExchange(&nvOpening,0,0)==2;}
     std::atomic<unsigned> nvInitMs{},nvBindMs{};
     std::atomic<UINT64> nvPresentUs{},nvWaitUs{},nvSamples{},nvEarly{};
+    // Each packed total has its own sample count so a poll mid-frame
+    // cannot divide a wait by the number of presents from another interval.
+    std::atomic<UINT64> nvProducerWait{},nvCopyWait{};
+    int timedReady(ID3D12Fence* source,UINT64 value,std::atomic<UINT64>& total){
+        const auto start=steady_clock::now();
+        int rc=awaitInput(source,value);
+        if(!rc){
+            auto us=duration_cast<microseconds>(steady_clock::now()-start).count();
+            total.fetch_add((UINT64(us)<<20)+1,std::memory_order_relaxed);
+        }
+        return rc;
+    }
     UINT64 lastInputValue{};
     ID3D12Fence* lastInputFence{};
     bool quarantine{};
@@ -1211,6 +1223,16 @@ struct Engine {
         if(value==UINT64_MAX){error=b->GetDeviceRemovedReason();return -3121;}
         return 0;
     }
+    // Schedule the copy behind the producer before sleeping on the CPU.
+    // Only reset the list here. Its allocator lives until the final frame fence.
+    int queueInputCopy(UINT64 target,ID3D12CommandAllocator* allocator){
+        CHECK(cmd->Close());
+        CHECK(queue->Wait(fence.Get(),target));
+        ID3D12CommandList* copy[]={cmd.Get()};
+        queue->ExecuteCommandLists(1,copy);
+        CHECK(cmd->Reset(allocator,nullptr));
+        return 0;
+    }
     int presentUnified(UINT64 frame,bool cleanBack,float delta,bool cut, Snapshot* snapshot=nullptr){
         ComPtr<ID3D12Resource> back;
         CHECK(chain->GetBuffer(chain->GetCurrentBackBufferIndex(),IID_PPV_ARGS(&back)));
@@ -1223,7 +1245,10 @@ struct Engine {
 #ifdef SODIUM_DLSSG
         if(useNv && !plainOutput){
             if(!snapshot)return -3108;
-            if(int rc=awaitInput(fence.Get(),frame*2-1))return rc;
+            if(fence->GetCompletedValue()<frame*2-1){
+                if(int rc=queueInputCopy(frame*2-1,allocators[frame%3].Get()))return rc;
+            }
+            if(int rc=timedReady(fence.Get(),frame*2-1,nvProducerWait))return rc;
             auto& s=*snapshot;
             sodium::Frame f{this->work[1].shared.Get(),this->work[2].shared.Get(),
                 this->work[5].shared.Get(),this->work[3].shared.Get(),back.Get(),
@@ -1239,8 +1264,9 @@ struct Engine {
         markTime(0);
 #endif
         if(useNv){
-            // Wait on the GPU timeline, after the producer flushed the shared signal.
-            CHECK(queue->Wait(fence.Get(),frame*2-1));
+            // Plain output has no tag-time readiness check. Active FG already
+            // queued the dependency or observed the completed producer fence.
+            if(plainOutput)CHECK(queue->Wait(fence.Get(),frame*2-1));
         }else if(fence->GetCompletedValue()<frame*2-1){
             CHECK(fence->SetEventOnCompletion(frame*2-1,completed));
             if(WaitForSingleObject(completed,500)!=WAIT_OBJECT_0)return -__LINE__;
@@ -1256,7 +1282,7 @@ struct Engine {
             // Do not let the proxy present the previous contents of this
             // back buffer before the copy of this frame has completed.
             CHECK(queue->Signal(displayFence.Get(),frame*2-1));
-            if(int rc=awaitInput(displayFence.Get(),frame*2-1))return rc;
+            if(int rc=timedReady(displayFence.Get(),frame*2-1,nvCopyWait))return rc;
         }
 #endif
         phase=4;

@@ -266,7 +266,7 @@ internal sealed unsafe partial class FrameGeneration
     internal bool KeepsFlip(OutputMode mode)=>mode==OutputMode.Flip&&session!=0&&engine!=0&&(Combined||Flip);
     internal string DlssError {get;private set;}="";
     private bool retiringStreamline,cancelledBeforeChain;
-    private delegate* unmanaged<nint,ulong*,void> nvTiming;
+    private delegate* unmanaged<nint,ulong*,void> nvTiming,nvReadyTiming;
     private delegate* unmanaged<nint,uint*,int> nvStartup;
     private long nvStarted;
     private void CheckDlss(OutputMode mode){
@@ -429,7 +429,14 @@ internal sealed unsafe partial class FrameGeneration
             StreamlineLimit=(int)data[4];
             if(data[0]>0){
                 double scale=0.001/data[0];
-                ScheduleStats=$"{ScheduleLabel} · 入队至输入可复用 {latency} · Present {data[1]*scale:F2} ms · 等待 {data[2]*scale:F2} ms · SDK 围栏 {data[3]}/{data[0]}\n跳过 {missed} 帧 · 队列忙 {busySkips} · 锁竞争 {locked} · 缺少输入 {missing}";
+                string ready="";
+                if(nvReadyTiming!=null){
+                    static string Mean(ulong packed)=>(packed&0xfffff)==0?"--":$"{(packed>>20)/(1000.0*(packed&0xfffff)):F3}";
+                    ulong* waits=stackalloc ulong[2];
+                    nvReadyTiming(engine,waits);
+                    ready=$" · 输入等待 {Mean(waits[0])} ms · 复制等待 {Mean(waits[1])} ms";
+                }
+                ScheduleStats=$"{ScheduleLabel} · 入队至输入可复用 {latency} · Present {data[1]*scale:F2} ms · 等待 {data[2]*scale:F2} ms · SDK 围栏 {data[3]}/{data[0]}{ready}\n跳过 {missed} 帧 · 队列忙 {busySkips} · 锁竞争 {locked} · 缺少输入 {missing}";
             }
         }
         busySkips=0;
@@ -549,6 +556,8 @@ internal sealed unsafe partial class FrameGeneration
         if(NativeLibrary.TryGetExport(module,"uiSetMode",out var mode))uiSetMode=(delegate* unmanaged<int,void>)mode;
         if(NativeLibrary.TryGetExport(module,"uiStatus",out var state))uiStatus=(delegate* unmanaged<nint,int>)state;
         if(NativeLibrary.TryGetExport(module,"uiSamples",out var samples))uiSamples=(delegate* unmanaged<nint,ulong>)samples;
+        nvReadyTiming=NativeLibrary.TryGetExport(module,"nvReadyTiming",out var readyTiming)
+            ?(delegate* unmanaged<nint,ulong*,void>)readyTiming:null;
         if(NativeLibrary.TryGetExport(module,"nvTiming",out var timing))nvTiming=(delegate* unmanaged<nint,ulong*,void>)timing;
         if(NativeLibrary.TryGetExport(module,"nvStartup",out var startup))nvStartup=(delegate* unmanaged<nint,uint*,int>)startup;
         if(NativeLibrary.TryGetExport(module,"unifiedOpenXe",out var xeOpen)&&NativeLibrary.TryGetExport(module,"xeOptions",out var xeSet)){
