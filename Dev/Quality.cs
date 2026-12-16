@@ -162,12 +162,11 @@ public sealed partial class Plugin
             Row("渲染比例");
             float percent=mode switch{1=>100f,2=>66.7f,3=>58f,4=>50f,5=>33.3f,_=>scale};
             ImGui.SetNextItemWidth(-1);
-            if(ImGui.SliderFloat("##scale",ref percent,33,100,mode==0?"跟随游戏":"%.1f%%",ImGuiSliderFlags.AlwaysClamp)){
+            if(ValueSlider("##scale",ref percent,33,100,mode==0?"跟随游戏":$"{percent:F1}%")){
                 scale=Math.Clamp(percent,33,100);
                 if(mode!=6)fixedScale=true;
                 mode=6;
             }
-            if(ImGui.IsItemHovered())ImGui.SetTooltip("拖动即切换到自定义。Ctrl + 点击可直接输入百分比。");
             if(mode!=0){
                 Row("动态分辨率");
                 Switch("锁定比例",ref fixedScale);
@@ -181,7 +180,7 @@ public sealed partial class Plugin
             if(nrPage)return;
             Row("CAS 锐化");
             ImGui.SetNextItemWidth(-1);
-            ImGui.SliderFloat("##cas",ref sharp,0,100,"%.0f%%",ImGuiSliderFlags.AlwaysClamp);
+            ValueSlider("##cas",ref sharp,0,100,$"{sharp:F0}%");
         }
         else if(gen.AdapterReady)ImGui.TextWrapped(!gen.Rtx?"当前显卡使用 XeSS，渲染尺寸跟随游戏。":"此客户端无法调整 DLSS 参数。");
     }
@@ -203,7 +202,7 @@ public sealed partial class Plugin
             ImGui.TextWrapped(gen.XeStatus);
             if(ImGui.SmallButton("重新检测输入"))gen.RetryXe();
         }
-        if(gen.Rtx)DrawNeuralRendering();
+
         if(pacing!=null){
             Section("低延迟");
             Switch("输入前等待",ref earlyWait);
@@ -237,6 +236,20 @@ public sealed partial class Plugin
         if(qualityInfo.Length>0&&qualityInfo!="已保存")ImGui.TextWrapped(qualityInfo);
         ImGui.Spacing();
         ImGui.TextColored(Subtle,"当前    "+hudScale+"    ·    "+hudReflex);
+        if(gen.Rtx){
+            Section("神经渲染");
+            if(standalone!=null)DrawStandaloneSwitch();
+            else if(nrProvider!=0)DrawNrMaster();
+            else {
+                bool unavailable=false;
+                ImGui.BeginDisabled();
+                Switch("DLSS NR",ref unavailable);
+                ImGui.EndDisabled();
+                if(standaloneError.Length!=0)ImGui.TextWrapped(standaloneError+"。请重启游戏后再试。");
+                else ImGui.TextColored(Subtle,File.Exists(Path.Combine(qualityDir,"SodiumNR","standalone.enabled"))
+                    ?"等待游戏加载 DLSS，请确认游戏内已启用 DLSS":"未检测到 NR 运行库");
+            }
+        }
     }
     private void DrawRenderDetails()
     {

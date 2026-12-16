@@ -134,6 +134,8 @@ internal sealed unsafe class StandaloneBridge : IDisposable
         return !closing && started && Failure.Length==0 && host!.Control(config,out status);
     }
 
+    internal int ModelState()=>closing || !started ? -2 : host!.ModelState();
+
     internal bool Settings(List<NrSetting> items,bool write=false)=>
         !closing && started && Failure.Length==0 && host!.Settings(items,write);
 

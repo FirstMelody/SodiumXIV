@@ -37,6 +37,15 @@ if(![IO.File]::Exists($ini)){
         'NRRenderPasses=1','NRUpscaledPasses=0','NRPresentPasses=0','NRPasses=1',
         'NRCostMeter=1','NRRuntimePath=nvngx_dlssnr.dll'),[Text.Encoding]::ASCII)
 }
+# Optional local calibration for the three independent direction controls.
+# Never package the addon or its coefficients with the plugin.
+$sourceAddon=if([IO.File]::Exists($legacy)){$legacy}else{$saved}
+if([IO.File]::Exists($sourceAddon) -and (Get-FileHash -LiteralPath $sourceAddon).Hash -eq '79871879324053D49931A9F8C1865FCB83E8146DF4A56B146D7A8A14CC7E70FE'){
+    $data=[IO.File]::ReadAllBytes($sourceAddon)
+    $coeff=[byte[]]::new(384)
+    for($i=0;$i -lt 32;$i++){[Array]::Copy($data,5131108+32*$i,$coeff,12*$i,12)}
+    [IO.File]::WriteAllBytes((Join-Path $Profile 'directions.bin'),$coeff)
+}
 if([IO.File]::Exists($legacy)){[IO.File]::Move($legacy,$saved)}
 try {[IO.File]::WriteAllText($marker,'1')}
 catch {

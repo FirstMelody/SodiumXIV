@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using Dalamud.Bindings.ImGui;
 
 namespace FramePerfect;
 
@@ -42,8 +41,10 @@ public sealed partial class Plugin
             nextStandaloneCheck=Environment.TickCount64+1000;
             CheckStandalone();
         }
-        if(standalone!=null)return nrRouted=true;
-        if (nrProfile.Length == 0) return false;
+        if(standalone!=null){
+            UpdateStandalone(standalone);
+            return nrRouted;
+        }
         var now = Environment.TickCount64;
         if (now >= nrCheck)
         {
@@ -66,34 +67,13 @@ public sealed partial class Plugin
             bool changed=provider!=nrProvider || (nrRuntime!=0 && runtime!=nrRuntime);
             nrProvider=provider;
             nrRuntime=runtime;
-            if (changed && (nrRouted||loaded))
-            {
-                nrResumed=false;
-                if(loaded!=nrRouted)fg?.RetryXe();
-                nrRouted = loaded;
-                dlss?.RequestHistoryReset("NR route");
-                Write(loaded ? "NR · 保留游戏 DLSS 输入，暂停 XeSS 替换" : "NR · 已恢复超分选择");
+            if(changed)nrResumed=false;
+            if(loaded){
+                if(nrReadProvider!=provider)RefreshNr();
+                else try{nrMasterState=fg!.NrMaster(provider,-1,0);}catch{nrMasterState=-1;}
             }
+            RouteNr(loaded && (nrMasterState==1 || (nrMasterState<0 && nrRouted)));
         }
         return nrRouted;
-    }
-
-    private void DrawNeuralRendering()
-    {
-        if (!ImGui.CollapsingHeader("DLSS 5 神经渲染（实验）")) return;
-        if (nrProfile.Length == 0)
-        {
-            nint installed=NrModule("renodx-dlss5.addon64");
-            if(installed!=0){
-                nrProvider=installed;
-                ImGui.TextWrapped("已加载 RenoDX，当前未接管游戏 DLSS 通道。");
-                DrawNrControls();
-                DrawNrFooter();
-                return;
-            }
-            ImGui.TextWrapped("未安装实验配置。退出游戏后使用 scripts/nr.py 选择原版或 RTX 20/30/40 系 FP16 兼容版。");
-            return;
-        }
-        ImGui.TextWrapped("未检测到 RenoDX。请检查 ReShade 完整插件支持和禁用列表。");
     }
 }

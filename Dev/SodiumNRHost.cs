@@ -74,6 +74,15 @@ internal sealed unsafe class SodiumNRHost
         internal uint Kind;
     }
 
+    internal int ModelState()
+    {
+        if(!Monitor.TryEnter(gate))return -2;
+        try {
+            return started && NativeLibrary.TryGetExport(module,"SodiumNR_ModelState",out var read)
+                ? ((delegate* unmanaged<int>)read)() : -2;
+        } finally {Monitor.Exit(gate);}
+    }
+
     internal bool Settings(List<NrSetting> items,bool write)
     {
         if(!Monitor.TryEnter(gate))return false;

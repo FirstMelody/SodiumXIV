@@ -15,7 +15,8 @@ internal sealed class NrSetting(string key,float value,float low,float high,uint
     internal bool Dirty=>Edit!=Saved;
     internal bool Valid=>float.IsFinite(Edit)&&Edit>=Low&&Edit<=High&&(Kind is 0 or 3 or 4||Edit==MathF.Truncate(Edit));
     internal readonly (string Group,string Name,int Order) Label=NrLabels.All.GetValueOrDefault(key,("其他参数","未识别参数",int.MaxValue));
-    internal string Effect=>Kind==3?"只读":Live?"即时":"重启";
+    internal bool Model=>Live && Key.StartsWith("NRModel",StringComparison.Ordinal);
+    internal string Effect=>Kind==3?"只读":Model?"重载":Live?"即时":"重启";
     internal static bool StageOrder(NrSetting order,NrSetting ratio,NrSetting follow,int next){
         if(next is <0 or >2||order.Kind==3||next<order.Low||next>order.High)return false;
         if(next==2){order.Edit=next;return true;}
@@ -213,6 +214,7 @@ public sealed partial class Plugin
                 if(Switch(on?"已开":"已关",ref on,"##nrMaster")){
                     nrMasterState=fg!.NrMaster(nrReadProvider,on?1:0,vk);
                     nrMessage=nrMasterState==(on?1:0)?(on?"已开启神经渲染":"已关闭神经渲染"):"切换未确认，请重新读取";
+                    if(nrMasterState>=0)RouteNr(nrMasterState==1);
                     Write($"NR · {nrMessage} · 状态 {nrMasterState}");
                 }
                 if(ImGui.IsItemHovered())ImGui.SetTooltip("立即切换并由 RenoDX 保存，无需应用或重启。");
@@ -312,6 +314,17 @@ public sealed partial class Plugin
         else if(!found&&nrFilter.Length>0)ImGui.TextColored(Subtle,"没有匹配的配置项");
     }
 
+    private static bool ValueSlider(string id,ref float v,float min,float max,string display,float width=-1){
+        float space=width<0?Space:width;
+        float field=Math.Max(Em*4.1f,ImGui.CalcTextSize(display).X+.3f*Em);
+        ImGui.SetNextItemWidth(Math.Max(Em*2,space-field-.65f*Em));
+        bool changed=ImGui.SliderFloat(id,ref v,min,max,"",ImGuiSliderFlags.AlwaysClamp);
+        if(id=="##scale" && ImGui.IsItemHovered())ImGui.SetTooltip("拖动即切换到自定义。");
+        ImGui.SameLine(0,.5f*Em);
+        ImGui.TextUnformatted(display);
+        return changed;
+    }
+
     private static void DrawNrRow(NrSetting x){
         ImGui.PushID(x.Key);
         try{
@@ -329,17 +342,20 @@ public sealed partial class Plugin
             }else if(x.Kind==1){
                 int v=(int)x.Edit;
                 string format=x.Key.EndsWith("Key")&&v is >=112 and <=135?$"F{v-111}": "%d";
-                if(ImGui.SliderInt("##choice",ref v,(int)x.Low,(int)x.High,format,ImGuiSliderFlags.AlwaysClamp))x.Edit=v;
+                ImGui.SetNextItemWidth(Math.Max(Em*2,width-Em*4.75f));
+                if(ImGui.SliderInt("##choice",ref v,(int)x.Low,(int)x.High,"",ImGuiSliderFlags.AlwaysClamp))x.Edit=v;
+                ImGui.SameLine(0,.5f*Em);
+                ImGui.TextUnformatted(format.StartsWith('F')?$"F{v-111}":v.ToString());
             }else if(x.Kind==0){
                 if(x.Key=="NRResolutionScale"){
                     float percent=x.Edit*100;
-                    if(ImGui.SliderFloat("##value",ref percent,x.Low*100,x.High*100,"%.1f%%",ImGuiSliderFlags.AlwaysClamp))x.Edit=percent/100;
-                }else ImGui.SliderFloat("##value",ref x.Edit,x.Low,x.High,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                    if(ValueSlider("##value",ref percent,x.Low*100,x.High*100,$"{percent:F1}%",width))x.Edit=percent/100;
+                }else ValueSlider("##value",ref x.Edit,x.Low,x.High,$"{x.Edit:F3}",width);
             }else if(x.Kind>=4)ImGui.InputFloat("##raw",ref x.Edit,0,0,"%.5g");
             else ImGui.TextUnformatted(x.Saved.ToString("G"));
             ImGui.SameLine(right);
             ImGui.TextColored(!x.Valid||x.Kind>=4?Warn:x.Live?Mint:Subtle,!x.Valid?"无效":x.Effect);
-            if(ImGui.IsItemHovered())ImGui.SetTooltip(x.Kind==3?"由运行库管理":x.Live?"应用后即时生效":"应用后重启游戏生效");
+            if(ImGui.IsItemHovered())ImGui.SetTooltip(x.Kind==3?"由运行库管理":x.Model?"应用后重新加载 SodiumXIV 生效":x.Live?"应用后即时生效":"应用后重启游戏生效");
         }finally{ImGui.PopID();}
     }
 
@@ -355,13 +371,14 @@ public sealed partial class Plugin
                            (!fg!.NrConfig(nrHost,x.Key,null,out float value)||value!=x.Saved))
                             throw new IOException("执行顺序或工作分辨率已变更，请重新读取");
                 }
+                bool weights=standalone!=null && nrSettings.Exists(x=>x.Dirty&&x.Model);
                 bool restart=nrSettings.Any(x=>x.Dirty&&!x.Live);
                 if(standalone!=null && nrSettings.Exists(x=>x.Dirty) && !standalone.Settings(nrSettings,true))
                     throw new IOException("NR 正忙，请再次应用");
                 if(standalone==null)foreach(var x in nrSettings.Where(x=>x.Dirty))
                     if(!fg!.NrApply(nrReadProvider,nrHost,x))throw new IOException(x.Label.Name+" 写入失败，请重新读取");
                 if(NrDlssDirty){applyQuality=applyNrDlss=true;qualityInfo="";}
-                nrMessage=restart?"已保存，标有「重启」的设置需重启游戏":"已应用修改";
+                nrMessage=weights?"权重已提交，重新加载 SodiumXIV 后生效":restart?"已保存，标有「重启」的设置需重启游戏":"已应用修改";
             }catch(Exception e){nrMessage=e.Message;}
         }
         ImGui.SameLine();
