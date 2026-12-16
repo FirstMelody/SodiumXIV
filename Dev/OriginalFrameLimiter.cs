@@ -11,6 +11,26 @@ internal sealed class OriginalFrameLimiter : IDisposable
     private long next;
     private long previousPeriod;
     private volatile float ratio;
+    private long waited;
+    private int spareWindows;
+    private volatile int probe;
+    private long nextProbe;
+    // The target/factor cap can hide a faster scene indefinitely. Only open
+    // one step of headroom after sustained, measured idle time at the limiter.
+    internal void ProbeCapacity(bool adaptive,int level,int target,int busy,long now){
+        long idle=Interlocked.Exchange(ref waited,0);
+        if(!adaptive||level<=2||busy>0||Current<=0||Math.Abs(Current*level-target)>target*.04f){
+            spareWindows=probe=0;
+            return;
+        }
+        if(probe!=0){probe=0;return;}
+        if(idle<Stopwatch.Frequency/4){spareWindows=0;return;}
+        if(++spareWindows>=3&&now>=nextProbe){
+            probe=level-1;
+            nextProbe=now+15000;
+            spareWindows=0;
+        }
+    }
     internal volatile float Current;
 
     [DllImport("kernel32.dll", ExactSpelling=true)]
@@ -20,7 +40,7 @@ internal sealed class OriginalFrameLimiter : IDisposable
     [DllImport("kernel32.dll")]
     private static extern uint WaitForSingleObject(SafeWaitHandle timer,uint timeout);
 
-    internal void ResetSample() => ratio=0;
+    internal void ResetSample(){ratio=0;probe=spareWindows=0;nextProbe=0;Interlocked.Exchange(ref waited,0);}
 
     // Measure the multiplier of accepted frames. A missed input is not a lower FG
     // multiplier. Raising the source cap under backpressure makes the queue less stable.
@@ -43,6 +63,8 @@ internal sealed class OriginalFrameLimiter : IDisposable
         if(!generating||factor==0||(!settings.AdaptiveOutput&&!settings.FollowRefresh))return cap;
         if(settings.PreferStreamline&&settings.PreferFlip&&settings.FgMultiplier>2)
             factor=Math.Min(factor,Math.Clamp(settings.FgMultiplier,2,4));
+        int test=probe;
+        if(test>0)factor=Math.Min(factor,test);
         float adaptive=Math.Clamp(target,24,480)/factor;
         return cap==0?adaptive:Math.Min(adaptive,cap);
     }
@@ -68,7 +90,9 @@ internal sealed class OriginalFrameLimiter : IDisposable
             if(timer.IsInvalid || !SetWaitableTimer(timer,ref due,0,0,0,false) ||
                WaitForSingleObject(timer,40)==uint.MaxValue)
                 Thread.Sleep((int)Math.Clamp((-due+9999)/10000,1,34));
-            now=Stopwatch.GetTimestamp();
+            long end=Stopwatch.GetTimestamp();
+            Interlocked.Add(ref waited,end-now);
+            now=end;
         }
         // Preserve average cadence for small timer errors. Never catch up after a long frame.
         next=Math.Max(next,now-period/16)+period;
@@ -82,7 +106,7 @@ internal sealed unsafe partial class FrameGeneration
     internal void LimitOriginalFrame(Configuration settings)
     {
         float fps=Limiter.Resolve(settings,InWorld&&((Combined&&showing)||Enabled),OutputSettings.ResolveTarget(settings,OutputSettings.CachedRefreshTarget()));
-        if(settings.BalanceFsrQueue&&Combined&&showing&&InWorld&&!Paused&&!PlainFrames&&!DlssActive&&!IntelActive)
+        if(settings.BalanceFsrQueue&&Combined&&showing&&InWorld&&!Paused&&!PlainFrames)
             fps=pressure.Limit(fps);
         if(fps>0)
         {

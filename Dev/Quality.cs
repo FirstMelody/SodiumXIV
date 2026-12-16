@@ -20,7 +20,7 @@ public sealed partial class Plugin
     private FramePacing? pacing;
     private Configuration quality = new();
     private bool fixedScale=true,applyQuality,antiLag2,earlyWait;
-    private int mode,preset,reflexMode,superResolution;
+    private int mvScale,mode,preset,reflexMode,superResolution;
     private float scale=66.7f,sharp;
     private string qualityInfo="", inputInfo="";
     private string qualityDir="";
@@ -37,6 +37,7 @@ public sealed partial class Plugin
                 throw new InvalidOperationException("请先停用 FramePerfectCN、Frame Perfect 或 DLSS Fix");
             quality=pi.GetPluginConfig() as Configuration ?? new Configuration{UseAutomaticOutput=true,Mode=DlssMode.GameDefault,Preset=PresetOverride.Game,Reflex=ReflexMode.On,Enabled=false};
             mode=Math.Max(0,Array.IndexOf(Modes,quality.Mode));
+            mvScale=quality.MvScale==MotionVectorScale.RenderSize?1:0;
             preset=Math.Max(0,Array.IndexOf(Presets,quality.Preset));
             antiLag2=quality.AntiLag2;
             earlyWait=quality.EarlyFrameWait;
@@ -106,6 +107,10 @@ public sealed partial class Plugin
                 applyQuality=false;
                 var rebuild=quality.Mode!=Modes[mode] || quality.Preset!=Presets[preset] ||
                     quality.LockResolution!=fixedScale || (Modes[mode]==DlssMode.Custom && quality.CustomScalePercent!=scale);
+                if(quality.MvScale!=(MotionVectorScale)mvScale){
+                    quality.MvScale=(MotionVectorScale)mvScale;
+                    dlss?.RequestHistoryReset("DLSS motion scale");
+                }
                 quality.Mode=Modes[mode];quality.Preset=Presets[preset];quality.LockResolution=fixedScale;
                 quality.CustomScalePercent=scale;quality.Sharpness=sharp/100f;
                 quality.AntiLag2=antiLag2;
@@ -116,7 +121,7 @@ public sealed partial class Plugin
                     fg?.RetryXe();
                     dlss?.RequestHistoryReset("super resolution switch");
                 }
-                quality.Enabled=dlss?.HooksOk==true && (mode!=0 || preset!=0 || sharp>0);
+                quality.Enabled=dlss?.HooksOk==true && (mode!=0 || preset!=0 || sharp>0 || mvScale!=0);
                 quality.Save();
                 if(dlss?.HooksOk==true) dlss.OnSettingsChanged(rebuild);
                 qualityInfo="已保存";
@@ -169,6 +174,11 @@ public sealed partial class Plugin
                 Switch("锁定比例",ref fixedScale);
             }
             if(superResolution==0||nrRouted)Choice("DLSS 预设",["跟随游戏","NVIDIA 推荐","F","J","K","L","M"],ref preset);
+            if((superResolution==0||nrRouted)&&ImGui.TreeNode("DLSS 高级诊断")){
+                Choice("运动矢量尺度",["游戏默认（推荐）","渲染尺寸"],ref mvScale);
+                ImGui.TextWrapped("仅用于排查运动拖影。渲染尺寸会改变传入 DLSS 的运动矢量，可能导致画面跳动。");
+                ImGui.TreePop();
+            }
             Row("CAS 锐化");
             ImGui.SetNextItemWidth(-1);
             ImGui.SliderFloat("##cas",ref sharp,0,100,"%.0f%%",ImGuiSliderFlags.AlwaysClamp);
@@ -203,9 +213,9 @@ public sealed partial class Plugin
         if(Primary("应用设置"))applyQuality=true;
         ImGui.SameLine();
         if(ImGui.Button("恢复默认",new System.Numerics.Vector2(Em*7,Em*1.95f))){
-            earlyWait=antiLag2=true;reflexMode=(int)ReflexMode.On;superResolution=mode=preset=0;fixedScale=true;sharp=0;scale=66.7f;applyQuality=true;
+            earlyWait=antiLag2=true;reflexMode=(int)ReflexMode.On;superResolution=mvScale=mode=preset=0;fixedScale=true;sharp=0;scale=66.7f;applyQuality=true;
         }
-        bool dirty=earlyWait!=quality.EarlyFrameWait||antiLag2!=quality.AntiLag2||quality.Mode!=Modes[mode]||quality.Preset!=Presets[preset]||quality.LockResolution!=fixedScale||
+        bool dirty=mvScale!=(int)quality.MvScale||earlyWait!=quality.EarlyFrameWait||antiLag2!=quality.AntiLag2||quality.Mode!=Modes[mode]||quality.Preset!=Presets[preset]||quality.LockResolution!=fixedScale||
             quality.ForceXeSS!=(superResolution==1)||quality.Reflex!=(ReflexMode)reflexMode||
             Math.Abs(quality.Sharpness*100-sharp)>.01f||Math.Abs(quality.CustomScalePercent-scale)>.01f;
         if(dirty||qualityInfo=="已保存"){

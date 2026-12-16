@@ -35,7 +35,7 @@ internal sealed class ReflexPlacement
     }
 }
 
-// Only constrains combined FSR when the output queue repeatedly rejects input.
+// Constrain unified output when the output queue repeatedly rejects input.
 // Recover gradually, without multiplying the measured rate by the FG multiplier.
 internal sealed class QueuePressure
 {

@@ -671,6 +671,20 @@ try{
     $settings.FollowRefresh=$false
     $limiterType.GetMethod('ResetSample',$flags).Invoke($limiter,@())
     'PASS: 144 Hz x4 only caps at 36 when explicitly requested'
+    $settings.FollowRefresh=$true
+    $window.Invoke($limiter,@([long]80,[long]320,[int]0))
+    $probeCapacity=$limiterType.GetMethod('ProbeCapacity',$flags)
+    $limiterType.GetField('Current',$flags).SetValue($limiter,[float]36)
+    foreach($t in 1..3){
+        $limiterType.GetField('waited',$flags).SetValue($limiter,[long]([Diagnostics.Stopwatch]::Frequency/3))
+        $probeCapacity.Invoke($limiter,@($true,4,144,0,[long]($t*1000)))
+    }
+    Assert-FrameCap $true 48
+    $probeCapacity.Invoke($limiter,@($true,4,144,1,[long]4000))
+    Assert-FrameCap $true 36
+    $settings.FollowRefresh=$false
+    $limiterType.GetMethod('ResetSample',$flags).Invoke($limiter,@())
+    'PASS: adaptive headroom probe and pressure cancellation'
     $settings.AdaptiveOutput=$true
     $settings.OutputTarget=144
     Assert-FrameCap $true 0

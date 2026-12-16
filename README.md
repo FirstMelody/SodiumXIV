@@ -59,6 +59,18 @@ FSR FG 与 Flip 同时开启时，「UI 处理」提供四种选择。
 
 Dalamud 的提交标记放在主视口 ImGui 帧末，覆盖该标记前的背景、窗口及前景绘制，包括走这些列表的 Avarice / Pictomancy 图像。ReShade 在特效前后分别比较同一颜色域的画面，并纳入晚到的 Overlay。AcrylicXIV 等毛玻璃效果使用绘制覆盖率或细微色差估算透明度，不会在每个生成帧重跑模糊。独立于这些阶段的第三方渲染、其他视口和已经写进底图的世界标记无法保证分离。
 
+### 实验性 DLSS NR
+
+已安装 RenoDX DLSS5 和 ReShade 完整插件支持时，展开「画质 → DLSS 5 神经渲染 → NR 参数与性能」。运行库另行安装，测试包不包含第三方 NR 模型。RTX 20/30/40 系列使用的 FP16 兼容库是第三方未签名版本。
+
+- 实时参数由当前 RenoDX 控制接口枚举，按「应用 NR 修改」后生效。重新读取会放弃未应用修改，重建还原基准。
+- 启动参数通过 ReShade 配置缓存写入，重启后请重新读取并检查日志。主开关的即时切换仍使用 RenoDX 快捷键。高级原始值未公开有效范围，只使用已知可用值。路径和资源释放策略不开放写入。
+- 「性能预设」暂存 75% 工作分辨率、单遍推理并关闭部分诊断。应用后重启，在同一场景比较原始帧时间、NR 耗时、队列忙次数及画面细节。耗时样本取自最近日志，点击重新读取可刷新。
+
+### 自适应倍率
+
+DLSS FG、CUDA XeFG 和 XeMFG 使用约半秒的采样窗口。低于 38 FPS 时回到 ×2，原帧率恢复到 43 FPS 以上且输出不足时才尝试升档。队列持续拒收时降档并延后重试。手动倍率仍受后端能力限制。Flip 联合输出可独立开启队列限速。跟随刷新率和自适应目标在限速持续留有余量时会短暂尝试更高的原帧率，仍遵守手动上限。
+
 ## 构建
 
 在 Windows x64 使用 .NET 10、Dalamud API 15、Visual Studio C++ Build Tools 和 PowerShell 7。进入 Dev 目录，依次运行 `Xe/Prepare.ps1`、`FsrCheck/Test-Fsr.ps1`、`DlssG/Test.ps1 -HeadersOnly`、`FsrCheck/BuildBridge.cmd build-only dlssg`、`DlssG/Native/Build.ps1` 和 `Pack.ps1`。按本机环境调整脚本中的代理和 SDK 路径。运行 `FlipTest/TestSwitches.ps1` 检查打包产物和[驻留宿主热重载](Dev/DlssG/README.md#插件热重载)。在仓库根目录运行 `dotnet run --project tests/CoreTests.csproj -c Release` 可检查性能统计、回调和日志。

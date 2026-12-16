@@ -212,7 +212,7 @@ public sealed partial class Plugin
                     int index=draft.XeMultiplier switch{2=>0,3=>1,4=>2,_=>3};
                     if(Segments("xeMult",["×2","×3","×4","自适应"],ref index))draft.XeMultiplier=index==3?0:index+2;
                     if(index>0){
-                        ImGui.TextWrapped("AMD XeMFG 实验版 · 使用第三方模型适配，可能引起游戏崩溃。自适应按帧时间在 ×2–×4 间自动调节倍率。");
+                        ImGui.TextWrapped("AMD XeMFG 实验版 · 使用第三方模型适配，可能引起游戏崩溃。自适应根据原帧率和队列拥堵在 ×2–×4 间自动调节倍率。");
                         var model=gen.XeMfg;
                         if(!model.Installed&&!model.Busy&&ImGui.Button("下载多帧模型数据（5.1 MB）"))model.Install();
                         if(model.Status.Length!=0)ImGui.TextWrapped(model.Status);
@@ -246,7 +246,7 @@ public sealed partial class Plugin
                     Row("补帧倍率");
                     int index=draft.Multiplier switch{2=>0,3=>1,4=>2,_=>3};
                     if(Segments("fgmult",["×2","×3","×4","自适应"],ref index))draft.Multiplier=index==3?0:index+2;
-                    ImGui.TextWrapped("自适应按帧时间在 ×2–×4 间自动选择；×3/×4 受运行库报告的能力限制。");
+                    ImGui.TextWrapped("自适应根据原帧率和队列拥堵在 ×2–×4 间自动选择；×3/×4 受运行库报告的能力限制。");
                 }
             }
             else ImGui.TextUnformatted("FSR FG · 其他引擎需开启 Flip");
@@ -280,9 +280,11 @@ public sealed partial class Plugin
             }
             else ImGui.TextWrapped("不按倍率限制原始帧率。手动上限仍生效。");
             bool fsrFlip=draft.Flip&&!draft.Streamline&&!draft.Intel;
-            if(fsrFlip){
+            if(draft.Flip){
                 Switch("队列持续拥堵时限制原始帧",ref draft.BalanceQueue);
                 if(ImGui.IsItemHovered())ImGui.SetTooltip("连续两个采样窗口因队列忙跳过至少 10% 输入时，按实际处理速度限帧。队列恢复后逐步解除。");
+            }
+            if(fsrFlip){
                 Row("UI 处理");
                 int method=draft.FsrUi;
                 if(Segments("fsrui",["自动","AMD 双输入","独立合成","完整插值"],ref method,hints:[

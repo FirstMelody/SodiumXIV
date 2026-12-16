@@ -1,3 +1,4 @@
+#include "AdaptiveMultiplier.h"
 #include <windows.h>
 #include "../FlipTest/Borderless.h"
 #include <d3d11_1.h>
@@ -124,29 +125,9 @@ struct Engine {
     bool quarantine{};
     std::atomic<bool> nvReused{};
     std::atomic<unsigned> nvPolicy{2},nvActual{2},nvLimit{};
-    unsigned lastPolicy{},acceptedMax=2,stable{},candidate{};
+    unsigned acceptedMax=2;
     bool multiplierRejected{};
-    float averageMs{};
     steady_clock::time_point earlyAt{};
-    unsigned chooseMultiplier(float ms,bool cut){
-        const unsigned policy=nvPolicy.load();
-        const unsigned target=policy>>8;
-        const unsigned cap=std::min(acceptedMax,policy&255u);
-        unsigned current=nv->multiplier();
-        if(policy!=lastPolicy||cut){
-            stable=0;averageMs=0;lastPolicy=policy;
-        }
-        if(!target||cap<=2)return cap;
-        if(ms>0&&ms<100)averageMs=averageMs>0?.93f*averageMs+.07f*ms:ms;
-        if(!averageMs)return std::min(current,cap);
-        const float need=averageMs*target*.001f;
-        unsigned next=std::min(current,cap);
-        if(need>next+.10f&&next<cap)++next;
-        else if(next>2&&need<next-1.15f)--next;
-        if(candidate!=next){stable=0;candidate=next;}
-        if(stable<30)++stable;
-        return stable>=30?next:std::min(current,cap);
-    }
     bool useNv{};
 #else
 #ifdef FPCN_COMBO_TEST
@@ -159,29 +140,8 @@ struct Engine {
     // XeMFG multiplier policy: low byte is the cap (0 means adaptive -> 4),
     // upper bits are the requested output rate. Mirrors nvPolicy.
     std::atomic<unsigned> xePolicy{4};
-    unsigned lastXePolicy{},xeStable{},xeCandidate{};
-    float xeAverageMs{};
-    unsigned chooseXeMultiplier(float ms,bool cut){
-        const unsigned policy=xePolicy.load();
-        const unsigned target=policy>>8;
-        unsigned cap=policy&255u;
-        if(cap<2)cap=4;
-        unsigned current=unsigned(std::max(2,intel.requested.load()));
-        if(policy!=lastXePolicy||cut){
-            xeStable=0;xeAverageMs=0;lastXePolicy=policy;
-        }
-        if(!target)return cap;
-        if(cap<=2)return 2;
-        if(ms>0&&ms<100)xeAverageMs=xeAverageMs>0?.93f*xeAverageMs+.07f*ms:ms;
-        if(!xeAverageMs)return std::min(current,cap);
-        const float need=xeAverageMs*target*.001f;
-        unsigned next=std::min(current,cap);
-        if(need>next+.10f&&next<cap)++next;
-        else if(next>2&&need<next-1.15f)--next;
-        if(xeCandidate!=next){xeStable=0;xeCandidate=next;}
-        if(xeStable<30)++xeStable;
-        return xeStable>=30?next:std::min(current,cap);
-    }
+    AdaptiveMultiplier adaptive;
+    std::atomic<unsigned> busyInputs{};
     // Sleep belongs to the producer. Only shutdown waits for an outstanding
     // call. The worker never holds this mutex while rendering or presenting.
     std::mutex latencyLifetime;
@@ -555,7 +515,7 @@ struct Engine {
     int capture(ID3D11Texture2D* z,ID3D11Texture2D* v,UINT w,UINT h,float x,float y,float sx,float sy,bool cut){
         if(int rc=fault.load())return rc;
         if(!initialized)return 1;
-        if(busy){skipped=true;return 2;}
+        if(busy){++busyInputs;skipped=true;return 2;}
         if(int rc=fault.load())return rc;
         closeEvents();
         reset=skipped;skipped=false;
@@ -1419,7 +1379,7 @@ struct Engine {
                     if(nv->enable())return -3109;
                     reset=true;
                 }
-                unsigned desired=chooseMultiplier(dt,reset);
+                unsigned desired=adaptive.choose(nvPolicy.load(),acceptedMax,dt,busyInputs.exchange(0));
                 if(nv->update(desired)){
                     multiplierRejected=true;acceptedMax=2;
                     if(nv->update(2))return -3109;
@@ -1433,7 +1393,7 @@ struct Engine {
         }
 #endif
         if(useIntel&&!plain&&intel.port){
-            intel.requested.store(int(chooseXeMultiplier(dt,reset)));
+            intel.requested.store(int(adaptive.choose(xePolicy.load(),4,dt,busyInputs.exchange(0))));
             if(int rc=intel.applyCount())return rc;
         }
         if(useIntel){
@@ -1643,6 +1603,7 @@ static bool onDraw(void* cmd,int indexed,UINT count,UINT instances,UINT first,IN
 }
 static const bool drawHooked=(layers::drawHook=&onDraw,true);
 #define API extern "C" __declspec(dllexport)
+#include "NrControl.h"
 API int hasLayers(Engine* e){return e&&e->hasLayers;}
 API int probeDraw(Engine* engine,ID3D11Texture2D* color,ID3D11Texture2D* depth){return engine?engine->probeDraw(color,depth):0;}
 API int differenceScene(Engine* engine,ID3D11Resource* source){return engine?engine->differenceScene(source):0;}

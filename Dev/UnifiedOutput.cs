@@ -844,13 +844,15 @@ internal sealed unsafe partial class FrameGeneration
                     return;
                 }
                 ReportHud(IntelActive,now);
-                pressure.Observe(balanceFsrQueue&&!IntelActive&&!DlssActive&&lastDisplay!=0,completed,busySkips,now-combinedSample);
+                pressure.Observe(balanceFsrQueue&&lastDisplay!=0,completed,busySkips,now-combinedSample);
                 UpdateScheduleStats(missed,locked);
                 TrackDeficit(now,lastDisplay!=0?completed+missed:0,submissions);
                 Limiter.ObserveWindow(completed,submissions,missed);
                 double k=1000.0/(now-combinedSample);
                 if(IntelActive)ActiveXe=xeOptions==null?2:xeOptions(engine,0,0);
                 int activeMultiplier=DlssActive&&nvOptions!=null?nvOptions(engine,0,0):2;
+                Limiter.ProbeCapacity((DlssActive&&requestedMultiplier==0)||(IntelActive&&xeMfgSession&&requestedXe==0),
+                    IntelActive?ActiveXe:activeMultiplier,adaptiveTarget,missed,now);
                 Rate=DlssActive&&submittedInputs>0&&info[1]==lastGenerated
                     ?$"{NvLabel} +0/s · {(hudCaptured==0?"缺底图，补帧暂停":"未生成")}"
                     :$"{(DlssActive?NvLabel+$" ×{activeMultiplier}":IntelActive?$"XeFG ×{ActiveXe}":"FSR FG")} +{(info[1]-lastGenerated)*k:F0}/s";
@@ -870,7 +872,7 @@ internal sealed unsafe partial class FrameGeneration
                 }
                 ScheduleStats+=$" · 输入重置 {inputResets} · 渲染 {renderW}×{renderH} · MV {sourceMx:F2}/{sourceMy:F2} → {usedMx:F2}/{usedMy:F2}";
                 inputResets=0;
-                if(pressure.Cap>0)ScheduleStats+=$" · FSR 队列限速 {pressure.Cap:F1}";
+                if(pressure.Cap>0)ScheduleStats+=$" · 队列限速 {pressure.Cap:F1}";
                 if(trialRequested || DlssActive || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · XeSS 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')}");
                 // Exclude startup. Compare complete one-second windows only.
                 if(SlowGeneration(lastDisplay!=0&&submissions<completed+missed)){
