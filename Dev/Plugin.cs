@@ -203,26 +203,41 @@ public sealed partial class Plugin : IDalamudPlugin
         if(!promptChecked&&librariesScanned&&fg is {AdapterReady:true}){
             var sl=fg.PrimaryFg;
             if(fg.Rtx&&!sl.Checked&&!sl.Busy)fg.CheckStreamline();
-            if(!fg.Rtx||sl.Checked&&(!fg.HasOptionalFg||fg.OptionalFg.Checked))PreparePrompt(fg);
+            if(runtimeAudit==null){
+                var plan=PlanFor(fg);
+                var runtimes=fg.Runtimes;
+                runtimeAudit=Task.Run(()=>runtimes.Audit(plan));
+            }
+            if(runtimeAudit.IsCompleted&&(!fg.Rtx||sl.Checked&&(!fg.HasOptionalFg||fg.OptionalFg.Checked)))PreparePrompt(fg);
         }
         if(restartNotice)DrawRestartNotice();
         if(offerRuntimes&&fg!=null)DrawRuntimePrompt(fg.Runtimes);
         if (!visible) return;
         DrawWindow();
     }
+    private Task? runtimeAudit;
+    private string promptKey="";
+    private RuntimeManager.Plan PlanFor(FrameGeneration gen){
+        var mode=quality.UseAutomaticOutput?OutputMode.Flip:gen.RouteEngine(OutputSettings.SavedMode(quality));
+        return RuntimeManager.Recommend(gen.Rtx,quality.ForceXeSS,quality.PreferFlip,mode);
+    }
     private void PreparePrompt(FrameGeneration fg){
-            promptChecked=true;
-            offerDlss=wantDlss=!quality.DlssPromptSeen&&fg.Rtx&&DllUpdater.NeedsUpgrade(original,DllUpdater.Compatible);
-            var desired=quality.UseAutomaticOutput?OutputMode.Flip:fg.RouteEngine(OutputSettings.SavedMode(quality));
-            wantFsr=quality.PreferFlip || desired==OutputMode.Fsr;
-            wantIntel=!fg.Rtx||quality.ForceXeSS;
-            wantXeFg=desired==OutputMode.IntelFlip;
-            promptCuda=desired==OutputMode.CudaFlip;
-            var sl=fg.Installer(promptCuda);
-            promptFamily=promptCuda?3:sl.Compatible?2:1;
-            offerStreamline=fg.Rtx&&OutputSettings.IsStreamline(desired)&&!sl.Ready(promptCuda)&&quality.StreamlinePromptSeen!=promptFamily;
-            wantStreamline=offerStreamline&&!sl.Compatible&&desired==OutputMode.DlssFlip;
-            offerRuntimes=offerStreamline||offerDlss||(!quality.RuntimePromptSeen&&(wantFsr&&!fg.Runtimes.Fsr.Installed||wantIntel&&!fg.Runtimes.XeSr.Installed||wantXeFg&&!fg.Runtimes.Intel.Installed));
+        promptChecked=true;
+        var plan=PlanFor(fg);
+        offerDlss=!quality.DlssPromptSeen&&fg.Rtx&&!quality.ForceXeSS&&DllUpdater.NeedsUpgrade(original,DllUpdater.Compatible);
+        wantDlss=false; // Replacing the game's DLL is an optional upgrade.
+        wantFsr=plan.Fsr&&!fg.Runtimes.Fsr.Installed;
+        wantIntel=plan.XeSr&&!fg.Runtimes.XeSr.Installed;
+        wantXeFg=plan.XeFg&&!fg.Runtimes.Intel.Installed;
+        promptCuda=plan.Cuda;
+        var sl=fg.Installer(promptCuda);
+        promptFamily=promptCuda?3:sl.Compatible?2:1;
+        offerStreamline=plan.Streamline&&!sl.Ready(promptCuda)&&quality.StreamlinePromptSeen!=promptFamily;
+        wantStreamline=offerStreamline&&!sl.Compatible;
+        // A dismissal on an older GPU must not suppress a new dependency.
+        promptKey=wantFsr||wantIntel||wantXeFg?$"{fg.AdapterName}|{wantFsr}|{wantIntel}|{wantXeFg}":"";
+        offerRuntimes=offerStreamline||offerDlss||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
+        if(promptKey=="")quality.RuntimePromptKey="";
     }
     private static bool GameUiHidden() => GameGui.GameUiHidden || ClientState.IsGPosing ||
         Condition[ConditionFlag.OccupiedInCutSceneEvent] || Condition[ConditionFlag.WatchingCutscene] ||
@@ -294,9 +309,10 @@ public sealed partial class Plugin : IDalamudPlugin
             ImGuiWindowFlags.AlwaysAutoResize|ImGuiWindowFlags.NoCollapse|ImGuiWindowFlags.NoFocusOnAppearing);
         try{
             if(draw){
-                ImGui.TextWrapped("已按显卡推荐组件。下载后会校验文件哈希。");
+                ImGui.TextWrapped($"当前显卡 · {fg!.AdapterName}");
+                ImGui.TextWrapped("已按显卡和当前设置推荐组件。优先复用本地文件，只下载缺失或校验失败的部分。");
                 if(offerDlss){
-                    Switch($"DLSS · {original} → {DllUpdater.Compatible}（约 56 MB）",ref wantDlss);
+                    Switch($"可选更新 DLSS · {original} → {DllUpdater.Compatible}（约 56 MB）",ref wantDlss);
                     if(wantDlss){
                         ImGui.TextWrapped("将备份并覆盖游戏目录中的 nvngx_dlss.dll。");
                         ImGui.TextColored(Warn,"安装后请完全退出并重启游戏。");
@@ -337,7 +353,7 @@ public sealed partial class Plugin : IDalamudPlugin
         }finally{ImGui.End();}
         if(!open){
             offerRuntimes=false;
-            quality.RuntimePromptSeen=true;
+            quality.RuntimePromptKey=promptKey;
             if(offerDlss)quality.DlssPromptSeen=true;
             if(offerStreamline)quality.StreamlinePromptSeen=promptFamily;
             quality.Save();
@@ -356,16 +372,18 @@ public sealed partial class Plugin : IDalamudPlugin
             if(Primary("检查全部"))CheckLibraries();
         }else ImGui.TextColored(Subtle,"正在处理运行库…");
         ImGui.TextColored(Subtle,"运行库版本清单缓存 6 小时");
-        Row("DLSS");
-        ImGui.TextUnformatted(original==""?"未安装":original);
-        ImGui.SameLine(Em*18);
-        ImGui.TextColored(Subtle,changed?"待重启":cache.Busy?"检查中":cache.State.StartsWith("操作失败")?"检查失败":cache.Offline?"离线清单":cache.LatestVersion==original&&original!=""?"最新":
-            cache.LatestVersion!=""?"官方 "+cache.LatestVersion:"查看详情");
-        if(busy)ImGui.TextWrapped(cache.State.StartsWith("正在")?cache.State:message);
-        else if(message.StartsWith("操作失败"))ImGui.TextWrapped(message);
-        else if(cache.State.StartsWith("操作失败"))ImGui.TextWrapped(cache.State);
+        if(fg is {AdapterReady:true,Rtx:true}){
+            Row("DLSS");
+            ImGui.TextUnformatted(original==""?"未安装":original);
+            ImGui.SameLine(Em*18);
+            ImGui.TextColored(Subtle,changed?"待重启":cache.Busy?"检查中":cache.State.StartsWith("操作失败")?"检查失败":cache.Offline?"离线清单":cache.LatestVersion==original&&original!=""?"最新":
+                cache.LatestVersion!=""?"官方 "+cache.LatestVersion:"查看详情");
+            if(busy)ImGui.TextWrapped(cache.State.StartsWith("正在")?cache.State:message);
+            else if(message.StartsWith("操作失败"))ImGui.TextWrapped(message);
+            else if(cache.State.StartsWith("操作失败"))ImGui.TextWrapped(cache.State);
+        }
         if(manager!=null){
-            DrawBundle(manager.Fsr,["FSR FG"]);
+            DrawBundle(manager.Fsr,["Flip / FSR FG"]);
             DrawBundle(manager.XeSr,["XeSS"]);
             if(fg is {AdapterReady:true,Rtx:false})DrawBundle(manager.Intel,["XeFG","XeLL"]);
             if(fg is {AdapterReady:true,Rtx:true}){
@@ -374,15 +392,15 @@ public sealed partial class Plugin : IDalamudPlugin
                 if(fg.HasOptionalFg||xe.Compatible)DrawStreamline(xe,true);
             }
         }
-        if(ImGui.CollapsingHeader("DLSS 下载、安装与恢复"))DrawDlssLibrary();
+        if((fg?.Rtx==true||saved!="")&&ImGui.CollapsingHeader("DLSS 下载、安装与恢复"))DrawDlssLibrary();
         if(error.Length>0)ImGui.TextWrapped(error);
         if(log.Failure is {} failure)ImGui.TextWrapped("日志写入失败 · "+failure);
         DrawRuntimeStatus();
     }
     private void CheckLibraries(bool all=true)
     {
-        cache.Fetch();
-        if(fg==null)return;
+        if(fg is not {AdapterReady:true})return;
+        if(fg.Rtx)cache.Fetch();
         if(all||fg.Runtimes.Fsr.Installed)fg.Runtimes.Fsr.Check();
         if(all||fg.Runtimes.XeSr.Installed)fg.Runtimes.XeSr.Check();
         if(!fg.Rtx&&(all||fg.Runtimes.Intel.Installed))fg.Runtimes.Intel.Check();

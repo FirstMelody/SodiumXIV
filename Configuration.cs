@@ -84,7 +84,7 @@ public sealed class Configuration : IPluginConfiguration
     public ReflexMode Reflex { get; set; } = ReflexMode.On;
 
     public bool DlssPromptSeen { get; set; }
-    public bool RuntimePromptSeen { get; set; }
+    public string RuntimePromptKey { get; set; } = "";
     public int StreamlinePromptSeen { get; set; }
     public bool ShowPerformance { get; set; } = true;
     public bool CompactPerformance { get; set; }

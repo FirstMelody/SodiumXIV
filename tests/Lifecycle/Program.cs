@@ -69,7 +69,8 @@ class Program
     }
     static void Main(string[] args){
         dll=Path.GetFullPath(args[0]);
-        string home=Environment.GetEnvironmentVariable("DALAMUD_HOME")!;
+        string home=Environment.GetEnvironmentVariable("DALAMUD_LIB_PATH") ??
+            Environment.GetEnvironmentVariable("DALAMUD_HOME")!;
         AssemblyLoadContext.Default.Resolving+=(context,name)=>{
             var path=Path.Combine(home,name.Name+".dll");
             return File.Exists(path)?context.LoadFromAssemblyPath(path):null;

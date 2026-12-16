@@ -103,6 +103,26 @@ foreach($state in [Enum]::GetValues($asm.GetType('FramePerfect.OutputMode',$true
     if(($null -ne $missing.Invoke($empty,@($state))) -ne ($state.ToString() -notin 'Native','DlssFlip','CudaFlip')){throw "Missing dependency not reported $state"}
     if($missing.Invoke($complete,@($state))){throw "Existing runtime ignored $state"}
 }
+# Only recommend the engine selected for the actual adapter. Flip requires
+# the base FSR runtime even after the selected generation engine is disabled.
+$recommend=$managerType.GetMethod('Recommend',$static)
+foreach($case in @(
+    @($true,$false,$true,'Flip','Fsr'),
+    @($true,$false,$true,'DlssFlip','Fsr,Streamline'),
+    @($true,$false,$true,'CudaFlip','Fsr,Streamline,Cuda'),
+    @($true,$true,$true,'FsrFlip','Fsr,XeSr'),
+    @($false,$false,$true,'FsrFlip','Fsr,XeSr'),
+    @($false,$false,$true,'IntelFlip','Fsr,XeSr,XeFg'),
+    @($false,$false,$false,'Native','XeSr'),
+    @($true,$false,$false,'Native',''),
+    @($true,$false,$false,'Fsr','Fsr')
+)){
+    $mode=[Enum]::Parse($asm.GetType('FramePerfect.OutputMode'),$case[3])
+    $plan=$recommend.Invoke($null,@($case[0],$case[1],$case[2],$mode))
+    $picked=(@('Fsr','XeSr','XeFg','Streamline','Cuda')|Where-Object {$plan.$_}) -join ','
+    if($picked -cne $case[4]){throw "Runtime recommendations for $case gave $picked"}
+}
+'PASS: GPU and engine recommendations, including explicit Flip opt-out'
 # Super-resolution and native frame generation may be installed independently.
 $xeFolder=Join-Path $emptyRoot.FullName 'XeSS'
 New-Item -ItemType Directory -Force $xeFolder|Out-Null
@@ -120,6 +140,23 @@ foreach($srOnly in $true,$false){
         ($null -ne $missing.Invoke($split,@($intelMode))) -ne $srOnly){throw 'XeSS and XeFG installation coupled'}
 }
 'PASS: independent XeSS and XeFG+XeLL installations'
+# An upgrade from the old combined Intel layout should work offline.
+$legacyXe=Join-Path $xeFolder 'versions/1.2.3'
+New-Item -ItemType Directory -Force $legacyXe | Out-Null
+Copy-Item "$fixture/XeSS/libxell.dll" $legacyXe
+Set-Content -LiteralPath "$xeFolder/libxell.dll" -Value 'damaged'
+$pair=$managerType.GetField('Intel',$flags).GetValue($split)
+$pair.GetType().GetMethod('AuditDefault',$flags).Invoke($pair,@())
+if(!$missing.Invoke($split,@($intelMode))){throw 'Damaged XeLL passed audit'}
+$reuse=$pair.GetType().GetMethod('Reuse',$flags)
+$expected=(Get-FileHash "$fixture/XeSS/libxell.dll").Hash
+$restored=Join-Path $xeFolder 'restored.dll'
+if(!$reuse.Invoke($pair,@('libxell.dll',[string]$restored,[string]$expected,$false)) -or
+    (Get-FileHash $restored).Hash -ne $expected){throw 'Missed valid legacy XeLL'}
+$gitHash=$blob.Invoke($null,@("$fixture/XeSS/libxess_fg.dll",[Threading.CancellationToken]::None))
+if(!$reuse.Invoke($pair,@('libxess_fg.dll',"$xeFolder/staged.dll",$gitHash,$true))){throw 'Redownloaded unchanged XeFG'}
+Copy-Item $restored "$xeFolder/libxell.dll" -Force
+'PASS: damaged XeLL, legacy cache reuse, unchanged partner reuse'
 # DLSS-G uses a private pinned SDK directory. The FSR/Xe runtime manager must not install it.
 $dlssProbe=$type.GetConstructors($flags)[0].Invoke(@($emptyRoot.FullName,[Action[string]]{param($line)}))
 $type.GetMethod('SetCombined',$flags).Invoke($dlssProbe,@($true,$false))

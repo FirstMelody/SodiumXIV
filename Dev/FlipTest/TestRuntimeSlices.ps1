@@ -69,6 +69,27 @@ try{
         }
     }
     'PASS: pinned SDK slices, duplicate runtime, full package fallback signal and damaged data rejection'
+    $cached=$assembly.GetType('FramePerfect.StreamlineInstaller').GetMethod('StageCached',$flags)
+    $root=Join-Path $stage.FullName 'upgrade'
+    $target=Join-Path $root 'DLSSG'
+    Copy-Item (Join-Path $stage.FullName 'False-False-0') $target -Recurse
+    $compat=@($files.Invoke($null,@($true))) -as $asset
+    $copies=Join-Path $stage.FullName 'reuse'
+    $remaining=$cached.Invoke($null,@([string]$root,[string]$copies,$compat))
+    if($remaining.Length -ne 5 -or ($remaining | Where-Object {$null -eq $_.ThirdParty})){
+        throw 'Failed to reuse shared Streamline assets or reused wrong vendor DLL'
+    }
+    $mirror=Join-Path $stage.FullName 'True-True-0'
+    Copy-Item (Join-Path $mirror 'sm86') $target -Recurse
+    $copies=Join-Path $stage.FullName 'reuse-all'
+    if($cached.Invoke($null,@([string]$root,[string]$copies,$compat)).Length){throw 'Redownloaded identical runtime at another path'}
+    foreach($item in $compat){
+        if((Get-FileHash (Join-Path $copies $item.Name)).Hash -ne $item.Hash){throw 'Wrong cached DLL'}
+    }
+    Set-Content (Join-Path $target 'sl.reflex.dll') 'corrupt'
+    $remaining=$cached.Invoke($null,@([string]$root,[string](Join-Path $stage.FullName 'partial'),$compat))
+    if($remaining.Length -ne 1 -or $remaining[0].Name -ne 'sl.reflex.dll'){throw 'Failed single DLL repair'}
+    'PASS: Streamline cache reuse across GPU families, mirrored DLLs, one-file repair'
 }finally{
     $client.Dispose()
     if($stage.Parent.FullName -eq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -and $stage.Name.StartsWith('SodiumSlices-')){$stage.Delete($true)}

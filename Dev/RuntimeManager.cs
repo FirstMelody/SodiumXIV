@@ -15,6 +15,18 @@ internal sealed class RuntimeManager
     internal const string XeFgHash="EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27";
     internal const string XeLlHash="D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7";
     internal readonly Bundle Fsr,Intel,XeSr;
+    // The caller routes saved engines through the current DXGI adapter first.
+    // Plain Flip (including the fallback after stopping FG) uses the FSR runtime.
+    internal readonly record struct Plan(bool Fsr,bool XeSr,bool XeFg,bool Streamline,bool Cuda);
+    internal static Plan Recommend(bool rtx,bool forceXe,bool flip,OutputMode routed)=>new(
+        flip||routed==OutputMode.Fsr,!rtx||forceXe,!rtx&&routed==OutputMode.IntelFlip,
+        rtx&&OutputSettings.IsStreamline(routed),rtx&&routed==OutputMode.CudaFlip);
+
+    internal void Audit(Plan plan){
+        if(plan.Fsr)Fsr.AuditDefault();
+        if(plan.XeSr)XeSr.AuditDefault();
+        if(plan.XeFg)Intel.AuditDefault();
+    }
     internal Bundle? Missing(OutputMode mode)=>mode switch{
         OutputMode.IntelFlip when !Intel.Installed=>Intel,
         OutputMode.Flip or OutputMode.Fsr or OutputMode.FsrFlip when !Fsr.Installed=>Fsr,
@@ -64,6 +76,22 @@ internal sealed class RuntimeManager
             Versions=ReadVersions();
             Installed=!Versions.Contains("缺失");
             if(!Installed)Status="未安装";
+        }
+        private string[] Pinned=>!IsIntel?[NewHash]:files.Length==1?[XeHash]:[XeFgHash,XeLlHash];
+        internal void AuditDefault(){
+            // Versioned installs were already verified against their own manifests.
+            if(!Installed||Busy||Current!=root)return;
+            try{
+                var hashes=Pinned;
+                for(int i=0;i<files.Length;i++){
+                    var file=Path.Combine(root,files[i]);
+                    if(File.Exists(file)&&Hash(file)==hashes[i])continue;
+                    Installed=false;
+                    Status="需要修复 · "+files[i];
+                    return;
+                }
+            }catch(IOException e){Status="检查失败 · "+e.Message;}
+            catch(UnauthorizedAccessException e){Status="检查失败 · "+e.Message;}
         }
         private string[] ReadVersions()=>files.Select(f=>{
                 string file=Path.Combine(Current,f);
@@ -137,12 +165,36 @@ internal sealed class RuntimeManager
             Pending=folder==Current?"":folder;
             Status=Pending==""?"待检查":"重启游戏后生效";
         }
+        // Only consider this bundle's default and numeric legacy/split version
+        // directories. Never trust a filename or a sidecar as a cache hit.
+        private IEnumerable<string> CachePaths(string name){
+            yield return Path.Combine(Current,name);
+            if(Current!=root)yield return Path.Combine(root,name);
+            var versions=Path.Combine(root,"versions");
+            foreach(var parent in new[]{versions,Path.Combine(versions,Group)}.Distinct()){
+                if(!Directory.Exists(parent))continue;
+                foreach(var folder in Directory.EnumerateDirectories(parent))
+                    if(Version.TryParse(Path.GetFileName(folder),out _)&&folder!=Current)
+                        yield return Path.Combine(folder,name);
+            }
+        }
+        private bool Reuse(string name,string target,string expected,bool gitBlob){
+            foreach(var source in CachePaths(name)){
+                if(!File.Exists(source))continue;
+                string Digest(string file)=>gitBlob?Blob(file):Hash(file);
+                if(Digest(source)!=expected)continue;
+                File.Copy(source,target);
+                if(Digest(target)!=expected)throw new IOException("缓存文件在复制时发生变化");
+                return true;
+            }
+            return false;
+        }
         // First install uses fixed vendor URLs and locally pinned hashes.
         // It remains available even when github.com API requests are throttled.
         internal void InstallCompatible()=>Run(()=>InstallPinned(Http));
         private async Task InstallPinned(HttpClient client){
             string revision=IsIntel?"de0fb9c1c510661c571164e1418ceca8101dab69":"v2.4.0";
-            string[] hashes=!IsIntel?[NewHash]:files.Length==1?[XeHash]:[XeFgHash,XeLlHash];
+            string[] hashes=Pinned;
             var temp=Path.Combine(root,"install-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(temp);
             try{
@@ -150,6 +202,10 @@ internal sealed class RuntimeManager
                     string name=files[i],target=Path.Combine(root,name);
                     if(File.Exists(target)&&Hash(target)==hashes[i])continue;
                     string path=Path.Combine(temp,name);
+                    if(Reuse(name,path,hashes[i],false)){
+                        DllUpdater.VerifySignature(path,!IsIntel,IsIntel);
+                        continue;
+                    }
                     Status=$"下载 {i+1}/{files.Length} · {name}";
                     using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(5));
                     using var response=await client.GetAsync($"https://raw.githubusercontent.com/{repo}/{revision}/{prefix}{name}",HttpCompletionOption.ResponseHeadersRead,timeout.Token);
@@ -184,11 +240,22 @@ internal sealed class RuntimeManager
             if(!Available)return;
             Status="下载及校验中";
             string dest=Path.Combine(root,"versions",Group,Version.Parse(tag.TrimStart('v')).ToString());
+            if(Directory.Exists(dest)&&files.Select((f,i)=>(file:Path.Combine(dest,f),hash:blobs[i]))
+                .All(item=>File.Exists(item.file)&&Blob(item.file)==item.hash&&File.Exists(item.file+".sha256")&&
+                    Hash(item.file)==File.ReadAllText(item.file+".sha256").Trim())){
+                Activate(dest);
+                return;
+            }
+            if(dest==Current)throw new IOException("当前版本正在使用，请先切回兼容版");
             var temp=dest+"-"+Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(temp);
             try{
                 for(int i=0;i<files.Length;i++){
                     string file=Path.Combine(temp,files[i]);
+                    if(Reuse(files[i],file,blobs[i],true)){
+                        File.WriteAllText(file+".sha256",Hash(file));
+                        continue;
+                    }
                     using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(3));
                     using var response=await Http.GetAsync($"https://raw.githubusercontent.com/{repo}/{tag}/{prefix}{files[i]}",HttpCompletionOption.ResponseHeadersRead,timeout.Token);
                     response.EnsureSuccessStatusCode();
@@ -198,6 +265,13 @@ internal sealed class RuntimeManager
                 }
                 Validate(temp);
                 if(!Directory.Exists(dest))Directory.Move(temp,dest);
+                else{
+                    // Repair incomplete version caches without overwriting live files.
+                    foreach(var name in files){
+                        File.Move(Path.Combine(temp,name),Path.Combine(dest,name),true);
+                        File.Move(Path.Combine(temp,name+".sha256"),Path.Combine(dest,name+".sha256"),true);
+                    }
+                }
                 if(files.Where((f,i)=>Blob(Path.Combine(dest,f))!=blobs[i]).Any())throw new IOException("缓存版本不一致");
                 Activate(dest);
             }finally{if(Directory.Exists(temp))Directory.Delete(temp,true);}

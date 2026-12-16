@@ -6,7 +6,7 @@ namespace FramePerfect;
 internal sealed unsafe partial class FrameGeneration
 {
     internal readonly StreamlineInstaller Streamline=new(dir);
-    internal readonly StreamlineInstaller OptionalFg=new(Path.Combine(dir,"Compatibility"));
+    internal readonly StreamlineInstaller OptionalFg=new(Path.Combine(dir,"Compatibility")){CacheRoot=dir};
     internal bool HasOptionalFg=>AdapterReady&&Rtx&&ModernGpu(AdapterName)&&!IsAdaGaming(AdapterName);
     internal StreamlineInstaller Installer(bool cuda)=>ModernGpu(AdapterName)&&
         WantsCompat(cuda?OutputMode.CudaFlip:OutputMode.DlssFlip)?OptionalFg:Streamline;
@@ -37,6 +37,7 @@ internal sealed class StreamlineInstaller(string dir)
     }
     private const string Official="https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip";
     private const string Legacy="https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.3-bugfix2/dlssg-release-0.4.3-bugfix2-x64.zip";
+    internal string? CacheRoot { get; init; }
     private static readonly HttpClient Client=new(){Timeout=TimeSpan.FromMinutes(15)};
     internal volatile bool Busy,Checked,Installed,Installing,CudaInstalled;
     internal bool Ready(bool cuda)=>cuda?CudaInstalled:Installed;
@@ -93,11 +94,32 @@ internal sealed class StreamlineInstaller(string dir)
             finally{Installing=false;Checked=true;Busy=false;}
         });
     }
+    // Search only known layouts. Matching base names do not guarantee that
+    // NVIDIA and compatibility payloads are interchangeable.
+    internal static Asset[] StageCached(string root,string stage,Asset[] missing){
+        var primary=Path.Combine(root,"DLSSG");
+        string[] folders=[primary,Path.Combine(primary,"official"),Path.Combine(root,"Compatibility","DLSSG")];
+        var download=new List<Asset>();
+        foreach(var asset in missing){
+            string[] names=Path.GetFileName(asset.Name)=="nvngx_dlssg.dll"
+                ?[@"sm86\dlssg_sm86\runtime\nvngx_dlssg.dll","nvngx_dlssg.dll"]:[asset.Name];
+            var source=folders.SelectMany(dir=>names.Select(name=>Path.Combine(dir,name)))
+                .FirstOrDefault(file=>Valid(file,asset.Hash));
+            if(source==null){download.Add(asset);continue;}
+            var dest=Path.Combine(stage,asset.Name);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            File.Copy(source,dest);
+            if(!Valid(dest,asset.Hash))throw new IOException("本地缓存校验失败 · "+asset.Name);
+        }
+        return download.ToArray();
+    }
+
     private async Task Repair(string folder,Asset[] missing){
         var stage=Path.Combine(dir,".streamline-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage);
         try{
-            foreach(var group in missing.GroupBy(a=>a.ThirdParty!=null)){
+            var download=StageCached(CacheRoot??dir,stage,missing);
+            foreach(var group in download.GroupBy(a=>a.ThirdParty!=null)){
                 using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(15));
                 var assets=group.ToArray();
                 if(await RuntimeSlices.Fetch(Client,group.Key?Legacy:Official,group.Key,stage,assets,
@@ -167,6 +189,10 @@ internal sealed class StreamlineInstaller(string dir)
                 else File.Delete(dest);
             }
             throw;
+        }
+        foreach(var (_,backup) in applied){
+            if(backup==null)continue;
+            try{File.Delete(backup);}catch(IOException){}catch(UnauthorizedAccessException){}
         }
     }
 }
