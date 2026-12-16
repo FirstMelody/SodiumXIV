@@ -49,6 +49,31 @@ internal record struct OutputSettings
     internal static OutputMode SavedMode(Configuration c)=>new OutputSettings{
         Flip=c.PreferFlip,Generation=c.PreferGeneration,Intel=c.PreferIntel,Streamline=c.PreferStreamline,Cuda=c.DlssEngine==DlssFgEngine.XeSS
     }.Mode;
+    // A transient Native mode (startup, resize or recovery) must not
+    // silently change the user's output preference when applying a limit.
+    internal static void RestoreFlipPreference(Configuration c){
+        c.PreferFlip=!c.DisableFlipForDiagnostics;
+        if(!c.PreferFlip)c.UseAutomaticOutput=false;
+    }
+    internal static OutputSettings Panel(Configuration c,OutputMode mode)=>
+        Read(c,mode) with {Flip=c.PreferFlip};
+
+    internal static OutputMode? Command(string action,Configuration c,OutputMode current){
+        var off=c.PreferFlip?OutputMode.Flip:OutputMode.Native;
+        var fsr=c.PreferFlip?OutputMode.FsrFlip:OutputMode.Fsr;
+        return action switch{
+            "off"=>off,
+            "fg"=>current is OutputMode.Fsr or OutputMode.FsrFlip?off:fsr,
+            "flip"=>OutputMode.Flip,
+            "dlssg"=>OutputMode.DlssFlip,
+            "dlssgxefg"=>OutputMode.CudaFlip,
+            "xefg" when current is OutputMode.IntelFlip or OutputMode.CudaFlip=>off,
+            "xefg" or "xefg on"=>OutputMode.IntelFlip,
+            "combo" when current is OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip=>off,
+            "on" or "combo"=>!c.PreferFlip?fsr:c.PreferStreamline?(c.DlssEngine==DlssFgEngine.XeSS?OutputMode.CudaFlip:OutputMode.DlssFlip):c.PreferIntel?OutputMode.IntelFlip:fsr,
+            _=>null
+        };
+    }
     internal static OutputSettings Read(Configuration c,OutputMode mode)=>new(){
         Flip=mode is OutputMode.Flip or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip,
         Generation=mode is OutputMode.Fsr or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip,
@@ -142,7 +167,7 @@ internal sealed unsafe partial class FrameGeneration
         CaptureConflict=loaded;
         if(!loaded)return;
         CancelAutomaticFg();
-        if(Generates(SelectedMode))RequestMode(OutputMode.Native);
+        if(Generates(SelectedMode))RequestMode(WithoutGeneration(SelectedMode));
         log(CaptureWarning);
     }
 
@@ -166,9 +191,11 @@ internal sealed unsafe partial class FrameGeneration
         SetDisplayPolicy(exclusive,wanted);
         resumeStartup=startup;
     }
+    private OutputMode WithoutGeneration(OutputMode wanted)=>
+        WantsFlip(wanted)&&(KeepsFlip(OutputMode.Flip)||Runtimes.Fsr.Installed)?OutputMode.Flip:OutputMode.Native;
     private void SetDisplayPolicy(bool exclusive,OutputMode wanted){
         ExclusiveOutput=exclusive;
-        if(CaptureConflict&&Generates(wanted))wanted=OutputMode.Native;
+        if(CaptureConflict&&Generates(wanted))wanted=WithoutGeneration(wanted);
         log(exclusive?"独占全屏，暂停 Flip":"窗口模式，恢复输出设置");
         if(!autoFlipDone&&wanted==OutputMode.Flip&&!Changing)return;
         RequestMode(wanted);
@@ -190,6 +217,7 @@ internal sealed unsafe partial class FrameGeneration
                 ?OutputMode.Fsr:OutputMode.Native;
         }
         verifyManualFlip=WantsFlip(mode);
+        if(verifyManualFlip)flipBlocked=false;
         DlssError="";
         LastRequest=mode;
         resizeAfter=0;
@@ -221,7 +249,11 @@ internal sealed unsafe partial class FrameGeneration
                 resizeAfter=0;
             }
             if(OutputSettings.IsStreamline(mode)&&!CanReuseNv(mode)&&!DlssReady(mode))return;
-            if(!KeepsFlip(mode)&&Runtimes.Missing(mode)!=null)return;
+            if(!KeepsFlip(mode)&&Runtimes.Missing(mode) is {} missing){
+                pendingMode=null;
+                ComboNote("缺少 "+missing.Description+"，请在运行库页安装");
+                return;
+            }
             if(engine!=0&&appliedCadence!=Cadence)ApplyCadence();
             if(mode==ActiveMode&&(mode!=OutputMode.IntelFlip||CanReuseXe)&&(!OutputSettings.IsStreamline(mode)||CanReuseNv(mode))){
                 if(!pendingTrial){

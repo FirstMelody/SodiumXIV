@@ -113,14 +113,14 @@ internal sealed unsafe class StandaloneBridge : IDisposable
         forwarding=original;
         try
         {
-            if(Ready(ctx) && host!.Frame())
+            if(Ready(ctx))
             {
                 if(!seenInput)
                 {
                     seenInput=true;
                     log("SodiumNR · 已收到游戏 DLSS 评估");
                 }
-                return host.Evaluate(ctx,handle,parameters,&Forward,(nint)(&call));
+                if(host!.BeginEvaluation())return host.Evaluate(ctx,handle,parameters,&Forward,(nint)(&call));
             }
         }
         catch(Exception e){Fail(e.Message);}

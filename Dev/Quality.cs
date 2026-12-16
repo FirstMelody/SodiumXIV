@@ -37,6 +37,7 @@ public sealed partial class Plugin
             if(pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName is "FramePerfect" or "FramePerfectCN" or "XivDlssFix"))
                 throw new InvalidOperationException("请先停用 FramePerfectCN、Frame Perfect 或 DLSS Fix");
             quality=pi.GetPluginConfig() as Configuration ?? new Configuration{UseAutomaticOutput=true,Mode=DlssMode.GameDefault,Preset=PresetOverride.Game,Reflex=ReflexMode.On,Enabled=false};
+            OutputSettings.RestoreFlipPreference(quality);
             mode=Math.Max(0,Array.IndexOf(Modes,quality.Mode));
             mvScale=quality.MvScale==MotionVectorScale.RenderSize?1:0;
             preset=Math.Max(0,Array.IndexOf(Presets,quality.Preset));

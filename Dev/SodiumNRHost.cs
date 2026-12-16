@@ -8,7 +8,8 @@ namespace FramePerfect;
 internal sealed unsafe class SodiumNRHost
 {
     private nint module;
-    private readonly delegate* unmanaged<int> frame;
+    private readonly delegate* unmanaged<int> frame,beginEvaluation,modelState;
+    private readonly SodiumNR.Api* control;
     private readonly delegate* unmanaged<nint,nint,nint,nint,nint,uint> evaluate;
     private readonly object gate = new();
     private bool started;
@@ -34,9 +35,14 @@ internal sealed unsafe class SodiumNRHost
         module=NativeLibrary.Load(dll);
         try {
             frame=(delegate* unmanaged<int>)Export("Frame");
+            beginEvaluation=NativeLibrary.TryGetExport(module,"SodiumNR_BeginEvaluation",out var check)
+                ?(delegate* unmanaged<int>)check:frame;
+            if(NativeLibrary.TryGetExport(module,"SodiumNR_ModelState",out var read))
+                modelState=(delegate* unmanaged<int>)read;
+            control=SodiumNR.Bind(Export("GetApi"));
             evaluate=(delegate* unmanaged<nint,nint,nint,nint,nint,uint>)Export("Evaluate");
             foreach (var name in new[]{"Start","Stop","Probe","Created","Releasing",
-                                      "GetApi","BackgroundDelay","Present","Offline"}) Export(name);
+                                      "BackgroundDelay","Present","Offline"}) Export(name);
         } catch { NativeLibrary.Free(module); module=0; throw; }
     }
     internal bool Start(nint context,string directory,string? import=null)
@@ -63,7 +69,7 @@ internal sealed unsafe class SodiumNRHost
         status=default;
         if(!System.Threading.Monitor.TryEnter(gate))return false;
         try {
-            return started && SodiumNR.TryAccess(module,request,out status,"SodiumNR.dll");
+            return started && SodiumNR.TryAccess(control,request,out status);
         } finally {System.Threading.Monitor.Exit(gate);}
     }
     [StructLayout(LayoutKind.Sequential)]
@@ -78,8 +84,7 @@ internal sealed unsafe class SodiumNRHost
     {
         if(!Monitor.TryEnter(gate))return -2;
         try {
-            return started && NativeLibrary.TryGetExport(module,"SodiumNR_ModelState",out var read)
-                ? ((delegate* unmanaged<int>)read)() : -2;
+            return started && modelState!=null ? modelState() : -2;
         } finally {Monitor.Exit(gate);}
     }
 
@@ -114,6 +119,7 @@ internal sealed unsafe class SodiumNRHost
     }
 
     internal bool Probe() { lock(gate) return started && ((delegate* unmanaged<int>)Export("Probe"))()!=0; }
+    internal bool BeginEvaluation() { lock(gate) return started && forwarding==0 && beginEvaluation()!=0; }
     internal bool Frame() { lock(gate) return started && forwarding==0 && frame()!=0; }
     internal bool Created(nint handle,uint feature,nint parameters)
     {

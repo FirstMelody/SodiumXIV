@@ -8,6 +8,7 @@ public sealed partial class Plugin
     private readonly GpuLoad gpuLoad=new();
     private string gpuText="GPU --",gpuHint="";
     private readonly float[] graph=new float[512];
+    private readonly Vector2[] graphPoints=new Vector2[512];
     private int graphCount;
     private long nextHud;
     private bool resetHud, hudLogged;
@@ -117,14 +118,7 @@ public sealed partial class Plugin
                 var ink=ImGui.GetColorU32(Mint);
                 list.AddRectFilled(a,b,ImGui.GetColorU32(new Vector4(.16f,.25f,.34f,.55f)),3);
                 var amber=ImGui.GetColorU32(new Vector4(1,.66f,.23f,1));
-                var old=a;
-                for(int i=0;i<graphCount;i++)
-                {
-                    var current=new Vector2(a.X+i*size.X/Math.Max(1,graphCount-1),
-                        b.Y-1-Math.Min(1,graph[i]/graphMax)*(size.Y-2));
-                    if(i>0)list.AddLine(old,current,graph[i]>graphMax?amber:ink,1.4f);
-                    old=current;
-                }
+                HudGraph.Draw(list,graph.AsSpan(0,graphCount),graphPoints,graphMax,a,size,ink,amber);
                 ImGui.Dummy(size);
                 ImGui.TextColored(Subtle,hudScale);
                 ImGui.SameLine(em*11);

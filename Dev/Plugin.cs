@@ -112,7 +112,7 @@ public sealed partial class Plugin : IDalamudPlugin
         if(dlss?.HooksOk==true)ResumeNrRoute(nrHandoff);
         Refresh();
         commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
-            HelpMessage="打开设置。xefg 切换 XeFG（RTX 使用 CUDA），on 开启联合输出，off 停止，combo 切换联合输出，flip 单独翻转，fg 单独插帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗。"
+            HelpMessage="打开设置。xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留常驻 Flip，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗。"
         });
         legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
         pi.UiBuilder.OpenMainUi += Toggle;
@@ -207,7 +207,7 @@ public sealed partial class Plugin : IDalamudPlugin
             promptChecked=true;
             offerDlss=wantDlss=!quality.DlssPromptSeen&&fg.Rtx&&DllUpdater.NeedsUpgrade(original,DllUpdater.Compatible);
             var desired=quality.UseAutomaticOutput?OutputMode.Flip:fg.RouteEngine(OutputSettings.SavedMode(quality));
-            wantFsr=desired is OutputMode.Flip or OutputMode.Fsr or OutputMode.FsrFlip;
+            wantFsr=quality.PreferFlip || desired==OutputMode.Fsr;
             wantIntel=!fg.Rtx||quality.ForceXeSS;
             wantXeFg=desired==OutputMode.IntelFlip;
             promptCuda=desired==OutputMode.CudaFlip;
@@ -220,9 +220,34 @@ public sealed partial class Plugin : IDalamudPlugin
     private static bool GameUiHidden() => GameGui.GameUiHidden || ClientState.IsGPosing ||
         Condition[ConditionFlag.OccupiedInCutSceneEvent] || Condition[ConditionFlag.WatchingCutscene] ||
         Condition[ConditionFlag.WatchingCutscene78];
+    private bool openDiagnostics;
     private void DrawDiagnostics()
     {
-        if(fg?.Combined==true||fg?.Flip==true)ImGui.TextWrapped("请停止联合输出后再采样主交换链。");
+        if(fg is {} gen){
+            bool keep=quality.PreferFlip;
+            if(Switch("常驻 Flip",ref keep)){
+                outputDraft=null;
+                quality.DisableFlipForDiagnostics=!keep;
+                quality.PreferFlip=keep;
+                quality.UseAutomaticOutput=false;
+                quality.PreferGeneration=false;
+                quality.Save();
+                gen.RequestMode(keep?OutputMode.Flip:OutputMode.Native);
+            }
+            if(ImGui.IsItemHovered())ImGui.SetTooltip("默认开启。关闭会停止当前补帧并恢复游戏原生输出，重载后保留选择。");
+            ImGui.SameLine();
+            ImGui.TextColored(Subtle,gen.Changing?"正在切换":gen.ExclusiveOutput?"独占全屏暂停":
+                gen.Paused?"后台暂停":gen.Combined||gen.Flip?"已启用":keep?"等待启动":"已关闭");
+            if(keep&&!gen.ExclusiveOutput&&!gen.Changing&&!gen.Flip&&!gen.Combined){
+                if(gen.Runtimes.Missing(OutputMode.Flip) is {} missing)
+                    ImGui.TextWrapped("请先安装 "+missing.Description);
+                else {
+                    if(ImGui.SmallButton("重试 Flip"))gen.RequestMode(OutputMode.Flip);
+                    if(gen.FlipStatus.Length!=0)ImGui.TextWrapped(gen.FlipStatus);
+                }
+            }
+        }
+        if(fg?.Combined==true||fg?.Flip==true)ImGui.TextWrapped("关闭上方「常驻 Flip」后可采样游戏主交换链。");
         else if(!presentation.Busy&&ImGui.Button("PresentMon 采样 12 秒"))presentation.Start(Environment.ProcessId,0);
         if(fg?.Enabled!=true&&fg?.Flip!=true&&fg?.Combined!=true&&!presentation.Busy){
             ImGui.SameLine();
@@ -482,6 +507,7 @@ public sealed partial class Plugin : IDalamudPlugin
         if(fg is {SeparateHud:true,Paused:false}&&(fg.Enabled||fg.Combined)&&fg.UiSampleText.Length>0)ImGui.TextWrapped(fg.UiSampleText);
         if(fg?.XeLLDiagnostic is {Length:>0} ll)ImGui.TextWrapped("上次异常 · "+ll);
         if(fg?.LayerStatus is {Length:>0} layers)ImGui.TextWrapped(layers);
+        if(openDiagnostics){ImGui.SetNextItemOpen(true);openDiagnostics=false;}
         if(ImGui.CollapsingHeader("详细诊断与呈现测试"))DrawDiagnostics();
     }
     public void Dispose()

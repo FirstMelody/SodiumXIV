@@ -77,18 +77,28 @@ public sealed partial class Plugin
     {
         if(bridge.Failure.Length!=0){RouteNr(false);return;}
         var now=Environment.TickCount64;
-        if(now<nextNrRead && !requestedSwitch.HasValue && pendingNr==null)return;
-        if(snapshot.Running==0 && !bridge.Control(null,out snapshot))return;
+        if(now<nextNrRead)return;
         if(requestedSwitch is bool enabled){
+            // A switch can arrive before the first snapshot. Preserve all
+            // other settings when the renderer finishes starting.
+            if(snapshot.Running==0 && !bridge.Control(null,out snapshot)){
+                nextNrRead=now+250;
+                return;
+            }
             var c=pendingNr??snapshot.Desired;
             c.Enabled=enabled?1u:0u;
             pendingNr=c;
         }
-        if(!bridge.Control(pendingNr,out var updated))return;
+        if(!bridge.Control(pendingNr,out var updated)){
+            nextNrRead=now+(pendingNr.HasValue?32:250);
+            return;
+        }
         if(pendingNr!=null)dlss?.RequestHistoryReset("SodiumNR settings");
         snapshot=updated;
-        int state=bridge.ModelState();
-        if(state!=-2)nrModelState=state;
+        if(visible && page==0 && snapshot.Desired.Enabled!=0){
+            int state=bridge.ModelState();
+            if(state!=-2)nrModelState=state;
+        }
         requestedSwitch=null;
         pendingNr=null;
         nextNrRead=now+250;
@@ -99,6 +109,7 @@ public sealed partial class Plugin
     {
         bool on=nrRouted;
         if(Switch("DLSS NR",ref on,"##standaloneToggle")){
+            nextNrRead=0;
             requestedSwitch=on;
             RouteNr(on);
         }
@@ -143,7 +154,7 @@ public sealed partial class Plugin
                 ImGui.TextUnformatted($"{workScale:F1}%");
             }
             else editingScale=false;
-            if(changed)pendingNr=c;
+            if(changed){pendingNr=c;nextNrRead=0;}
             if(pendingNr.HasValue || snapshot.Requested!=snapshot.Committed)
                 ImGui.TextColored(Subtle,"等待下一帧应用");
             else if(snapshot.Applied.Enabled==0)ImGui.TextColored(Subtle,"神经渲染已关闭");

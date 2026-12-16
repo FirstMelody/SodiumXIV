@@ -13,7 +13,7 @@ internal sealed unsafe partial class FrameGeneration
     internal void ToggleOutput(bool enable,bool test=false)
     {
         if(enable && (Enabled||engine!=0||Combined||session!=0)){
-            FlipNote("请先停止当前输出，再从补帧与 Flip 页同时启用。");return;
+            FlipNote("请在补帧页应用新的输出设置。");return;
         }
         trialRequested=test;
         combinedDeadline=0;

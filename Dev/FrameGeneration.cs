@@ -72,7 +72,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             return;
         }
         if(on && (Flip)){
-            Note("请先停止当前输出，再从补帧与 Flip 页同时启用。");return;
+            Note("请在补帧页应用新的输出设置。");return;
         }
         Limiter.ResetSample();
         Paused=false;
@@ -200,7 +200,8 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
     internal void Present(nint swapChain)
     {
         // No native state to advance when generation and spatial tracking are idle.
-        if(!Enabled&&!Combined&&!UseXe&&engine==0&&session==0&&!afterEval)return;
+        if(!Enabled&&!Combined&&!UseXe&&!afterEval&&!drawPending&&!candidatePending&&!gotHud &&
+           targetCount==0&&!scenePass&&!processed&&(SessionFlip || (engine==0&&session==0)))return;
         lock(gate)try{
             if(drawPending&&!inside&&!disposed&&engine!=0&&Combined&&probeDraw!=null&&probeDraw(engine,null,null)==1&&InWorld){
                 hudProbe.DrawCapture=gotHud=true;

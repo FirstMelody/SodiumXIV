@@ -5,6 +5,7 @@ using System.Runtime.Loader;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using FramePerfect;
+using HarmonyLib;
 using TerraFX.Interop.DirectX;
 
 unsafe class Program
@@ -43,15 +44,17 @@ unsafe class Program
             replacement.Unload();
             filter.Refresh(false);
         }
-        for(int i=-1;i<3;i++){
-            var weak=Run(path,filter,i<0);
+        foreach(string mode in new[]{"baseline","Harmony only","filter","filter","filter"}){
+            var weak=Run(path,filter,mode);
             for(int j=0;j<5&&weak.IsAlive;j++){GC.Collect();GC.WaitForPendingFinalizers();}
-            Console.WriteLine($"Collectible context released: {!weak.IsAlive}");
+            Console.WriteLine($"{mode} · collectible context released: {!weak.IsAlive}");
         }
     }
 
+    private static bool SkipCapture()=>false;
+
     [MethodImpl(MethodImplOptions.NoInlining)]
-    static WeakReference Run(string path,CleanWindowCompat filter,bool baseline){
+    static WeakReference Run(string path,CleanWindowCompat filter,string mode){
         var alc=new AssemblyLoadContext("CleanWindow",true);
         var asm=alc.LoadFromAssemblyPath(path);
         var type=asm.GetType("CleanWindow.CleanCapture",true)!;
@@ -69,7 +72,17 @@ unsafe class Program
         calls=0;
         capture(b);
         Check(calls==1,"Stub did not reach capture");
-        if(baseline){
+        if(mode=="Harmony only"){
+            // Control for the shared patcher's own lifetime, without SodiumXIV.
+            var harmony=new Harmony("SodiumXIV.Test.Control");
+            harmony.Patch(method,prefix:new HarmonyMethod(typeof(Program),nameof(SkipCapture)));
+            capture(b);
+            Check(calls==1,"Control prefix not active");
+            harmony.Unpatch(method,HarmonyPatchType.Prefix,harmony.Id);
+            capture(b);
+            Check(calls==2,"Control prefix not removed");
+        }
+        if(mode!="filter"){
             alc.Unload();
             return new WeakReference(alc);
         }

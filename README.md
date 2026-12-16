@@ -20,9 +20,11 @@
 
 RTX 显卡直接选择 DLSS 或 XeSS，点击应用后跨重启保存。DLSS 会覆盖游戏的 FSR 选择，通道暂不可用时保留 DLSS 选择并提示原因。非 RTX 使用 XeSS。
 
-在「补帧与 Flip」开启 Flip 后，RTX 显示 FSR FG、XeFG、DLSSG，选择 XeFG 会使用 CUDA 后端。Radeon 显示 FSR FG 和 XeFG。命令 /sodium xefg 按同样规则选择后端。关闭 Flip 时仅支持 FSR FG。
+窗口和无边框模式下默认常驻 Flip。关闭补帧或使用 `/sodium off` 会保留原始帧输出。需要测试游戏原生呈现时，在「运行库与状态 → 详细诊断与呈现测试」关闭「常驻 Flip」。这会同时停止补帧，并记住关闭选择。返回后可在同一位置恢复 Flip，再按需开启补帧。独占全屏会暂停 Flip，窗口模式恢复后自动重试。
 
-AMD Radeon 的 XeFG 默认使用 Intel 原版 ×2。选择「补帧与 Flip → XeFG → ×3 / ×4 / 自适应」可按需下载实验性多帧模型数据，下载完成后点击应用。需要 Intel 兼容版 XeFG 1.3.1.78、XeLL 1.3.2.10。×2 与多帧输出之间切换会重建输出。自适应按帧时间在 ×2 到 ×4 之间选择倍率，实际可用倍率受运行库能力限制。若模型或版本校验失败，使用原版 ×2，并显示原因。
+在「补帧」页，RTX 显示 FSR FG、XeFG、DLSSG，选择 XeFG 会使用 CUDA 后端。Radeon 显示 FSR FG 和 XeFG。命令 /sodium xefg 按同样规则选择后端。关闭 Flip 时仅支持 FSR FG。
+
+AMD Radeon 的 XeFG 默认使用 Intel 原版 ×2。选择「补帧 → XeFG → ×3 / ×4 / 自适应」可按需下载实验性多帧模型数据，下载完成后点击应用。需要 Intel 兼容版 XeFG 1.3.1.78、XeLL 1.3.2.10。×2 与多帧输出之间切换会重建输出。自适应按帧时间在 ×2 到 ×4 之间选择倍率，实际可用倍率受运行库能力限制。若模型或版本校验失败，使用原版 ×2，并显示原因。
 
 多帧支持使用 [MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker/tree/v1.7.3) 的模型适配组件（Michael Robles，MIT）。仅在插件目录的独立 Intel 库副本上进行进程内适配，不安装代理 DLL，不改游戏文件。此路径未经 Intel 官方支持，可能引起崩溃。尚待 Radeon 游戏实测。详见 [构建和验证说明](Dev/XeMfg/README.md)。
 
@@ -32,7 +34,9 @@ RTX 40 的 DLSS FG 和 CUDA XeFG 均使用 Compatibility/DLSSG 下的第三方�
 
 DLSS FG 和 CUDA XeFG 需要 Flip 和额外的运行库。首次安装按当前选择推荐组件，切换引擎时可在补帧页或「运行库与状态」补装。RTX 50 的 DLSSG 使用官方 NVIDIA Streamline。RTX 20/30/40 的第三方兼容包需手动勾选，上游仅建议离线使用。[运行库与倍率说明](https://github.com/FirstMelody/SodiumXIV/blob/main/Dev/DlssG/README.md)。关闭补帧时可保留 Flip。再次开启官方 DLSSG 会等待旧输出退出并重建交换链。
 
-在「补帧与 Flip」页选择引擎和 UI 处理方式，点击「应用」。遇到文字闪烁、窗口边缘扭曲或补帧暂停时，在「运行库与状态」查看捕获路径和 UI 抽样，再点击「复制诊断」。底图计数仅表示取得了底图，不代表所有像素都分离正确。
+在「补帧」页选择引擎和 UI 处理方式，点击「应用」。遇到文字闪烁、窗口边缘扭曲或补帧暂停时，在「运行库与状态」查看捕获路径和 UI 抽样，再点击「复制诊断」。底图计数仅表示取得了底图，不代表所有像素都分离正确。
+
+旧版 CleanWindow 1.0.0.2 的已知构建需要 Harmony 过滤非游戏交换链。离线测试中，卸载后抓帧行为已经恢复，但加载上下文在多次垃圾回收后仍未释放。仅应用再撤销 Harmony 补丁也能复现。其他构建使用 CleanWindow 自身的抓帧路径。可用 `tests/CleanWindow` 对比无补丁、仅 Harmony 和完整过滤三种情况。
 
 FSR FG 与 Flip 同时开启时，「UI 处理」提供四种选择。
 

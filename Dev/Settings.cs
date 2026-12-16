@@ -6,7 +6,7 @@ namespace FramePerfect;
 public sealed partial class Plugin
 {
     private int page;
-    private static readonly string[] Pages=["超分","补帧与 Flip","运行库与状态"];
+    private static readonly string[] Pages=["超分","补帧","运行库与状态"];
     private static readonly string[] NrPages=["DLSS NR",Pages[1],Pages[2]];
     private static readonly Vector4 Panel=new(.125f,.165f,.215f,1);
     private static readonly Vector4 Selected=new(.095f,.275f,.26f,1);
@@ -22,20 +22,12 @@ public sealed partial class Plugin
         if(fg==null){Toggle();return;}
         if(action=="traceframes"){fg.ToggleFrameTrace();return;}
         var current=fg.SettingsMode(quality);
-        OutputMode? mode=action switch{
-            "dlssg"=>OutputMode.DlssFlip,
-            "dlssgxefg"=>OutputMode.CudaFlip,
-            "off"=>OutputMode.Native,
-            "fg"=>current==OutputMode.Fsr?OutputMode.Native:OutputMode.Fsr,
-            "flip"=>current==OutputMode.Flip?OutputMode.Native:OutputMode.Flip,
-            "xefg" when current is OutputMode.IntelFlip or OutputMode.CudaFlip=>OutputMode.Native,
-            "xefg" or "xefg on"=>OutputMode.IntelFlip,
-            "combo" when current is OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip=>OutputMode.Native,
-            "on" or "combo"=>quality.PreferStreamline?(quality.DlssEngine==DlssFgEngine.XeSS?OutputMode.CudaFlip:OutputMode.DlssFlip):quality.PreferIntel?OutputMode.IntelFlip:OutputMode.FsrFlip,
-            _=>null
-        };
+        var mode=OutputSettings.Command(action,quality,current);
         if(mode==null){Toggle();return;}
         mode=fg.RouteEngine(mode.Value);
+        if(!quality.PreferFlip && mode is not (OutputMode.Native or OutputMode.Fsr)){
+            visible=true;page=2;openDiagnostics=true;return;
+        }
         if(trial.Owned && mode is OutputMode.Flip or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip){
             visible=true;page=1;return;
         }
@@ -184,23 +176,25 @@ public sealed partial class Plugin
     private static void FpsSlider(string label,ref int value,int min,int max)
     {
         Row(label);
-        ImGui.SetNextItemWidth(-1);
-        ImGui.SliderInt("##"+label,ref value,min,max,"%d FPS",ImGuiSliderFlags.AlwaysClamp);
+        ImGui.SetNextItemWidth(Math.Max(Em*2,Space-Em*5.35f));
+        ImGui.SliderInt("##"+label,ref value,min,max,"",ImGuiSliderFlags.AlwaysClamp);
+        if(ImGui.IsItemHovered())ImGui.SetTooltip(label=="目标提交帧率"
+            ?"按实测提交倍率调整原始帧上限。Ctrl + 点击输入数值。"
+            :"仅限制前台游戏的原始帧。与帧率策略同时使用时取较低值。");
+        ImGui.SameLine(0,Em*.5f);
+        ImGui.TextUnformatted($"{value} FPS");
         value=Math.Clamp(value,min,max);
     }
 
     private void DrawOutput(FrameGeneration gen)
     {
-        var current=OutputSettings.Read(quality,gen.SettingsMode(quality));
+        var current=OutputSettings.Panel(quality,gen.SettingsMode(quality));
         if(gen.AdapterReady&&current.Flip&&current.Generation)
             current.SelectEngine(current.EngineIndex,gen.Rtx);
         var draft=outputDraft??current;
         Section("输出方式");
-        if(gen.ExclusiveOutput)ImGui.TextWrapped("独占全屏暂停 Flip 和依赖它的补帧引擎，返回窗口模式后恢复。");
+        if(gen.ExclusiveOutput)ImGui.TextWrapped("独占全屏仅支持 FSR FG，返回窗口模式后恢复。");
         if(gen.CaptureConflict)ImGui.TextWrapped(FrameGeneration.CaptureWarning);
-        Switch("Flip",ref draft.Flip);
-        if(ImGui.IsItemHovered())ImGui.SetTooltip("支持普通窗口和无边框全屏。Windows 可用时使用 Independent Flip，否则使用合成 Flip。");
-        ImGui.SameLine(Em*16);
         Switch("补帧",ref draft.Generation);
         if(draft.Generation)
         {
@@ -255,7 +249,7 @@ public sealed partial class Plugin
                     ImGui.TextWrapped("自适应根据原帧率和队列拥堵在 ×2–×4 间自动选择；×3/×4 受运行库报告的能力限制。");
                 }
             }
-            else ImGui.TextUnformatted("FSR FG · 其他引擎需开启 Flip");
+            else ImGui.TextUnformatted("FSR FG · 其他引擎需在详细诊断中恢复默认输出");
             Section("补帧参数");
             Row("帧调度");
             int cadence=(int)draft.Cadence;
@@ -278,7 +272,6 @@ public sealed partial class Plugin
             }
             if(draft.Adaptive){
                 FpsSlider("目标提交帧率",ref draft.Target,60,480);
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("按插帧提交比例调整原始帧上限，按实际提交倍率计算。Ctrl + 点击输入数值。");
             }else if(draft.FollowRefresh){
                 Row("目标刷新率");
                 ImGui.TextColored(Subtle,$"{draft.Target} Hz");
@@ -306,7 +299,7 @@ public sealed partial class Plugin
                 int detect=draft.UiDetect;
                 if(Segments("uidetect",["自动","兼容模式","原方式"],ref detect,hints:[
                     "按画面差异识别 UI，定期检查遮罩和合成结果。底图缺失或异常持续时仅显示原始帧，稳定后恢复。",
-                    "优先按游戏绘制识别 UI，需要 Flip 和支持完整插件的 ReShade。收不到绘制事件时使用画面差异。",
+                    "优先按游戏绘制识别 UI，需要默认输出和支持完整插件的 ReShade。收不到绘制事件时使用画面差异。",
                     "仅比较画面差异，不重放 UI 绘制，也不采样覆盖率。"]))
                     draft.UiDetect=detect;
             }
@@ -314,7 +307,7 @@ public sealed partial class Plugin
                 ImGui.TextColored(Subtle,gen.UiStatusText);
             if(draft.Flip){
                 Switch("连续 2 秒提交低于输入时停止补帧",ref draft.StopSlow);
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("默认关闭。开启后仅停止补帧，保留Flip。");
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("默认关闭。开启后仅停止补帧，保留原始帧输出。");
             }
         }
         Section("帧率限制");
@@ -330,7 +323,6 @@ public sealed partial class Plugin
         ImGui.TextColored(Subtle,hint);
         if(draft.Limit){
             FpsSlider("手动上限",ref draft.Original,30,360);
-            if(ImGui.IsItemHovered())ImGui.SetTooltip("仅限制前台游戏的原始帧。与帧率策略同时使用时取较低值。");
         }
         outputDraft=draft==current?null:draft;
         if(!gen.Changing&&gen.DlssError.Length!=0)ImGui.TextWrapped(gen.DlssError);
@@ -347,12 +339,16 @@ public sealed partial class Plugin
 
     private void DrawOutputFooter(FrameGeneration gen)
     {
-        var draft=outputDraft??OutputSettings.Read(quality,gen.SettingsMode(quality));
+        var draft=outputDraft??OutputSettings.Panel(quality,gen.SettingsMode(quality));
         ImGui.Separator();
+        if(outputDraft.HasValue){
+            if(ImGui.Button("撤销编辑")){outputDraft=null;return;}
+            ImGui.SameLine();
+        }
         if(draft.Flip&&trial.Owned){
             if(ImGui.Button("恢复无边框"))trial.Request();
             ImGui.SameLine();
-            ImGui.TextColored(Warn,"启用 Flip 前请先退出独占全屏");
+            ImGui.TextColored(Warn,"请先退出独占全屏");
             return;
         }
         if(!gen.KeepsFlip(draft.Mode)&&gen.Runtimes.Missing(gen.RouteEngine(draft.Mode)) is {} missing){
@@ -383,7 +379,7 @@ public sealed partial class Plugin
             gen.SettingsMode(quality)!=gen.SelectedMode?"等待前台窗口":gen.WaitingForWorld?"进入游戏后补帧":gen.Preparing?"正在准备":gen.RemainingSeconds>0?$"试用剩余 {gen.RemainingSeconds} 秒":
             gen.Combined?gen.ComboHud.Length>0?gen.ComboHud:"联合输出采样中":
             gen.Enabled?gen.Rate.Length>0?gen.Rate:"等待补帧输入":
-            gen.Flip?"Flip 已开启":"游戏原生输出";
+            gen.Flip?"仅输出原始帧":"游戏原生输出";
         ImGui.TextColored(outputDraft.HasValue?Warn:Mint,status);
     }
 }

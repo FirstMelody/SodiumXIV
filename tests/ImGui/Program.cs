@@ -15,6 +15,10 @@ unsafe {
     ImDrawCallback callback=(_,_)=>{};
     var marker=Marshal.GetFunctionPointerForDelegate(callback);
     using var tail=new UiTail(callback,Console.WriteLine);
+    var samples=new float[240];
+    var points=new Vector2[240];
+    Array.Fill(samples,4f);
+    samples[70]=samples[71]=samples[239]=20f;
     long before=0;
     for(int frame=0;frame<=1024;++frame){
         if(frame==24)before=GC.GetAllocatedBytesForCurrentThread();
@@ -28,6 +32,9 @@ unsafe {
         ImGui.End();
         var draw=ImGui.GetForegroundDrawList(ImGui.GetMainViewport());
         draw.AddRectFilled(new Vector2(20,20),new Vector2(80,80),0xffffffff);
+        var runs=HudGraph.Draw(draw,samples,points,8,new(0,0),new(239,18),0xff00ffff,0xffffffff);
+        if(runs!=4||points[0]!=new Vector2(0,9)||points[70]!=new Vector2(70,1)||points[239]!=new Vector2(239,1))
+            throw new Exception("Invalid HUD graph segmentation");
         if(frame==1024)tail.Dispose();
         ImGui.Render();
         int count=0,images=0;
@@ -45,6 +52,25 @@ unsafe {
         if(count!=(frame==1024?0:1))throw new Exception($"Frame {frame}: markers {count}");
     }
     long allocated=GC.GetAllocatedBytesForCurrentThread()-before;
+    if(args.Contains("--bench")){
+        // Compare identical 240-sample traces in alternating order. This
+        // measures CPU-side draw-list construction, not game frame rate.
+        double Measure(bool batched){
+            long ticks=0;
+            for(int i=0;i<1100;i++){
+                ImGui.NewFrame();
+                var list=ImGui.GetBackgroundDrawList();
+                long start=System.Diagnostics.Stopwatch.GetTimestamp();
+                if(batched)HudGraph.Draw(list,samples,points,8,new(0,0),new(239,18),0xff00ffff,0xffffffff);
+                else for(int j=1;j<samples.Length;j++)
+                    list.AddLine(points[j-1],points[j],samples[j]>8?0xffffffff:0xff00ffff,1.4f);
+                if(i>=100)ticks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
+                ImGui.Render();
+            }
+            return ticks*1000.0/System.Diagnostics.Stopwatch.Frequency;
+        }
+        for(int i=0;i<4;i++)Console.WriteLine($"HUD draw us: {(i%2==0?"lines":"batch")} {Measure(i%2!=0):F2}");
+    }
     ImGui.DestroyContext();
     if(allocated!=0)throw new Exception($"Frame tail allocated {allocated} bytes");
     Console.WriteLine($"PASS: 1024 late background, window and foreground draws, one marker per frame, cancellation, {allocated} B allocated after warmup");

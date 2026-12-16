@@ -20,7 +20,8 @@ internal sealed class GpuLoad : IDisposable
         long now=Environment.TickCount64;
         Interlocked.Exchange(ref lastUse,now);
         Interlocked.Exchange(ref adapter,luid);
-        if(luid!=0)worker??=Task.Run(Loop);
+        if(luid!=0 && Volatile.Read(ref worker)==null && !stop.IsCancellationRequested)
+            lock(stop)worker??=Task.Run(Loop);
         var value=latest;
         return value!=null&&value.Adapter==luid&&now-value.Time<2500?value:null;
     }
@@ -40,15 +41,16 @@ internal sealed class GpuLoad : IDisposable
                     if(id!=0&&Environment.TickCount64-Interlocked.Read(ref lastUse)<2000){
                         using var nv=new NvidiaLoad(id);
                         nint counter=0;
-                        bool pdh=PdhOpenQueryW(0,0,out query)==0&&
-                            PdhAddEnglishCounterW(query,@"\GPU Engine(*)\Utilization Percentage",0,out counter)==0;
+                        // Open PDH only if board telemetry is unavailable.
                         string prefix=$"pid_{Environment.ProcessId}_luid_0x{(uint)(id>>32):x8}_0x{(uint)id:x8}_";
                         high=low=0;
                         while(!token.IsCancellationRequested){
                             int load=nv.Read();
                             bool board=load>=0;
                             if(!board){
-                                if(!pdh||PdhCollectQueryData(query)!=0){latest=null;break;}
+                                if((query==0 && (PdhOpenQueryW(0,0,out query)!=0 ||
+                                    PdhAddEnglishCounterW(query,@"\GPU Engine(*)\Utilization Percentage",0,out counter)!=0)) ||
+                                    PdhCollectQueryData(query)!=0){latest=null;break;}
                                 load=Peak(counter,prefix);
                             }
                             latest=load<0?null:new(id,Environment.TickCount64,load,Observe(load),board);
@@ -57,6 +59,9 @@ internal sealed class GpuLoad : IDisposable
                             if(id!=Interlocked.Read(ref adapter)||Environment.TickCount64-Interlocked.Read(ref lastUse)>2000)break;
                         }
                     }
+                }catch(Exception) when(!token.IsCancellationRequested){
+                    // A transient driver failure must not stop sampling until reload.
+                    latest=null;
                 }finally{if(query!=0)PdhCloseQuery(query);}
                 await Task.Delay(2000,token).ConfigureAwait(false);
             }

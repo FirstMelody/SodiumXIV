@@ -91,6 +91,9 @@ public sealed class Configuration : IPluginConfiguration
     // Older saved configs already contain PreferFlip/PreferGeneration/PreferIntel.
     // Only a fresh install uses adapter-based defaults until the first Apply.
     public bool UseAutomaticOutput { get; set; }
+    // Only the explicit diagnostics opt-out survives reload. Older versions
+    // saved PreferFlip=false even when falling back during a mode switch.
+    public bool DisableFlipForDiagnostics { get; set; }
     public bool PreferFlip { get; set; } = true;
     public bool PreferGeneration { get; set; } = true;
     public bool PreferStreamline {get;set;}

@@ -477,6 +477,44 @@ foreach($name in 'Native','Flip','Fsr','FsrFlip','IntelFlip','DlssFlip','CudaFli
     $probe.Dispose()
 }
 'PASS: restart restores seven output modes, engine, schedule, limits, HUD and quality switches'
+$pin=[Activator]::CreateInstance($settings.GetType())
+$restoreFlip=$options.GetMethod('RestoreFlipPreference',$static)
+$panel=$options.GetMethod('Panel',$static)
+$resolveCommand=$options.GetMethod('Command',$static)
+$pin.PreferFlip=$false
+$restoreFlip.Invoke($null,@($pin))
+if(!$pin.PreferFlip){throw 'Old Native snapshot suppressed persistent Flip'}
+foreach($name in 'Native','Flip','Fsr','FsrFlip','IntelFlip','CudaFlip','DlssFlip'){
+    $mode=[Enum]::Parse($modes,$name)
+    $draft=$panel.Invoke($null,@($pin,$mode))
+    if(!$options.GetField('Flip',$flags).GetValue($draft)){throw "Transient $name cleared Flip in panel"}
+    if($resolveCommand.Invoke($null,@('off',$pin,$mode)).ToString() -ne 'Flip'){throw "off lost Flip from $name"}
+}
+foreach($case in @(@('fg','Flip','FsrFlip'),@('fg','FsrFlip','Flip'),@('flip','Flip','Flip'),@('combo','CudaFlip','Flip'),@('xefg','IntelFlip','Flip'))){
+    $result=$resolveCommand.Invoke($null,@($case[0],$pin,[Enum]::Parse($modes,$case[1])))
+    if($result.ToString() -ne $case[2]){throw "Wrong command route $case"}
+}
+$pin.DisableFlipForDiagnostics=$true
+$pin.UseAutomaticOutput=$true
+$restoreFlip.Invoke($null,@($pin))
+if($pin.PreferFlip -or $pin.UseAutomaticOutput){throw 'Ignored diagnostic opt-out'}
+$native=[Enum]::Parse($modes,'Native')
+if($resolveCommand.Invoke($null,@('fg',$pin,$native)).ToString() -ne 'Fsr'){throw 'Opt-out did not preserve standalone FSR'}
+$recovery=$type.GetMethod('CanRecoverFlip',$flags)
+$retryProbe=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+try{
+    $type.GetField('autoFlipDone',$flags).SetValue($retryProbe,$true)
+    if($recovery.Invoke($retryProbe,@($pin,[long]70000))){throw 'Retried after opt-out'}
+    $pin.DisableFlipForDiagnostics=$false
+    $restoreFlip.Invoke($null,@($pin))
+    if(!$recovery.Invoke($retryProbe,@($pin,[long]70000))){throw 'Did not rearm after output loss'}
+    $type.GetField('recoveryAttempts',$flags).SetValue($retryProbe,3)
+    if($recovery.Invoke($retryProbe,@($pin,[long]71000))){throw 'Recovery retry storm'}
+    if(!$recovery.Invoke($retryProbe,@($pin,[long]130000))){throw 'Recovery did not resume after cooldown'}
+    $type.GetField('flipBlocked',$flags).SetValue($retryProbe,$true)
+    if($recovery.Invoke($retryProbe,@($pin,[long]140000))){throw 'Crash guard ignored'}
+}finally{$retryProbe.Dispose()}
+'PASS: persistent Flip, transient modes, commands, diagnostics, bounded recovery and crash guard'
 $worker=$type.GetField('retiringWorker',$flags)
 $started=$type.GetField('retirementStarted',$flags)
 foreach($cancelled in $false,$true){
@@ -580,6 +618,7 @@ if(!$active.GetValue($live)){throw 'Manual recovery failed'}
 $guard.Invoke($live,@($true))
 $apply.Invoke($live,@())
 if($active.GetValue($live)){throw 'Late CleanWindow load did not request shutdown'}
+if($actualMode.GetValue($live).ToString() -ne 'Flip'){throw 'CleanWindow stopped plain Flip'}
 $guard.Invoke($live,@($false))
 'PASS: CleanWindow conflict, late load and manual recovery'
 $policy=$type.GetMethod('SetDisplayPolicy',$flags)
