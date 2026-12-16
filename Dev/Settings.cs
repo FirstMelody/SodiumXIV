@@ -116,12 +116,12 @@ public sealed partial class Plugin
         ImGui.NewLine();
     }
 
-    private static bool Switch(string label,ref bool value)
+    private static bool Switch(string label,ref bool value,string? id=null)
     {
         float em=Em;
         var p=ImGui.GetCursorScreenPos();
         var size=new Vector2(em*2.7f+ImGui.CalcTextSize(label).X,em*1.5f);
-        bool pressed=ImGui.InvisibleButton(label,size,ImGuiButtonFlags.None);
+        bool pressed=ImGui.InvisibleButton(id??label,size,ImGuiButtonFlags.None);
         if(pressed)value=!value;
         var dl=ImGui.GetWindowDrawList();
         var a=p+new Vector2(0,.18f*em);
@@ -286,8 +286,8 @@ public sealed partial class Plugin
             else ImGui.TextWrapped("不按倍率限制原始帧率。手动上限仍生效。");
             bool fsrFlip=draft.Flip&&!draft.Streamline&&!draft.Intel;
             if(draft.Flip){
-                Switch("队列持续拥堵时限制原始帧",ref draft.BalanceQueue);
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("连续两个采样窗口因队列忙跳过至少 10% 输入时，按实际处理速度限帧。队列恢复后逐步解除。");
+                Switch("GPU 满载或队列拥堵时保护补帧",ref draft.BalanceQueue);
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("持续满载且输出处理时间接近原帧间隔时，预留约 6% 余量。队列持续拒收输入时按处理速度限帧。压力缓解后自动恢复。");
             }
             if(fsrFlip){
                 Row("UI 处理");

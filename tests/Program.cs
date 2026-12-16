@@ -44,6 +44,28 @@ for(int i=0;i<4;i++)pressure.Observe(true,29,0,1000);
 Check(pressure.Cap>30,"recover capacity");
 pressure.Observe(false,30,14,1000);
 Check(pressure.Cap==0,"other engine");
+// Reproduce the 1533x806 CUDA XeFG x2 run without queue rejects.
+var reserve=pressure.Gpu;
+reserve.Observe(true,32,1012,99,34.48f);
+Check(reserve.Cap==0,"isolated GPU spike");
+reserve.Observe(true,31,1005,98,34.18f);
+Check(reserve.Cap is >29 and <30&&pressure.Limit(0)==reserve.Cap&&pressure.Limit(28)==28,"GPU reserve and manual limit");
+float initial=reserve.Cap;
+for(int i=0;i<60;i++)reserve.Observe(true,29,1000,98,34);
+Check(reserve.Cap==initial,"no feedback ratchet");
+for(int i=0;i<2;i++)reserve.Observe(true,29,1000,50,1.06f);
+Check(reserve.Cap==0,"NR off recovers despite capped source");
+for(int i=0;i<8;i++){
+    reserve.Observe(true,31,1000,67,35);
+    reserve.Observe(true,31,1000,99,10);
+    reserve.Observe(true,26,1000,99,45);
+}
+Check(reserve.Cap==0,"CPU limited, fast worker and low floor");
+for(int i=0;i<4;i++)reserve.Observe(true,31,1000,-1,34);
+Check(reserve.Cap>0,"missing PDH sustained backlog");
+pressure.Reset();
+Check(reserve.Cap==0,"focus change clears GPU cap");
+Console.WriteLine("PASS GPU reserve, floor, manual cap, steady overload and recovery");
 var placement=new ReflexPlacement();
 for(int i=0;i<3;i++)placement.Report(false,100);
 Check(!placement.TryEarly(5099)&&placement.TryEarly(5100),"Reflex hold");

@@ -86,7 +86,7 @@ internal sealed unsafe partial class FrameGeneration
         return result;
     }
 
-    private bool NrConfig(nint host,string key,string? value,out float current){
+    internal bool NrConfig(nint host,string key,string? value,out float current){
         lock(gate){
             var config=(delegate* unmanaged<nint,byte*,byte*,byte*,int>)NrExport("nrConfig");
             byte* output=stackalloc byte[64];
@@ -167,8 +167,23 @@ public sealed partial class Plugin
         DrawNrControls();
     }
 
+    private long nrNextToggle;
     private void DrawNrControls(){
         if(nrReadProvider!=nrProvider)RefreshNr();
+        // F6 also updates the saved start preference. Never overwrite a user draft.
+        if(nrHost!=0&&Environment.TickCount64>=nrNextToggle){
+            nrNextToggle=Environment.TickCount64+1000;
+            if(nrSettings.Find(x=>x.Key=="NeuralUplift") is {Dirty:false} start){
+                try{
+                    if(fg!.NrConfig(nrHost,start.Key,null,out float saved)&&saved is 0 or 1)
+                        start.Saved=start.Edit=saved;
+                }catch(Exception ex){nrMessage=ex.Message;}
+            }
+        }
+        if(nrSettings.Find(x=>x.Key=="NRToggleKey") is {} key){
+            string hotkey=key.Saved is >=112 and <=135?$"F{key.Saved-111}":$"键码 {key.Saved}";
+            ImGui.TextColored(Subtle,$"游戏内即时切换  ·  {hotkey}    启动设置需重启");
+        }
         if(nrCost.Length>0)ImGui.TextColored(Subtle,nrCost);
         ImGui.SetNextItemWidth(Space-Em*5);
         ImGui.InputTextWithHint("##nrFilter","搜索中文名称或参数原名",ref nrFilter,96);
@@ -217,7 +232,7 @@ public sealed partial class Plugin
             if(x.Kind is not (2 or 3))ImGui.SetNextItemWidth(width);
             if(x.Kind==2){
                 bool on=x.Edit!=0;
-                if(Switch("启用",ref on))x.Edit=on?1:0;
+                if(Switch(on?"已开":"已关",ref on,"##toggle"))x.Edit=on?1:0;
             }else if(x.Kind==1){
                 int v=(int)x.Edit;
                 string format=x.Key.EndsWith("Key")&&v is >=112 and <=135?$"F{v-111}": "%d";

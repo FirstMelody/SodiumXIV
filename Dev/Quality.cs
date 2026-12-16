@@ -54,6 +54,7 @@ public sealed partial class Plugin
             quality.OutputTarget=Math.Clamp(quality.OutputTarget,60,480);
             if(!Enum.IsDefined(quality.Cadence))quality.Cadence=FrameCadence.Balanced;
             fg=new FrameGeneration(dir,Write){SeparateHud=quality.ProtectHud,UiDetect=quality.UiDetection,FsrUi=OutputSettings.SavedFsrUi(quality),Cadence=quality.Cadence};
+            fg.GpuMonitor=gpuLoad;
             fg.AdoptWorker();
             fg.ConfigureGeneration(quality);
             fg.InitHud();

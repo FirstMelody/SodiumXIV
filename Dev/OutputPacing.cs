@@ -41,8 +41,13 @@ internal sealed class QueuePressure
 {
     private int overloaded, stable;
     internal float Cap {get;private set;}
-    internal void Reset(){Cap=0;stable=overloaded=0;}
-    internal float Limit(float fps)=>Cap==0?fps:fps==0?Cap:Math.Min(fps,Cap);
+    internal readonly GpuReserve Gpu=new();
+    internal void Reset(){Cap=0;stable=overloaded=0;Gpu.Reset();}
+    internal float Limit(float fps){
+        if(Cap>0)fps=fps==0?Cap:Math.Min(fps,Cap);
+        float gpu=Gpu.Cap;
+        return gpu==0?fps:fps==0?gpu:Math.Min(fps,gpu);
+    }
     internal void Observe(bool eligible,long completed,int busy,long ms)
     {
         if(!eligible||ms is <800 or >1600||completed<12){Reset();return;}
@@ -60,6 +65,43 @@ internal sealed class QueuePressure
         if(++stable>=4){
             stable=0;
             Cap=completed*1000f/ms<Cap*.85f||Cap>=345?0:Cap*1.04f;
+        }
+    }
+}
+
+// Input reuse latency includes scheduling and synchronization. Corroborate it
+// with GPU engine usage, or require stronger sustained evidence without PDH.
+internal sealed class GpuReserve
+{
+    internal volatile float Cap;
+    private int hot,cool;
+    private float baseline;
+    internal void Reset(){Cap=baseline=0;hot=cool=0;}
+    internal void Observe(bool enabled,long completed,long ms,int gpu,float serviceMs){
+        if(!enabled||ms is <800 or >1600||completed<12||!float.IsFinite(serviceMs)||serviceMs<=0){
+            Reset();return;
+        }
+        float fps=completed*1000f/ms;
+        float occupied=serviceMs*fps/1000;
+        if(Cap==0){
+            bool saturated=gpu>=96 ? occupied>=.85f : gpu<0 && occupied>=1.03f;
+            if(!saturated||fps<28){hot=0;baseline=0;return;}
+            baseline=hot==0?fps:(baseline+fps)*.5f;
+            if(++hot>=(gpu<0?4:2)){
+                Cap=Math.Clamp(baseline*.94f,27,360);
+                hot=0;
+            }
+            return;
+        }
+        // Never compound a reduction by measuring our own capped rate.
+        // A much slower scene needs a fresh baseline, not a stale ceiling.
+        if(fps<Cap*.85f){Reset();return;}
+        bool spare=occupied<.78f || gpu is >=0 and <85;
+        if(!spare){cool=0;return;}
+        if(++cool>=2){
+            cool=0;
+            if(occupied<.65f||gpu is >=0 and <75||Cap>=baseline*.97f)Reset();
+            else Cap=baseline*.98f;
         }
     }
 }

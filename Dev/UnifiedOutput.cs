@@ -411,7 +411,9 @@ internal sealed unsafe partial class FrameGeneration
         }
     }
     internal int StreamlineLimit {get;private set;}
-    private void UpdateScheduleStats(int missed,int locked){
+    internal GpuLoad? GpuMonitor;
+    internal float GpuCap=>pressure.Gpu.Cap;
+    private float UpdateScheduleStats(int missed,int locked){
         uint peak;
         ulong packed=readCadence(engine,&peak);
         ulong count=packed&0xfffff;
@@ -429,6 +431,7 @@ internal sealed unsafe partial class FrameGeneration
             }
         }
         busySkips=0;
+        return count<10?0:(float)((packed>>20)/(1000.0*count));
     }
     internal volatile string ComboHud="";
     internal volatile string ComboStatus="已关闭";
@@ -835,6 +838,7 @@ internal sealed unsafe partial class FrameGeneration
                 long completed=info[0]-lastReal;
                 long submissions=info[2]-lastDisplay;
                 if(PlainFrames){
+                    pressure.Reset();
                     FlipStatus=$"Flip · 原始帧 {submissions*1000.0/(now-combinedSample):F1}/s · 跳过 {missed}";
                     if(reportPlain||lastGenerated!=info[1]||trialRequested)
                         log($"{FlipStatus} · 额外生成 {info[1]-lastGenerated}");
@@ -845,13 +849,20 @@ internal sealed unsafe partial class FrameGeneration
                 }
                 ReportHud(IntelActive,now);
                 pressure.Observe(balanceFsrQueue&&lastDisplay!=0,completed,busySkips,now-combinedSample);
-                UpdateScheduleStats(missed,locked);
+                float service=UpdateScheduleStats(missed,locked);
+                bool protect=balanceFsrQueue&&lastDisplay!=0&&InWorld&&!Paused&&submissions>completed;
+                int gpu=protect?(GpuMonitor?.Read(AdapterLuid)?.Percent??-1):-1;
+                float previousCap=GpuCap;
+                pressure.Gpu.Observe(protect&&pressure.Cap==0,completed,now-combinedSample,gpu,service);
+                if(gpu>=0)ScheduleStats+=$" · GPU {gpu}%";
+                if(GpuCap>0)ScheduleStats+=$" · GPU 保护 {GpuCap:F1} FPS";
+                if(previousCap!=GpuCap)log($"GPU 保护 · 原帧上限 {previousCap:F1} → {GpuCap:F1} · 利用率 {gpu} · 输入耗时 {service:F2} ms");
                 TrackDeficit(now,lastDisplay!=0?completed+missed:0,submissions);
                 Limiter.ObserveWindow(completed,submissions,missed);
                 double k=1000.0/(now-combinedSample);
                 if(IntelActive)ActiveXe=xeOptions==null?2:xeOptions(engine,0,0);
                 int activeMultiplier=DlssActive&&nvOptions!=null?nvOptions(engine,0,0):2;
-                Limiter.ProbeCapacity((DlssActive&&requestedMultiplier==0)||(IntelActive&&xeMfgSession&&requestedXe==0),
+                Limiter.ProbeCapacity(GpuCap==0&&pressure.Cap==0&&((DlssActive&&requestedMultiplier==0)||(IntelActive&&xeMfgSession&&requestedXe==0)),
                     IntelActive?ActiveXe:activeMultiplier,adaptiveTarget,missed,now);
                 Rate=DlssActive&&submittedInputs>0&&info[1]==lastGenerated
                     ?$"{NvLabel} +0/s · {(hudCaptured==0?"缺底图，补帧暂停":"未生成")}"
