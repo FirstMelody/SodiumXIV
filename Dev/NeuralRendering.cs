@@ -1,4 +1,4 @@
-﻿using System.Runtime.InteropServices;
+using System.Runtime.InteropServices;
 using Dalamud.Bindings.ImGui;
 
 namespace FramePerfect;
@@ -28,18 +28,12 @@ public sealed partial class Plugin
         Write("NR · 接续同一运行库，保留 DLSS 历史");
     }
 
-    private static string ReadNrProfile()
-    {
-        try
-        {
-            if (Environment.ProcessPath is not { } exe) return "";
-            string path = Path.Combine(Path.GetDirectoryName(exe)!, "SodiumNR.profile");
-            if (!File.Exists(path)) return "";
-            var profile = File.ReadAllText(path).Trim();
-            return profile is "fp16" or "native" ? profile : "";
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return ""; }
-    }
+    private static string ReadNrProfile()=>Environment.ProcessPath is { } exe
+        ? NrIdentity.Detect(Path.GetDirectoryName(exe)!) : "";
+
+    private int nrLastState=-1;
+    private long nrBaseline;
+    private bool nrInput;
 
     private bool NrOwnsDlss()
     {
@@ -51,6 +45,18 @@ public sealed partial class Plugin
             nint provider=NrModule("renodx-dlss5.addon64");
             nint runtime=NrModule("nvngx_dlssnr.dll");
             bool loaded=provider!=0;
+            long frames=dlss?.SuccessfulFrames??0;
+            if(!loaded || provider!=nrProvider || frames<nrBaseline){
+                nrBaseline=frames;
+                nrInput=false;
+            }
+            if(loaded && frames>nrBaseline && fg is {UseXe:false,DlssPending:false,AdapterReady:true})
+                nrInput=true;
+            int state=(loaded?1:0)|(runtime!=0?2:0)|(nrInput?4:0);
+            if(state!=nrLastState){
+                nrLastState=state;
+                Write($"NR · {nrProfile} · RenoDX 已加载={loaded} · 推理库已加载={runtime!=0} · 已收到 DLSS 输入={nrInput}");
+            }
             bool changed=provider!=nrProvider || (nrRuntime!=0 && runtime!=nrRuntime);
             nrProvider=provider;
             nrRuntime=runtime;
@@ -74,13 +80,14 @@ public sealed partial class Plugin
             ImGui.TextWrapped("未安装实验配置。退出游戏后使用 scripts/nr.py 选择原版或 RTX 20/30/40 系 FP16 兼容版。");
             return;
         }
-        ImGui.TextUnformatted(nrProfile == "fp16" ? "FP16 · 第三方未签名兼容版" : "原版 · RTX 50 系");
+        ImGui.TextUnformatted(nrProfile switch { "fp16"=>"FP16 · 第三方未签名兼容版", "native"=>"原版 · RTX 50 系", _=>"自动识别 · 本地 RenoDX 配置" });
         if (!nrRouted)
         {
             ImGui.TextWrapped("未检测到 RenoDX。请检查 ReShade 完整插件支持和禁用列表。");
             return;
         }
         ImGui.TextWrapped("保留游戏 DLSS 通道。XeSS 选择在移除实验配置后恢复。");
+        ImGui.TextUnformatted(nrInput?"已收到游戏 DLSS 输入":"等待游戏 DLSS 输入");
         if(nrResumed)ImGui.TextUnformatted("热重载 · 已接续原运行库");
         ImGui.TextWrapped(nrRuntime == 0
             ? "尚未检测到 NR 运行库。请在游戏中启用 DLSS 并检查 ReShade 日志。"

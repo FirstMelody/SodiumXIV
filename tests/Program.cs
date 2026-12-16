@@ -5,6 +5,20 @@ static void Check(bool ok,string reason)
     if(!ok)throw new InvalidOperationException(reason);
 }
 
+var nrDir=Directory.CreateTempSubdirectory("SodiumNR-");
+try{
+    void Asset(string name,string contents="")=>File.WriteAllText(Path.Combine(nrDir.FullName,name),contents);
+    Asset("renodx-dlss5.addon64");
+    Asset("nvngx_dlssnr.dll");
+    Asset("ReShade.ini","[RenoDX.DLSS5]\nDX11Source=native\nNeuralUplift=0");
+    Check(NrIdentity.Detect(nrDir.FullName)=="","respect disabled addon");
+    Asset("ReShade.ini","[RenoDX.DLSS5]\nDX11Source=native\nNeuralUplift=1");
+    Check(NrIdentity.Detect(nrDir.FullName)=="auto","local NR detection");
+    Asset("dlss5-bridge.addon64");
+    Check(NrIdentity.Detect(nrDir.FullName)=="","avoid competing bridge");
+    Asset("SodiumNR.profile","fp16");
+    Check(NrIdentity.Detect(nrDir.FullName)=="fp16","explicit managed profile");
+}finally{nrDir.Delete(true);}
 var identity=("fp16",(nint)17,(nint)19);
 Check(NrIdentity.Matches(identity,"fp16",17,19),"same NR provider");
 Check(!NrIdentity.Matches(identity,"native",17,19)&&!NrIdentity.Matches(identity,"fp16",18,19)&&

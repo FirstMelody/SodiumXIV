@@ -72,8 +72,13 @@ def configure(text):
                                   EnableHooks="1", NRRuntimePath="nvngx_dlssnr.dll"))
     return "\n".join(lines)+"\n"
 
-def change(game, mode):
+# This known local full-add-on proxy was previously disabled by renaming it.
+# Never replace an active graphics proxy or activate an arbitrary DLL.
+proxy_hash = "0CEE63F9C9F13F3AC909C5B4903F4DBB4B719A7AB3B4F13B0DEAF83C814B94F7"
+
+def change(game, mode, enable_reshade=False):
     backup = game / ".SodiumNR-backup"
+    proxy, parked = game/"dxgi.dll", game/"dxgi.dll.reshade"
     if not (game/"ffxiv_dx11.exe").is_file():
         raise ValueError("Expected the FFXIV game folder")
     if any(p.is_symlink() or p.is_junction() for p in [backup, *(game/f for f in files)]):
@@ -81,6 +86,10 @@ def change(game, mode):
     if mode=="restore":
         if not (backup/"ready").is_file():
             raise ValueError("No completed backup")
+        if (backup/"proxy-created").is_file() and proxy.exists():
+            if proxy.is_symlink() or digest(proxy)!=proxy_hash:
+                raise ValueError("ReShade proxy changed since installation; refusing to move it")
+            proxy.rename(backup/"dxgi.dll.current")
         for name in files:
             old = backup/(name+".bak")
             if (game/name).exists():
@@ -91,7 +100,12 @@ def change(game, mode):
                 (game/name).rename(backup/(name+".new"))
         backup.rename(game/(".SodiumNR-restored-"+os.urandom(6).hex()))
         return
-    if not any((game/name).is_file() for name in ("dxgi.dll","d3d11.dll")):
+    if enable_reshade:
+        if any(os.path.lexists(game/n) for n in ("dxgi.dll","d3d11.dll")):
+            raise ValueError("An active graphics proxy is already installed")
+        if parked.is_symlink() or digest(parked)!=proxy_hash:
+            raise ValueError("Unrecognized ReShade proxy")
+    elif not any((game/name).is_file() for name in ("dxgi.dll","d3d11.dll")):
         print("Warning: no local DXGI/D3D11 proxy. Activate full add-on ReShade before testing.")
     if backup.exists() or (game/marker).exists():
         raise ValueError("Restore the previous profile first")
@@ -116,6 +130,13 @@ def change(game, mode):
                 raise IOError(name)
         (game/"ReShade.ini").write_text(ini,encoding="utf-8")
         (game/marker).write_text(mode,encoding="ascii")
+        if enable_reshade:
+            staged = backup/"proxy.tmp"
+            shutil.copy2(parked,staged)
+            if digest(staged)!=proxy_hash:
+                raise IOError("ReShade copy mismatch")
+            staged.rename(proxy)
+            (backup/"proxy-created").touch()
     except Exception:
         change(game,"restore")
         raise
@@ -125,6 +146,7 @@ if __name__=="__main__":
     parser.add_argument("mode",choices=["prepare","native","fp16","restore"])
     parser.add_argument("game",type=Path,nargs="?")
     parser.add_argument("--accept-unsigned",action="store_true")
+    parser.add_argument("--enable-reshade",action="store_true")
     args=parser.parse_args()
     if args.mode=="prepare":
         prepare()
@@ -134,5 +156,5 @@ if __name__=="__main__":
         tasks=subprocess.check_output(["tasklist.exe","/FI","IMAGENAME eq ffxiv_dx11.exe"])
         if b"ffxiv_dx11.exe" in tasks.lower():
             parser.error("Close FFXIV before changing profiles")
-        change(args.game.resolve(strict=True),args.mode)
+        change(args.game.resolve(strict=True),args.mode,args.enable_reshade)
         print(args.mode,"complete. Full add-on ReShade must be active for NR.")

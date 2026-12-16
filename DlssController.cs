@@ -137,6 +137,7 @@ internal sealed unsafe class DlssController : IDisposable
 
     private readonly CallbackLifetime callbacks=new();
     private long frames, sampledFrames;
+    internal long SuccessfulFrames=>Interlocked.Read(ref frames);
     private long sampleTime=Stopwatch.GetTimestamp();
     private uint curW,curH,outW,outH;
     private int ngxMode;

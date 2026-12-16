@@ -5,9 +5,9 @@
 本版使用 RenoDX Generic 10.8 自带的 DX11 桥。Sodium 检测实验配置和已加载的插件，暂停 XeSS 替换，保留原 DLSS 通道，并提供历史重置。实际推理由 RenoDX 负责。面板中模块已加载不等于推理成功。
 
 1. 使用 Python 3.12+，在仓库根目录运行 `python scripts/nr.py prepare`。通过本地 10808 代理取得 [Nexus 1.3.0 便携包](https://github.com/daemosofchaos/dlss-nexus/releases/tag/v1.3.0)，校验压缩包及三个组件的 SHA-256。仅提取资源，不执行 Nexus。不要分发第三方运行库。
-2. 关闭游戏，确认已安装支持完整插件的 ReShade，并使用默认插件搜索目录。脚本不启用被改名的代理。若已有其他 DLSS 5 提供程序，请勿叠加使用。将下方 GAME 换成含 ffxiv_dx11.exe 和 ReShade.ini 的目录。
+2. 关闭游戏，确认已安装支持完整插件的 ReShade，并使用默认插件搜索目录。默认不启用被改名的代理。安装时可加 --enable-reshade 启用已知哈希的 dxgi.dll.reshade，现有图形代理不会被覆盖。恢复时只撤回本次启用且哈希未变的代理。若已有其他 DLSS 5 提供程序，请勿叠加使用。将下方 GAME 换成含 ffxiv_dx11.exe 和 ReShade.ini 的目录。
 3. RTX 50 原版使用 `python scripts/nr.py native "GAME"`。RTX 20/30/40 强制兼容使用 `python scripts/nr.py fp16 "GAME" --accept-unsigned`。后者为第三方未签名 FP16 修改版，校验只能确认与固定包一致，不能保证稳定或安全。两条命令二选一。配置会备份原文件、撤下旧独立桥，启用 RenoDX，保持单次推理。
-4. 安装实验版 Sodium，进入游戏选择 DLSS，先关闭补帧。检查画质页、ReShade 的 RenoDX 面板及日志，确认实际执行和前后画面变化。单独比较同场景开关 NR 后的帧时间。若出现黑屏或崩溃，退出游戏恢复，切勿反复加载。
+4. 安装实验版 Sodium，先关闭补帧。检测到配置及已加载的 RenoDX 后会自动使用 DLSS 通道。无配置标记时，要求游戏目录中有两个组件、没有旧桥，且 RenoDX 配置指定 DX11Source=native 和 NeuralUplift=1。启动日志分别显示插件加载、运行库加载和 DLSS 输入状态。检查画质页、ReShade 的 RenoDX 面板及日志，确认实际执行和前后画面变化。单独比较同场景开关 NR 后的帧时间。若出现黑屏或崩溃，退出游戏恢复，切勿反复加载。
 5. 退出游戏后运行 `python scripts/nr.py restore "GAME"`。恢复安装前的文件与 ReShade.ini，期间改动的文件另存于 .SodiumNR-restored-*。更换实验配置前也须恢复。只关 Sodium 不能卸载外部插件。
 
 ## 内置推理接口评估
