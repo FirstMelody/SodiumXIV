@@ -22,7 +22,23 @@ class Program
             case "GetPluginConfigDirectory":return root;
             case "get_AssemblyLocation":return new FileInfo(dll);
             case "get_UiBuilder":return Ui??=Proxy(result);
-            case "get_InstalledPlugins":return Array.CreateInstance(result.GetGenericArguments()[0],0);
+            case "get_InstalledPlugins":{
+                var type=result.GetGenericArguments()[0];
+                var list=Array.CreateInstance(type,3);
+                for(int i=0;i<list.Length;i++){
+                    string label=new[]{"Zulu","Disabled","Alpha"}[i];
+                    var item=Proxy(type);
+                    item.Handler=(m,_)=>m.Name switch {
+                        "get_Name"=>label+" Label",
+                        "get_InternalName"=>label,
+                        "get_IsLoaded"=>label!="Disabled",
+                        "get_Version"=>new Version(1,2,3,4),
+                        _=>throw new Exception("Unexpected plugin metadata: "+m.Name)
+                    };
+                    list.SetValue(item,i);
+                }
+                return list;
+            }
             case "AddHandler":
                 if(decline && (string)args[0]! =="/sodium")return false;
                 Registrations.Add((string)args[0]!,args[1]!);
@@ -52,6 +68,17 @@ class Program
         try{
             var plugin=(IDisposable)ctor.Invoke(args);
             if(fail||Registrations.Count!=(decline?6:7))throw new Exception("Unexpected registration count "+Registrations.Count);
+            var method=plugin.GetType().GetMethod("CreateReport",BindingFlags.Instance|BindingFlags.NonPublic)!;
+            var job=(Task<string>)method.Invoke(plugin,[CancellationToken.None])!;
+            using(var zip=System.IO.Compression.ZipFile.OpenRead(job.GetAwaiter().GetResult())){
+                using var reader=new StreamReader(zip.GetEntry("plugins.txt")!.Open());
+                string plugins=reader.ReadToEnd();
+                if(plugins.Contains("Disabled")||!plugins.Contains("Alpha Label\tAlpha\t1.2.3.4")||
+                   plugins.IndexOf("Zulu",StringComparison.Ordinal)<plugins.IndexOf("Alpha",StringComparison.Ordinal))
+                    throw new Exception("Wrong plugin list: "+plugins);
+                if(zip.GetEntry("settings.txt")==null||zip.GetEntry("report.txt")==null)
+                    throw new Exception("Missing report");
+            }
             plugin.Dispose();
             plugin.Dispose();
         }catch(TargetInvocationException ex) when(fail && ex.InnerException?.Message=="simulated Draw registration failure"){}

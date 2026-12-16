@@ -114,7 +114,7 @@ public sealed partial class Plugin : IDalamudPlugin
             if(dlss?.HooksOk==true)ResumeNrRoute(nrHandoff);
             Refresh();
             mainCommand=commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
-                HelpMessage="打开设置。xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留常驻 Flip，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗。"
+                HelpMessage="打开设置。xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留常驻 Flip，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗，report 导出诊断包。"
             });
             legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
             pi.UiBuilder.OpenMainUi += Toggle;
@@ -525,9 +525,8 @@ public sealed partial class Plugin : IDalamudPlugin
             Row("原始帧");
             ImGui.TextUnformatted(hudFps+"   ·   "+hudTiming);
             HudSettings();
-            ImGui.SameLine();
         }
-        if (ImGui.Button("复制诊断")) ImGui.SetClipboardText($"SodiumXIV {BuildVersion}\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.ScheduleStats}\n{fg?.LayerStatus}\n{fg?.HudReport}\n{fg?.UiStatusText}\n{fg?.UiSampleText}\n{fg?.XeLLDiagnostic}\n{fg?.AdapterName} · {gpuText} {gpuHint}\n超分路由 · {fg?.RouteReason}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}");
+        DrawReportActions();
         if(fg is {SeparateHud:true,Paused:false} && (fg.Enabled||fg.Combined)&&fg.HudReport.Length>0)ImGui.TextWrapped(fg.HudReport);
         if(fg is {SeparateHud:true,Paused:false}&&(fg.Enabled||fg.Combined)&&fg.UiSampleText.Length>0)ImGui.TextWrapped(fg.UiSampleText);
         if(fg?.XeLLDiagnostic is {Length:>0} ll)ImGui.TextWrapped("上次异常 · "+ll);
@@ -565,6 +564,8 @@ public sealed partial class Plugin : IDalamudPlugin
         if(mainCommand)cleanup.Run(()=>commands.RemoveHandler("/sodium"));
         if(legacyCommand)cleanup.Run(()=>commands.RemoveHandler("/fpcn"));
         if(initialized)cleanup.Run(RestoreOrHandOff);
+        reportCancel.Cancel();
+        reportCancel.Dispose();
         cleanup.Run(DisposeQuality);
         cleanup.Release(gpuLoad);
         cleanup.Release(presentation);

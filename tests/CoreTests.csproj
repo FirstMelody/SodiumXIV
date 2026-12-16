@@ -7,6 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="CleanWindow/**/*.cs;ImGui/**/*.cs;Lifecycle/**/*.cs" />
-    <Compile Include="../Dev/NrResolution.cs;../Dev/NrIdentity.cs;../Dev/OutputPacing.cs;../Dev/HudProbe.cs;../Dev/FrameBoundary.cs;../Dev/PresentHistory.cs;../Dev/CallbackLifetime.cs;../Dev/Teardown.cs;../FileLog.cs" />
+    <Compile Include="../Dev/NrResolution.cs;../Dev/NrIdentity.cs;../Dev/OutputPacing.cs;../Dev/HudProbe.cs;../Dev/FrameBoundary.cs;../Dev/PresentHistory.cs;../Dev/CallbackLifetime.cs;../Dev/Teardown.cs;../Dev/DiagnosticArchive.cs;../FileLog.cs" />
   </ItemGroup>
 </Project>

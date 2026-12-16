@@ -1,4 +1,5 @@
 using FramePerfect;
+using System.IO.Compression;
 
 static void Check(bool ok,string reason)
 {
@@ -331,6 +332,35 @@ try{
         Check(failed.Failure!=null,"log failure was hidden");
     }
     Console.WriteLine("PASS multi-producer logs, shutdown drain and inaccessible path");
+
+    string root=Path.Combine(directory.FullName,"pluginConfigs","SodiumXIV");
+    Directory.CreateDirectory(root);
+    File.WriteAllText(Path.Combine(directory.FullName,"dalamud.log"),
+        "2026-12-16 23:58:06.520 +08:00 [INF] [Chat] [LocalPlugin] SodiumXIV PRIVATE_CHAT\n"+
+        "2026-12-16 23:58:07.520 +08:00 [INF] [LocalPlugin] 正在卸载 SodiumXIV\n"+
+        "2026-12-16 23:58:08.520 +08:00 [WRN] [GameInteropProvider] SodiumXIV is leaking 2 hooks!\n"+
+        "2026-12-16 23:58:09.520 +08:00 [ERR] [Other] PRIVATE_OTHER\n");
+    File.WriteAllText(Path.Combine(root,"other.ini"),"PRIVATE_CONFIG");
+    File.WriteAllText(Path.Combine(root,"startup.log"),"STALE\n"+new string('a',1100000)+
+        "\nDLSS selected\nC:\\Users\\PRIVATE_HOME\\game\\log.txt\ntoken=PRIVATE_KEY\nprivate@example.com\n");
+    using var open=File.Open(Path.Combine(root,"startup.log"),FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite);
+    var archive=DiagnosticArchive.Create(root,@"路径 \\server\PRIVATE_SHARE\file","Mode=Dlaa","ExamplePlugin",[8.25f,9.5f],default);
+    using(var zip=ZipFile.OpenRead(archive)){
+        string Read(string key){
+            using var reader=new StreamReader(zip.GetEntry(key)!.Open());
+            return reader.ReadToEnd();
+        }
+        var text=string.Join("\n",zip.Entries.Select(e=>Read(e.FullName)));
+        Check(zip.Entries.Count==6&&Read("plugins.txt")=="ExamplePlugin"&&!text.Contains("PRIVATE_")&&!text.Contains("STALE")&&!text.Contains("private@example"),"report privacy");
+        Check(text.Contains("DLSS selected")&&text.Contains("正在卸载")&&text.Contains("leaking 2 hooks"),"missing log events");
+        Check(Read("frames.csv").Contains("2,9.5000"),"report frame timing");
+    }
+    try{
+        DiagnosticArchive.Create(root,"","","",[],new CancellationToken(true));
+        throw new Exception("cancelled report exported");
+    }catch(OperationCanceledException){}
+    Check(Directory.GetFiles(Path.GetDirectoryName(archive)!).Length==1,"unfinished diagnostic file");
+    Console.WriteLine("PASS ZIP contents, locked log tail, host filtering, redaction and cancellation");
 }finally{directory.Delete(true);}
 
 namespace FramePerfect
