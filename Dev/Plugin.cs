@@ -193,7 +193,7 @@ public sealed partial class Plugin : IDalamudPlugin
             nextChainRead = Environment.TickCount64 + 5000;
             try
             {
-                var current = SwapChainStatus.Read()+"\n"+string.Join("  ", DisplayOptions.Select(n=>n+"="+(config.System.TryGetUInt(n,out var val)?val.ToString():"?")));
+                var current = DisplayStatus();
                 if (current != chainInfo) Write("DXGI " + current);
                 chainInfo = current;
             }

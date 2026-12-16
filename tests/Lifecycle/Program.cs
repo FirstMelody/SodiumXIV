@@ -68,15 +68,33 @@ class Program
         try{
             var plugin=(IDisposable)ctor.Invoke(args);
             if(fail||Registrations.Count!=(decline?6:7))throw new Exception("Unexpected registration count "+Registrations.Count);
+            // Exercise wraparound, expiry and invariant CSV with no live hooks.
+            var type=plugin.GetType();
+            const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
+            var history=(Array)type.GetField("timeline",fields)!.GetValue(plugin)!;
+            var sample=history.GetType().GetElementType()!.GetConstructors().Single();
+            var mode=asm.GetType("FramePerfect.OutputMode",true)!;
+            object Row(int age,int gpu)=>sample.Invoke([Environment.TickCount64-age,60,16.66f,18f,20f,30f,
+                Enum.Parse(mode,"Flip"),Enum.Parse(mode,"FsrFlip"),true,false,true,false,60f,0f,59f,2f,gpu,true]);
+            history.SetValue(Row(31000,13),28);
+            history.SetValue(Row(2000,98),29);
+            history.SetValue(Row(1000,97),0);
+            type.GetField("cursor",fields)!.SetValue(plugin,1);
             var method=plugin.GetType().GetMethod("CreateReport",BindingFlags.Instance|BindingFlags.NonPublic)!;
             var job=(Task<string>)method.Invoke(plugin,[CancellationToken.None])!;
             using(var zip=System.IO.Compression.ZipFile.OpenRead(job.GetAwaiter().GetResult())){
+                using var timing=new StreamReader(zip.GetEntry("timeline.csv")!.Open());
+                var rows=timing.ReadToEnd().Split('\n',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries);
+                if(rows.Length!=3||!rows[1].EndsWith(",98,NVML")||!rows[2].EndsWith(",97,NVML")||
+                   !rows[1].Contains(",Flip,FsrFlip,")||rows[1].Split(',').Length!=rows[0].Split(',').Length)
+                    throw new Exception("Invalid rolling performance history");
                 using var reader=new StreamReader(zip.GetEntry("plugins.txt")!.Open());
                 string plugins=reader.ReadToEnd();
                 if(plugins.Contains("Disabled")||!plugins.Contains("Alpha Label\tAlpha\t1.2.3.4")||
                    plugins.IndexOf("Zulu",StringComparison.Ordinal)<plugins.IndexOf("Alpha",StringComparison.Ordinal))
                     throw new Exception("Wrong plugin list: "+plugins);
-                if(zip.GetEntry("settings.txt")==null||zip.GetEntry("report.txt")==null)
+                if(zip.GetEntry("settings.txt")==null||zip.GetEntry("report.txt")==null||
+                   zip.GetEntry("modules.txt")?.Length is null or 0||zip.GetEntry("timeline.csv")?.Length is null or 0)
                     throw new Exception("Missing report");
             }
             plugin.Dispose();

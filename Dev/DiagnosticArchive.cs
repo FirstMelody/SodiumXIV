@@ -26,7 +26,7 @@ internal static class DiagnosticArchive
         return text;
     }
 
-    internal static string Create(string root,string report,string settings,string plugins,float[] times,CancellationToken token)
+    internal static string Create(string root,string report,string settings,string plugins,float[] times,string timeline,CancellationToken token)
     {
         var folder=Path.Combine(root,"Diagnostics");
         Directory.CreateDirectory(folder);
@@ -46,6 +46,7 @@ internal static class DiagnosticArchive
                 for(int i=0;i<times.Length;i++)
                     csv.AppendLine(FormattableString.Invariant($"{i+1},{times[i]:F4}"));
                 Add("frames.csv",csv.ToString());
+                Add("timeline.csv",timeline);
                 void Tail(string source,string entry,int limit,bool filterHost=false){
                     token.ThrowIfCancellationRequested();
                     string content;
@@ -83,24 +84,15 @@ internal static class DiagnosticArchive
                     Add(entry,content);
                 }
                 Tail("startup.log","startup.log",1024*1024);
+                // A restart after a crash can rotate the last session out of startup.log.
+                Tail("startup.log.old","startup.previous.log",256*1024);
                 if(Directory.GetParent(root)?.Name.Equals("pluginConfigs",StringComparison.OrdinalIgnoreCase)==true)
                     Tail("../../dalamud.log","dalamud-sodium.log",2*1024*1024,true);
                 Tail("SodiumNR/SodiumNR.log","SodiumNR.log",256*1024);
                 Tail("DLSSG/SodiumDlssg.log","SodiumDlssg.log",256*1024);
-                status.AppendLine("已加载的图形模块");
-                try{
-                    using var process=Process.GetCurrentProcess();
-                    status.AppendLine($"进程私有内存 {process.PrivateMemorySize64/1048576} MiB · 句柄 {process.HandleCount} · 线程 {process.Threads.Count}");
-                    foreach(ProcessModule module in process.Modules){
-                        var key=module.ModuleName.ToLowerInvariant();
-                        if(key is "nvwgf2umx.dll" or "atidxx64.dll" or "amdxx64.dll" or "igd10iumd64.dll" or
-                            "nvngx_dlss.dll" or "nvngx_dlssnr.dll" or "nvngx_dlssg.dll" or "sodiumnr.dll" or
-                            "sodiumdlssg.dll" or "renodx-dlss5.addon64" or "reshade64.dll" or "dxgi.dll" or
-                            "d3d11.dll" or "d3d12.dll" or "sl.interposer.dll" or "sl.dlss_g.dll" or
-                            "amd_fidelityfx_framegeneration_dx12.dll" or "libxess.dll" or "libxess_fg.dll" or "libxell.dll")
-                            status.AppendLine($"{key} · {module.FileVersionInfo.FileVersion}");
-                    }
-                }catch(Exception e){status.AppendLine($"模块枚举未完成 ({e.GetType().Name})");}
+                ModuleInventory.SystemInfo(status);
+                using var process=Process.GetCurrentProcess();
+                Add("modules.txt",ModuleInventory.Read(process,root,status,token));
                 Add("report.txt",status.ToString());
             }
             token.ThrowIfCancellationRequested();

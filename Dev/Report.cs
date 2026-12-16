@@ -11,6 +11,52 @@ public sealed partial class Plugin
     private volatile string reportStatus="",reportPath="";
     private int exporting;
 
+    private string DisplayStatus()=>SwapChainStatus.Read()+"\n"+string.Join("  ", DisplayOptions.Select(n=>n+"="+(config.System.TryGetUInt(n,out var val)?val.ToString():"?")));
+
+    private readonly record struct Sample(long Time,int Count,float Mean,float P95,float P99,float Max,
+        OutputMode Active,OutputMode Requested,bool InWorld,bool Paused,bool Behind,bool Nr,
+        float Limit,float QueueCap,float GpuCap,float Ratio,int Gpu,bool Board);
+    private readonly Sample[] timeline=new Sample[30];
+    private long nextSample,lastSequence;
+    private int cursor;
+    private void SampleDiagnostics()
+    {
+        long now=Environment.TickCount64;
+        if(now<nextSample)return;
+        nextSample=now+1000;
+        if(fg is not {} gen||pacing is not {HookOk:true} timing)return;
+        var history=timing.History;
+        var sequence=history.Sequence;
+        Span<float> times=stackalloc float[512];
+        float mean=0,p95=0,p99=0,max=0;
+        int count=sequence==lastSequence?0:history.Read(times,out mean,out p95,out p99);
+        lastSequence=sequence;
+        foreach(float ms in times[..count])max=Math.Max(max,ms);
+        var gpu=gpuLoad.Peek(gen.AdapterLuid);
+        var sample=new Sample(now,count,mean,p95,p99,max,gen.ActiveMode,gen.SelectedMode,gen.InWorld,gen.Paused,
+            gen.GenerationBehind,nrRouted,gen.Limiter.Current,gen.QueueCap,gen.GpuCap,gen.Limiter.SubmissionRatio,
+            gpu?.Percent??-1,gpu?.Board??false);
+        lock(timeline){
+            timeline[cursor]=sample;
+            cursor=(cursor+1)%timeline.Length;
+        }
+    }
+
+    private string RecentPerformance()
+    {
+        var csv=new StringBuilder("age_ms,samples,original_fps,mean_ms,p95_ms,p99_ms,max_ms,active,requested,in_world,paused,behind,nr,limit_fps,queue_cap_fps,gpu_cap_fps,submission_ratio,gpu_percent,gpu_source\n");
+        lock(timeline){
+            long now=Environment.TickCount64;
+            for(int i=0;i<timeline.Length;i++){
+                var s=timeline[(cursor+i)%timeline.Length];
+                if(s.Time==0||now-s.Time>30000)continue;
+                string source=s.Gpu<0?"NA":s.Board?"NVML":"PDH";
+                csv.AppendLine(FormattableString.Invariant($"{now-s.Time},{s.Count},{(s.Mean>0?1000/s.Mean:0):F2},{s.Mean:F3},{s.P95:F3},{s.P99:F3},{s.Max:F3},{s.Active},{s.Requested},{s.InWorld},{s.Paused},{s.Behind},{s.Nr},{s.Limit:F2},{s.QueueCap:F2},{s.GpuCap:F2},{s.Ratio:F2},{s.Gpu},{source}"));
+            }
+        }
+        return csv.ToString();
+    }
+
     private string DiagnosticSummary()=>$"SodiumXIV {BuildVersion}\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.ScheduleStats}\n{fg?.LayerStatus}\n{fg?.HudReport}\n{fg?.UiStatusText}\n{fg?.UiSampleText}\n{fg?.XeLLDiagnostic}\n{fg?.AdapterName} · {gpuText} {gpuHint}\n超分路由 · {fg?.RouteReason}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}";
 
     private void DrawReportActions()
@@ -19,7 +65,7 @@ public sealed partial class Plugin
         ImGui.SameLine();
         if(Volatile.Read(ref exporting)==0){
             if(ImGui.Button("导出诊断包"))StartReport();
-            if(ImGui.IsItemHovered())ImGui.SetTooltip("包含已加载插件列表、画面设置、运行状态、最近帧时间和插件日志。导出后打开文件位置，不会自动上传。");
+            if(ImGui.IsItemHovered())ImGui.SetTooltip("包含已加载插件和进程模块清单、设备与画面设置、近 30 秒性能摘要及插件日志。导出后打开文件位置，不会自动上传。");
             if(reportPath.Length>0){
                 ImGui.SameLine();
                 if(ImGui.SmallButton("打开位置"))RevealReport(reportPath);
@@ -65,7 +111,7 @@ public sealed partial class Plugin
         var plugins=LoadedPlugins();
         if(fg?.AdapterReady==true){
             try{inputInfo=FrameInputs.Read();}catch(Exception){ /* Keep the last sample. */ }
-            if(chainInfo.Length==0)try{chainInfo=SwapChainStatus.Read();}catch(Exception){ /* Device transition. */ }
+            try{chainInfo=DisplayStatus();}catch(Exception){ /* Device transition. */ }
         }
         var root=Path.GetDirectoryName(log.FilePath)!;
         var times=new float[512];
@@ -78,13 +124,16 @@ public sealed partial class Plugin
             .AppendLine($"{Environment.OSVersion} · {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} · Dalamud {typeof(Dalamud.Plugin.IDalamudPluginInterface).Assembly.GetName().Version}")
             .AppendLine($"DLSS Hook {dlss?.HooksOk} · Present Hook {pacing?.HookOk} · {pacing?.WaitStatus}")
             .AppendLine($"原始帧样本 {n} · 平均 {mean:F2} ms · P95 {p95:F2} ms · P99 {p99:F2} ms")
-            .AppendLine($"输出 {fg?.SelectedMode} · 正在切换 {fg?.Changing} · 后台暂停 {fg?.Paused} · 独占全屏 {fg?.ExclusiveOutput}")
+            .AppendLine($"保存 {OutputSettings.SavedMode(quality)} · 请求 {fg?.SelectedMode} · 当前引擎 {fg?.ActiveMode} · 角色已入场 {fg?.InWorld} · 正在切换 {fg?.Changing} · 后台暂停 {fg?.Paused} · 独占全屏 {fg?.ExclusiveOutput}")
             .AppendLine($"ChillFrame {fg?.ExternalPacing} · Acrylic {fg?.AcrylicLoaded} · CleanWindow 过滤 {cleanWindow?.Attached==true} · 冲突 {fg?.CaptureConflict}")
             .AppendLine($"NR {nrRouted} · 配置 {nrProfile} · 独立版 {standalone!=null} · {standaloneError} {standalone?.Failure}")
             .AppendLine($"NR 工作尺寸 {snapshot.WorkW}×{snapshot.WorkH} · 目标 {snapshot.TargetW}×{snapshot.TargetH} · 交付 {snapshot.Delivered} · 跳过 {snapshot.Skipped} · 模型 {snapshot.ModelUs} us")
             .AppendLine($"{qualityInfo} · {fg?.DlssError} · {fg?.LatencyStats} · {pacing?.ReflexState}")
             .AppendLine($"{fg?.ComboHud} · {fg?.Rate} · {fg?.UiStatusText}")
+            .AppendLine($"原帧上限 {fg?.Limiter.Current:F1} · 队列保护 {fg?.QueueCap:F1} · GPU 保护 {fg?.GpuCap:F1} · 提交倍率估计 {fg?.Limiter.SubmissionRatio:F2}")
+            .AppendLine("timeline.csv · age_ms 为导出前毫秒数，GPU -1 表示无近期读数，NVML 为整卡，PDH 为进程。上限 0 表示未限制。原帧与提交倍率不能代表实际显示帧率。")
             .AppendLine(DiagnosticSummary());
+        if(log.Failure is {} failure)report.AppendLine("日志写入失败 · "+failure);
         if(fg is {} generation){
             var libs=generation.Runtimes;
             foreach(var bundle in new[]{libs.Fsr,libs.XeSr,libs.Intel})
@@ -101,7 +150,17 @@ public sealed partial class Plugin
         foreach(var item in nrSettings)
             if(item.Key.StartsWith("NR",StringComparison.Ordinal)&&item.Key.All(char.IsAsciiLetterOrDigit))
                 settings.AppendLine(FormattableString.Invariant($"{item.Key}={item.Saved}"));
-        return Task.Run(()=>DiagnosticArchive.Create(root,report.ToString(),settings.ToString(),plugins,times,token),token);
+        var recent=RecentPerformance();
+        long renderLuid=fg is {AdapterReady:true} adapter?adapter.AdapterLuid:0;
+        return Task.Run(()=>{
+            if(renderLuid!=0){
+                try{
+                    using var game=Process.GetCurrentProcess();
+                    report.AppendLine(OutputSupport.Read(game.MainWindowHandle,renderLuid));
+                }catch(Exception e){report.AppendLine($"显示器信息读取失败 · {e.GetType().Name}");}
+            }
+            return DiagnosticArchive.Create(root,report.ToString(),settings.ToString(),plugins,times,recent,token);
+        },token);
     }
 
     private void RevealReport(string path)

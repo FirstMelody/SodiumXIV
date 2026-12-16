@@ -6,12 +6,15 @@ internal sealed class PresentHistory
     private readonly float[] samples = new float[512];
     private readonly object gate = new();
     private int next, count;
+    private long sequence;
+    internal long Sequence=>Volatile.Read(ref sequence);
 
     internal void Add(float ms)
     {
         lock(gate)
         {
             if (!float.IsFinite(ms) || ms <= 0 || ms >= 1000) { next=count=0; return; }
+            Volatile.Write(ref sequence,sequence+1);
             samples[next]=ms;
             next=(next+1)%samples.Length;
             count=Math.Min(count+1,samples.Length);

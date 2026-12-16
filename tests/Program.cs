@@ -341,22 +341,41 @@ try{
         "2026-12-16 23:58:08.520 +08:00 [WRN] [GameInteropProvider] SodiumXIV is leaking 2 hooks!\n"+
         "2026-12-16 23:58:09.520 +08:00 [ERR] [Other] PRIVATE_OTHER\n");
     File.WriteAllText(Path.Combine(root,"other.ini"),"PRIVATE_CONFIG");
+    File.WriteAllText(Path.Combine(root,"startup.log.old"),"previous session token=PRIVATE_OLD");
     File.WriteAllText(Path.Combine(root,"startup.log"),"STALE\n"+new string('a',1100000)+
         "\nDLSS selected\nC:\\Users\\PRIVATE_HOME\\game\\log.txt\ntoken=PRIVATE_KEY\nprivate@example.com\n");
     using var open=File.Open(Path.Combine(root,"startup.log"),FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite);
-    var archive=DiagnosticArchive.Create(root,@"路径 \\server\PRIVATE_SHARE\file","Mode=Dlaa","ExamplePlugin",[8.25f,9.5f],default);
+    Check(ModuleInventory.Identify("dxgi.dll","游戏目录","ReShade64.dll")=="ReShade"&&
+        ModuleInventory.Identify("DXGI.dll","Windows","")=="系统组件"&&
+        ModuleInventory.Identify("dxgi.dll","游戏目录","")=="可能的代理"&&
+        ModuleInventory.Identify("graphics-hook64.dll","其他","")=="叠加层/录制候选","module classification");
+    var bridge=Directory.CreateDirectory(Path.Combine(root,"FSR")).FullName;
+    string manifest=Path.Combine(bridge,"bridge.sha256");
+    File.WriteAllText(manifest,"../other");
+    Check(ModuleInventory.CheckBridge(bridge,[])=="清单无效","invalid bridge pointer");
+    byte[] content=[1,2,3];
+    var digest=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(content));
+    string dll=Path.Combine(bridge,digest+".dll");
+    File.WriteAllText(manifest,digest);
+    Check(ModuleInventory.CheckBridge(bridge,[])=="目标缺失","missing bridge");
+    File.WriteAllBytes(dll,content);
+    Check(ModuleInventory.CheckBridge(bridge,[dll]).Contains("SHA256 匹配 · 目标路径已加载 True"),"valid bridge");
+    File.WriteAllText(dll,"PRIVATE_BINARY");
+    var archive=DiagnosticArchive.Create(root,@"路径 \\server\PRIVATE_SHARE\file","Mode=Dlaa","ExamplePlugin",[8.25f,9.5f],"age_ms,gpu_percent\n30,97",default);
     using(var zip=ZipFile.OpenRead(archive)){
         string Read(string key){
             using var reader=new StreamReader(zip.GetEntry(key)!.Open());
             return reader.ReadToEnd();
         }
         var text=string.Join("\n",zip.Entries.Select(e=>Read(e.FullName)));
-        Check(zip.Entries.Count==6&&Read("plugins.txt")=="ExamplePlugin"&&!text.Contains("PRIVATE_")&&!text.Contains("STALE")&&!text.Contains("private@example"),"report privacy");
+        Check(zip.Entries.Count==9&&Read("startup.previous.log").Contains("previous session")&&Read("plugins.txt")=="ExamplePlugin"&&!text.Contains("PRIVATE_")&&!text.Contains("STALE")&&!text.Contains("private@example"),"report privacy");
+        Check(Read("report.txt").Contains("SHA256 不匹配")&&Read("modules.txt").Contains("原始文件名")&&
+            Read("timeline.csv").Contains("30,97"),"module or timeline data missing");
         Check(text.Contains("DLSS selected")&&text.Contains("正在卸载")&&text.Contains("leaking 2 hooks"),"missing log events");
         Check(Read("frames.csv").Contains("2,9.5000"),"report frame timing");
     }
     try{
-        DiagnosticArchive.Create(root,"","","",[],new CancellationToken(true));
+        DiagnosticArchive.Create(root,"","","",[],"",new CancellationToken(true));
         throw new Exception("cancelled report exported");
     }catch(OperationCanceledException){}
     Check(Directory.GetFiles(Path.GetDirectoryName(archive)!).Length==1,"unfinished diagnostic file");

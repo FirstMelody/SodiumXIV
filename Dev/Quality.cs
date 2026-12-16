@@ -138,6 +138,7 @@ public sealed partial class Plugin
             fg?.AutoFlip(quality,trial.Owned);
             fg?.OutputTick();
             dlss?.Update();
+            SampleDiagnostics();
             if(visible && page==2 && Environment.TickCount64>=nextInputs)
             {
                 nextInputs=Environment.TickCount64+5000;

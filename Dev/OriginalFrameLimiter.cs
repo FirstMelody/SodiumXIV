@@ -11,6 +11,7 @@ internal sealed class OriginalFrameLimiter : IDisposable
     private long next;
     private long previousPeriod;
     private volatile float ratio;
+    internal float SubmissionRatio=>ratio;
     private long waited;
     private int spareWindows;
     private volatile int probe;

@@ -22,6 +22,10 @@ internal sealed class GpuLoad : IDisposable
         Interlocked.Exchange(ref adapter,luid);
         if(luid!=0 && Volatile.Read(ref worker)==null && !stop.IsCancellationRequested)
             lock(stop)worker??=Task.Run(Loop);
+        return Peek(luid);
+    }
+    internal Sample? Peek(long luid){
+        long now=Environment.TickCount64;
         var value=latest;
         return value!=null&&value.Adapter==luid&&now-value.Time<2500?value:null;
     }

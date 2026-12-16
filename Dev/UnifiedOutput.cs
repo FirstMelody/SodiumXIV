@@ -414,6 +414,7 @@ internal sealed unsafe partial class FrameGeneration
     }
     internal int StreamlineLimit {get;private set;}
     internal GpuLoad? GpuMonitor;
+    internal float QueueCap=>pressure.Cap;
     internal float GpuCap=>pressure.Gpu.Cap;
     private float UpdateScheduleStats(int missed,int locked){
         uint peak;
