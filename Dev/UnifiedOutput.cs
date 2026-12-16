@@ -553,6 +553,8 @@ internal sealed unsafe partial class FrameGeneration
             unifiedOpenXe=(delegate* unmanaged<nint*,nint*,void*,char*,int,int>)xeOpen;
             xeOptions=(delegate* unmanaged<nint,int,int,int>)xeSet;
         }
+        traceFrameOrder=NativeLibrary.TryGetExport(module,"traceFrameOrder",out var traceExport)
+            ?(delegate* unmanaged<nint,int,void>)traceExport:null;
         if(NativeLibrary.TryGetExport(module,"nvOptions",out var options))nvOptions=(delegate* unmanaged<nint,int,int,int>)options;
         if(NativeLibrary.TryGetExport(module,"dlssgEngine",out var engineSetter))dlssgEngine=(delegate* unmanaged<int,void>)engineSetter;
         if(uiSetMode!=null)uiSetMode(uiDetect);
@@ -896,9 +898,30 @@ internal sealed unsafe partial class FrameGeneration
             }
         }catch(Exception ex){ComboFail(ex.Message);CloseCombined();}
     }
+    private delegate* unmanaged<nint,int,void> traceFrameOrder;
+    private long traceUntil;
+    private bool traceApplied;
+    internal void ToggleFrameTrace(){
+        long now=Environment.TickCount64;
+        traceUntil=traceUntil>now?0:now+60000;
+        log(traceUntil==0?"帧序诊断 · 关闭":"帧序诊断 · 开启 60 秒");
+    }
+    private void DrawFrameTrace(){
+        var viewport=ImGui.GetMainViewport();
+        var draw=ImGui.GetForegroundDrawList(viewport);
+        var origin=viewport.Pos+new System.Numerics.Vector2(MathF.Floor(viewport.Size.X/2)-132,8);
+        int code=0xd000|(ImGui.GetFrameCount()&4095);
+        for(int i=0;i<16;i++){
+            var p=origin+new System.Numerics.Vector2(8*i,0);
+            uint color=((code>>(15-i))&1)!=0?0xffffffffu:0xff000000u;
+            draw.AddRectFilled(p,p+new System.Numerics.Vector2(8,6),color);
+            draw.AddRectFilled(p+new System.Numerics.Vector2(0,6),p+new System.Numerics.Vector2(8,12),color^0xffffffu);
+        }
+    }
     private void QueueCombined(){
         if(Paused||(!Combined&&!SessionFlip)||session==0||disposed)return;
         try{
+            if(traceUntil>Environment.TickCount64)DrawFrameTrace();
             uiTail??=new UiTail(SubmitCombined,log);
             uiTail.Queue();
         }catch(Exception ex){ComboFail(ex.Message);}
@@ -917,6 +940,11 @@ internal sealed unsafe partial class FrameGeneration
             if(disposed||Paused||(!Combined&&!SessionFlip)||session==0||engine==0)return;
             var dev=Device.Instance();
             if(dev==null||dev->SwapChain==null||(nint)dev->SwapChain->DXGISwapChain!=sessionSource)return;
+            bool trace=traceUntil>Environment.TickCount64;
+            if(traceFrameOrder!=null&&(trace||traceApplied)){
+                traceFrameOrder(engine,trace?1:0);
+                traceApplied=trace;
+            }
             int rc=PlainFrames?unifiedPlain(engine,(void*)sessionSource):(IntelActive||DlssActive)?SubmitIntel():unifiedSubmit(engine,(void*)sessionSource);
             if(rc<0)ComboFail($"取帧失败 {rc}");
             else if(rc==0){

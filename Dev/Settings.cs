@@ -20,6 +20,7 @@ public sealed partial class Plugin
         string action=args.Trim().ToLowerInvariant();
         if(action=="hud"){SetHud(!quality.ShowPerformance);return;}
         if(fg==null){Toggle();return;}
+        if(action=="traceframes"){fg.ToggleFrameTrace();return;}
         var current=fg.SettingsMode(quality);
         OutputMode? mode=action switch{
             "dlssg"=>OutputMode.DlssFlip,

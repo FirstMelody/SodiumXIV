@@ -1033,6 +1033,15 @@ struct Engine {
         else self.fault=-__LINE__;
         return rc;
     }
+    // Producer only. Mark copies after composition, never the game back buffer.
+    bool traceOrder{};
+    void stampOrder(unsigned slot,UINT code){
+        UINT pixels[12][128];
+        for(unsigned y=0;y<12;y++)for(unsigned x=0;x<128;x++)
+            pixels[y][x]=(((code>>(15-x/8))&1)^(y>=6))?0xffffffff:0xff000000;
+        D3D11_BOX box{W/2+4,8,0,W/2+132,20,1};
+        ctx->UpdateSubresource(input[slot].image.Get(),0,&box,pixels,512,0);
+    }
     int enqueue(IDXGISwapChain* sc,bool plain=false){
         const bool uiDone=uiOpen;
         closeEvents();uiOpen=false;
@@ -1102,6 +1111,11 @@ struct Engine {
                 if(!reference.ready()){queuedPlain=reset=true;uiState=reference.cooldown?22:18;}
                 else if(!queuedPlain)uiState=drawCandidate?23:19;
             }
+        }
+        if(traceOrder&&W>=272&&H>=20){
+            UINT id=UINT(frame+1)&4095;
+            stampOrder(0,0xa000|id);
+            if(isolated&&!queuedPlain)stampOrder(3,0xb000|id);
         }
         uiEnded=uiBgTaken=false;
         queuedAt=steady_clock::now();
@@ -1687,3 +1701,6 @@ API void release(Engine* e){
     delete e;
 }
 #include "Unified.h"
+API void traceFrameOrder(Engine* engine,int enabled){
+    if(engine)engine->traceOrder=enabled!=0;
+}

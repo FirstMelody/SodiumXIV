@@ -182,6 +182,29 @@ int main(int argc,char** argv){
         CHECK(a.As(&probe.a));CHECK(ctx.As(&probe.ctx));
         probe.ready=true;probe.W=W;probe.H=H;
         td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        {
+            ComPtr<ID3D11Texture2D> read;
+            auto staging=td;
+            staging.Usage=D3D11_USAGE_STAGING;staging.BindFlags=staging.MiscFlags=0;
+            staging.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            CHECK(a->CreateTexture2D(&staging,nullptr,&read));
+            for(UINT slot:{0u,3u}){
+                CHECK(a->CreateTexture2D(&td,nullptr,&probe.input[slot].image));
+                UINT code=slot?0xb5a3:0xa5a3;
+                probe.stampOrder(slot,code);
+                ctx->CopyResource(read.Get(),probe.input[slot].image.Get());
+                D3D11_MAPPED_SUBRESOURCE m{};
+                CHECK(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&m));
+                for(UINT row=0;row<2;row++){
+                    auto p=reinterpret_cast<const UINT*>(static_cast<const BYTE*>(m.pData)+(11+row*6)*m.RowPitch);
+                    UINT actual=0;
+                    for(UINT i=0;i<16;i++)actual=2*actual+(p[W/2+8+i*8]==0xffffffff);
+                    if(actual!=(row?(code^65535):code))return 160;
+                }
+                ctx->Unmap(read.Get(),0);
+            }
+            puts("PASS: frame order color and overlay tags");
+        }
         CHECK(a->CreateTexture2D(&td,nullptr,&probe.input[5].image));
         ctx->OMSetRenderTargets(1,color.GetAddressOf(),nullptr);
         if(probe.saveBound(sc.Get(),v.Get())!=0||probe.saveBound(sc.Get(),back.Get())!=1||!probe.gotScene)return 158;
