@@ -204,6 +204,34 @@ int main(int argc,char** argv){
                 ctx->Unmap(read.Get(),0);
             }
             puts("PASS: frame order color and overlay tags");
+            // Simulate the SDK reading its previous input while D3D11 is
+            // producing the next one. Both slots must still carry their IDs.
+            for(bool protect:{false,true}){
+                Engine ring{};
+                ring.testHistory=protect;
+                ring.W=W;ring.H=H;
+                CHECK(ctx.As(&ring.ctx));
+                for(auto set:{ring.input,ring.work,ring.historySlot})
+                    CHECK(a->CreateTexture2D(&td,nullptr,&set[3].image));
+                ring.stampOrder(3,0xb000|940);
+                ring.takeFrame();
+                auto previous=ring.work[3].image;
+                ring.stampOrder(3,0xb000|941);
+                ring.takeFrame();
+                ring.stampOrder(3,0xb000|942);
+                for(auto image:{previous.Get(),ring.work[3].image.Get()}){
+                    ctx->CopyResource(read.Get(),image);
+                    D3D11_MAPPED_SUBRESOURCE m{};
+                    CHECK(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&m));
+                    auto p=reinterpret_cast<const UINT*>(static_cast<const BYTE*>(m.pData)+11*m.RowPitch);
+                    UINT actual=0;
+                    for(UINT i=0;i<16;i++)actual=2*actual+(p[W/2+8+i*8]==0xffffffff);
+                    ctx->Unmap(read.Get(),0);
+                    const UINT expected=image==previous.Get()?(protect?940:942):941;
+                    if(actual!=(0xb000|expected))return 161;
+                }
+                printf("PASS: previous/current under producer overlap: %u/941, history=%d\n",protect?940:942,protect);
+            }
         }
         CHECK(a->CreateTexture2D(&td,nullptr,&probe.input[5].image));
         ctx->OMSetRenderTargets(1,color.GetAddressOf(),nullptr);
@@ -417,7 +445,7 @@ int main(int argc,char** argv){
             CHECK(a->CreateRenderTargetView(low.Get(),nullptr,&sceneTarget));
         }
         const std::string_view mode(argv[1]);
-        const bool offscreen=mode=="offscreen"||mode=="offscreen-intel";
+        const bool offscreen=mode=="offscreen-history"||mode=="offscreen"||mode=="offscreen-intel";
         const bool hudProbe=mode=="hud-probe"||mode=="hud-probe-intel";
         const bool dualTest=mode=="dual";
         const bool protect=mode=="protect"||mode=="protect-intel";
@@ -426,8 +454,8 @@ int main(int argc,char** argv){
         const bool glass=mode=="glass";
         const bool limited=mode=="layers-limited";
         const bool observe=mode=="layers-probe";
-        const bool replay=mode=="layers-native"||limited;
-        bool fx=observe||replay||mode=="layers"||mode=="layers-intel";
+        const bool replay=mode=="layers-native-history"||mode=="layers-native"||limited;
+        bool fx=observe||replay||mode=="layers-history"||mode=="layers"||mode=="layers-intel";
         if(fx&&!layers::connect(sc.Get())){printf("ReShade not registered\n");return 101;}
         if(fx){
             auto event=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(GetModuleHandleW(L"dxgi.dll"),"ReShadeRegisterEvent"));
@@ -484,6 +512,7 @@ int main(int argc,char** argv){
             UnifiedSession session;
             auto e=session.e.get();
             e->hasLayers=fx;
+            e->testHistory=mode=="history"||mode=="offscreen-history"||mode=="layers-history"||mode=="layers-native-history";
             e->useIntel=mode=="mfg"||mode=="offscreen-intel"||mode=="marker-gap"||mode=="hud-probe-intel"||mode=="layers-intel"||mode=="intel"||mode=="focus-intel"||mode=="cadence-intel";
             if(mode=="protect-intel")e->useIntel=true;
             if(cadenceTest)setCadence(e,profiles[cycle]);

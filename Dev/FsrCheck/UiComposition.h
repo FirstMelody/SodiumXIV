@@ -20,13 +20,13 @@ inline constexpr char straightAlpha[]=R"(
 )";
 struct Mask {
     ComPtr<ID3D11Texture2D> before,after,scene,gameEnd,uiBg;
-    ComPtr<ID3D11CommandList> dispatch[2],replay[2];
+    ComPtr<ID3D11CommandList> dispatch[3],replay[3];
     ComPtr<ID3D11ComputeShader> cs;
     struct Slot {
         ComPtr<ID3D11Texture2D> finalImage;
         ComPtr<ID3D11UnorderedAccessView> clean,ui;
-    } slots[2];
-    bool init(ID3D11Device* dev,Surface* first,Surface* second,ID3D11Buffer* params,ID3D11ShaderResourceView* transmittance){
+    } slots[3];
+    bool init(ID3D11Device* dev,Surface* first,Surface* second,ID3D11Buffer* params,ID3D11ShaderResourceView* transmittance,Surface* third=nullptr){
         // Compare only within each colour space. A full-screen effect is not UI.
         // k.x: offscreen HUD coverage stored in scene alpha, k.w: tolerance.
         // m.x: take the early layer from the native UI mask (t4, transmittance of the HUD draws)
@@ -74,6 +74,7 @@ struct Mask {
         for(auto t:{before.GetAddressOf(),after.GetAddressOf(),scene.GetAddressOf()})
             if(FAILED(dev->CreateTexture2D(&d,nullptr,t)))return false;
         slots[0]={first[0].image,first[5].uav,first[3].uav};
+        if(third)slots[2]={third[0].image,third[5].uav,third[3].uav};
         slots[1]={second[0].image,second[5].uav,second[3].uav};
         return record(dev,params,nullptr,dispatch)&&(!transmittance||prepareReplay(dev,params,transmittance));
     }
@@ -81,13 +82,13 @@ struct Mask {
         D3D11_TEXTURE2D_DESC desc{};scene->GetDesc(&desc);
         if(SUCCEEDED(dev->CreateTexture2D(&desc,nullptr,&gameEnd))&&SUCCEEDED(dev->CreateTexture2D(&desc,nullptr,&uiBg))&&
            record(dev,params,transmittance,replay))return true;
-        gameEnd.Reset();uiBg.Reset();replay[0].Reset();replay[1].Reset();return false;
+        gameEnd.Reset();uiBg.Reset();for(auto& list:replay)list.Reset();return false;
     }
     bool record(ID3D11Device* dev,ID3D11Buffer* params,ID3D11ShaderResourceView* transmittance,ComPtr<ID3D11CommandList>* lists){
         ComPtr<ID3D11DeviceContext> deferred;
         if(FAILED(dev->CreateDeferredContext(0,&deferred)))return false;
         D3D11_TEXTURE2D_DESC d{};scene->GetDesc(&d);
-        for(int i=0;i<2;i++){
+        for(int i=0;i<3&&slots[i].finalImage;i++){
             const auto& slot=slots[i];
             ComPtr<ID3D11ShaderResourceView> views[7];
             ID3D11ShaderResourceView* raw[7]{};
@@ -128,11 +129,15 @@ struct UiCompositor {
     Mask maskFx;
     Coverage coverage;
     ComPtr<ID3D11Buffer> maskParams;
-    ID3D11Texture2D* firstSlot{};
+    ID3D11Texture2D *firstSlot{},*thirdSlot{};
+    int slotIndex(const Surface* set)const{
+        auto p=set[0].image.Get();
+        return p==firstSlot?0:p==thirdSlot?2:1;
+    }
     bool maskReady{};
     UINT lastFlags=~0u;
     int init(ID3D11Device* device,ID3D11DeviceContext* deferred,Surface* input,Surface* work,
-             UINT W,UINT H,bool unified,bool hasLayers,std::atomic<unsigned>& error){
+             UINT W,UINT H,bool unified,bool hasLayers,std::atomic<unsigned>& error,Surface* third=nullptr){
         if(unified){
             // Extract changed pixels before interpolation, including translucent panels.
             // Preserve the final colour on real frames. Unchanged pixels stay transparent.
@@ -176,7 +181,8 @@ struct UiCompositor {
             ComPtr<ID3DBlob> codeMask;ComPtr<ID3D11ComputeShader> extract;
             CHECK(D3DCompile(mask.data(),mask.size(),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&codeMask,nullptr));
             CHECK(device->CreateComputeShader(codeMask->GetBufferPointer(),codeMask->GetBufferSize(),nullptr,&extract));
-            for(auto surfaces:{input,work}){
+            for(auto surfaces:{input,work,third}){
+                if(!surfaces)continue;
                 ComPtr<ID3D11ShaderResourceView> scene,finalColor;
                 CHECK(device->CreateShaderResourceView(surfaces[5].image.Get(),nullptr,&scene));
                 CHECK(device->CreateShaderResourceView(surfaces[0].image.Get(),nullptr,&finalColor));
@@ -189,11 +195,12 @@ struct UiCompositor {
                 CHECK(deferred->FinishCommandList(FALSE,&surfaces[0].overlay));
             }
             firstSlot=input[0].image.Get();
+            thirdSlot=third?third[0].image.Get():nullptr;
             if(hasLayers){
-                maskReady=maskFx.init(device,input,work,maskParams.Get(),nullptr);
+                maskReady=maskFx.init(device,input,work,maskParams.Get(),nullptr,third);
             }
             if(!coverage.init(device,input,work,maskParams.Get(),maskReady?maskFx.scene.Get():nullptr,
-                              maskReady?maskFx.before.Get():nullptr))coverage={};
+                              maskReady?maskFx.before.Get():nullptr,third))coverage={};
             return 0;
         }
         // Keep the interpolated scene wherever the game did not draw the HUD.
@@ -241,7 +248,7 @@ struct UiCompositor {
         if(frame.pair){
             if(!frame.inMask)context->CopyResource(maskFx.scene.Get(),input[5].image.Get());
             auto& lists=frame.native?maskFx.replay:maskFx.dispatch;
-            context->ExecuteCommandList(lists[firstSlot!=input[0].image.Get()].Get(),TRUE);
+            context->ExecuteCommandList(lists[slotIndex(input)].Get(),TRUE);
         }else context->ExecuteCommandList(input[0].overlay.Get(),TRUE);
     }
 };

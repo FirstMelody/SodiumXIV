@@ -45,12 +45,12 @@ struct CandidateCheck {
 };
 
 struct Coverage {
-    ComPtr<ID3D11CommandList> lists[2][2];
+    ComPtr<ID3D11CommandList> lists[2][3];
     ComPtr<ID3D11Buffer> read;
     UINT64 next{},due{};
     bool native{},paired{};
     bool init(ID3D11Device* device,Surface* first,Surface* second,ID3D11Buffer* params,
-              ID3D11Texture2D* scene,ID3D11Texture2D* before){
+              ID3D11Texture2D* scene,ID3D11Texture2D* before,Surface* third=nullptr){
         const char source[]=R"(
             cbuffer P:register(b0){float4 k;float4 m;};
             Texture2D<float4> scene:register(t0),pre:register(t1),clean:register(t2),ui:register(t3),finalColor:register(t4);
@@ -99,8 +99,8 @@ struct Coverage {
            FAILED(device->CreateUnorderedAccessView(result.Get(),&view,&output)))return false;
         desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         if(FAILED(device->CreateBuffer(&desc,nullptr,&read)))return false;
-        for(int pair=0;pair<=(scene&&before?1:0);++pair)for(int slot=0;slot<2;++slot){
-            auto surfaces=slot&&second?second:first;
+        for(int pair=0;pair<=(scene&&before?1:0);++pair)for(int slot=0;slot<(third?3:2);++slot){
+            auto surfaces=slot==2?third:slot&&second?second:first;
             auto clean=surfaces[5].image.Get(),last=surfaces[slot&&!second?4:0].image.Get();
             ID3D11Texture2D* sources[]={pair?scene:clean,pair?before:last,clean,surfaces[3].image.Get(),last};
             ComPtr<ID3D11ShaderResourceView> views[5];

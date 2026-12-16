@@ -255,7 +255,7 @@ struct Engine {
     std::atomic<UINT64> sampleStats{};
     void sampleCoverage(bool paired,bool native){
         auto& coverage=compositor.coverage;
-        auto& list=coverage.lists[paired][compositor.firstSlot!=input[0].image.Get()];
+        auto& list=coverage.lists[paired][compositor.slotIndex(input)];
         if(!list)return;
         if(coverage.paired!=paired||referenceChanged()){
             coverage.due=coverage.next=0;health={};reference.stable=0;
@@ -398,6 +398,8 @@ struct Engine {
         CHECK(b->CreateCommandQueue(&qd,IID_PPV_ARGS(&queue)));
         DXGI_FORMAT formats[]={DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R16G16_FLOAT,DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R8G8B8A8_UNORM};
         auto prepareInputs=[&]() -> int {
+            const int slotCount=unified?(retainHistory()?3:2):1;
+            Surface* sets[]={input,work,historySlot};
             CHECK(b->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&fence)));
             ComPtr<ID3D11Device5> device5;CHECK(a.As(&device5));
             HANDLE handle{};
@@ -411,9 +413,9 @@ struct Engine {
             for(auto& alloc:allocators)CHECK(b->CreateCommandAllocator(qd.Type,IID_PPV_ARGS(&alloc)));
             CHECK(b->CreateCommandList(0,qd.Type,allocators[0].Get(),nullptr,IID_PPV_ARGS(&cmd)));
             CHECK(cmd->Close());
-            for(int slot=0;slot<(unified?2:1);slot++)for(int i=0;i<6;i++){
+            for(int slot=0;slot<slotCount;slot++)for(int i=0;i<6;i++){
                 if(unified&&i==4)continue;
-                auto& v=slot?work[i]:input[i];
+                auto& v=sets[slot][i];
                 D3D11_TEXTURE2D_DESC td{};td.Width=W;td.Height=H;td.MipLevels=td.ArraySize=td.SampleDesc.Count=1;
                 td.Format=formats[i];td.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
                 td.MiscFlags=D3D11_RESOURCE_MISC_SHARED_NTHANDLE|D3D11_RESOURCE_MISC_SHARED;
@@ -437,19 +439,19 @@ struct Engine {
             CHECK(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&code,nullptr));
             CHECK(a->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs));
             // Pre-record once on the worker. Never retain client textures across frames.
-            for(int slot=0;slot<(unified?2:1);slot++){
+            for(int slot=0;slot<slotCount;slot++){
                 auto recordDepth=[&](auto& list,UINT gx,UINT gy){
                     deferred->CSSetShader(cs.Get(),nullptr,0);
                     deferred->CSSetShaderResources(0,1,view.GetAddressOf());
-                    deferred->CSSetUnorderedAccessViews(0,1,(slot?work:input)[1].uav.GetAddressOf(),nullptr);
+                    deferred->CSSetUnorderedAccessViews(0,1,sets[slot][1].uav.GetAddressOf(),nullptr);
                     deferred->Dispatch(gx,gy,1);
                     return deferred->FinishCommandList(FALSE,list.GetAddressOf());
                 };
-                CHECK(recordDepth(slot?workConvert:convert,(W+7)/8,(H+7)/8));
+                CHECK(recordDepth(slot==2?historyConvert:slot?workConvert:convert,(W+7)/8,(H+7)/8));
                 if(useNv&&UINT64(W)*H>=6000000)
-                    CHECK(recordDepth(slot?workQualityConvert:qualityConvert,qualityGroups(W),qualityGroups(H)));
+                    CHECK(recordDepth(slot==2?historyQualityConvert:slot?workQualityConvert:qualityConvert,qualityGroups(W),qualityGroups(H)));
             }
-            return compositor.init(a.Get(),deferred.Get(),input,work,W,H,unified,hasLayers,error);
+            return compositor.init(a.Get(),deferred.Get(),input,work,W,H,unified,hasLayers,error,slotCount==3?historySlot:nullptr);
         };
         int inputResult=0;
         // RAII joins on every early return, before device/context teardown.
@@ -590,7 +592,7 @@ struct Engine {
         ctx->CopyResource(hud.post.Get(),src.Get());
         // Unified output has not yet captured the final Dalamud/ReShade image.
         ctx->CopyResource(unified?input[0].image.Get():hud.standalone.Get(),back.Get());
-        ctx->ExecuteCommandList(hud.lists[hud.first!=input[5].image.Get()].Get(),TRUE);
+        ctx->ExecuteCommandList(hud.lists[hud.slotIndex(input)].Get(),TRUE);
         resolved=gotScene=true;
         return 1;
     }
@@ -1000,7 +1002,19 @@ struct Engine {
     bool unified{};
     // Producer publishes one immutable frame. Only the worker swaps slots,
     // after the previous pair retires and before releasing the producer.
-    Surface work[6];
+    Surface work[6],historySlot[6];
+    ComPtr<ID3D11CommandList> historyConvert,historyQualityConvert;
+    // Streamline may sample N-1 during N. The producer must not recycle N-1
+    // for N+1 while N is still in flight. No extra pending submission.
+    bool retainHistory()const{
+#ifdef FPCN_COMBO_TEST
+        if(testHistory)return true;
+#endif
+        return useNv;
+    }
+#ifdef FPCN_COMBO_TEST
+    bool testHistory{};
+#endif
     ComPtr<ID3D11CommandList> workConvert;
     bool queuedPlain{},plainOutput{};
     struct Snapshot {
@@ -1012,6 +1026,11 @@ struct Engine {
     std::atomic<bool> rendering{},nvWarming{};
     Snapshot takeFrame(){
         Snapshot data{frame,rw,rh,jx,jy,mx,my,dt,reset,isolated,queuedPlain,queuedDual};
+        if(retainHistory()){
+            for(int i:{0,1,2,3,5})std::swap(work[i],historySlot[i]);
+            workConvert.Swap(historyConvert);
+            workQualityConvert.Swap(historyQualityConvert);
+        }
         for(int i:{0,1,2,3,5})std::swap(work[i],input[i]);
         workConvert.Swap(convert);
         workQualityConvert.Swap(qualityConvert);
@@ -1552,7 +1571,7 @@ struct Engine {
         while(true){
             const auto requested=hudRequest.load();
             if(requested!=DXGI_FORMAT_UNKNOWN&&!stopping){
-                hud.prepare(a.Get(),input,unified?work:nullptr,requested);
+                hud.prepare(a.Get(),input,unified?work:nullptr,requested,retainHistory()?historySlot:nullptr);
                 hudRequest=DXGI_FORMAT_UNKNOWN;
             }
             if(busy){
