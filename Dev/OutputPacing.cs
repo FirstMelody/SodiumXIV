@@ -23,15 +23,16 @@ internal struct CameraContinuity
 internal sealed class ReflexPlacement
 {
     private long retryAt;
-    private int misses, attempts;
+    private int misses;
     internal bool TryEarly(long now)=>now>=retryAt;
-    internal void Reset(){retryAt=0;attempts=misses=0;}
+    internal void Reset(){retryAt=0;misses=0;}
     internal void Report(bool success,long now)
     {
-        if(!success && ++misses>=3){
-            retryAt=now+5000;
-            attempts=misses=0;
-        }else if(++attempts>=32)attempts=misses=0;
+        if(success){Reset();return;}
+        if(++misses>=3){
+            retryAt=now+250;
+            misses=0;
+        }
     }
 }
 

@@ -144,7 +144,7 @@ internal sealed unsafe partial class FrameGeneration
     private readonly QueuePressure pressure=new();
     internal bool ExternalPacing;
     internal PresentHistory? SourceTiming;
-    private int latencyCalls;
+    private int latencyCalls,earlyCount,frameCount;
     internal string LatencyLabel=>WantsStreamline?(LatencyResult==3?"Reflex · 帧首":"Reflex · 输出线程"):LatencyResult switch{
         3=>"Streamline Reflex 开",1=>"XeLL 开",2=>"Anti-Lag 2 开",-1=>"XeLL 异常",-2=>"Anti-Lag 2 不可用",
         _=>WantsXeLL?"XeLL 等待中":"低延迟待机"
@@ -162,16 +162,18 @@ internal sealed unsafe partial class FrameGeneration
             uint us=0;
             long start=System.Diagnostics.Stopwatch.GetTimestamp();
             bool nv=WantsStreamline && reflexReleased;
+            if(!nv)earlyCount=frameCount=0;
             bool attempt=nv && !ExternalPacing && latencyPolicy.TryEarly(Environment.TickCount64);
             bool active=attempt || ((WantsXeLL||request)&&reflexReleased);
             int result=latencyStart(engine,active?1:0,request?1:0,&us);
+            if(nv){frameCount++;if(result==3)earlyCount++;}
             if(attempt)latencyPolicy.Report(result==3,Environment.TickCount64);
             else if(!nv)latencyPolicy.Reset();
             long ticks=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(result!=LatencyResult){
                 LatencyResult=result;
                 LatencyStats="";latencyCalls=0;latencyTicks=0;nextLatencyStats=0;
-                log("低延迟 · "+LatencyLabel);
+                if(!nv)log("低延迟 · "+LatencyLabel);
             }
             if(result<=0)return;
             latencyTicks+=ticks;latencyCalls++;
@@ -852,11 +854,14 @@ internal sealed unsafe partial class FrameGeneration
                 ReportHud(IntelActive,now);
                 pressure.Observe(balanceFsrQueue&&lastDisplay!=0,completed,busySkips,now-combinedSample);
                 float service=UpdateScheduleStats(missed,locked);
+                if(frameCount!=0)ScheduleStats+=$" · Reflex 帧首 {earlyCount}/{frameCount}";
+                earlyCount=frameCount=0;
                 bool protect=balanceFsrQueue&&lastDisplay!=0&&InWorld&&!Paused&&submissions>completed;
-                int gpu=protect?(GpuMonitor?.Read(AdapterLuid)?.Percent??-1):-1;
+                var sample=protect?GpuMonitor?.Read(AdapterLuid):null;
+                int gpu=sample?.Percent??-1;
                 float previousCap=GpuCap;
                 pressure.Gpu.Observe(protect&&pressure.Cap==0,completed,now-combinedSample,gpu,service);
-                if(gpu>=0)ScheduleStats+=$" · GPU {gpu}%";
+                if(gpu>=0)ScheduleStats+=$" · GPU {gpu}% {(sample!.Board?"NVML":"PDH")}";
                 if(GpuCap>0)ScheduleStats+=$" · GPU 保护 {GpuCap:F1} FPS";
                 if(previousCap!=GpuCap)log($"GPU 保护 · 原帧上限 {previousCap:F1} → {GpuCap:F1} · 利用率 {gpu} · 输入耗时 {service:F2} ms");
                 TrackDeficit(now,lastDisplay!=0?completed+missed:0,submissions);

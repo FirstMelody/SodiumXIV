@@ -37,7 +37,7 @@ public sealed partial class Plugin
     private void UpdateHud()
     {
         var load=gpuLoad.Read(fg is {AdapterReady:true}?fg.AdapterLuid:0);
-        gpuText=load==null?"GPU --":$"GPU {load.Percent}%";
+        gpuText=load==null?"GPU --":$"GPU {load.Percent}%{(load.Board?"":" · 进程")}";
         gpuHint=fg is {GpuCap:>0,Combined:true,Paused:false}?$"GPU 保护 · 原帧上限 {fg.GpuCap:F1} FPS":load is {High:true,Percent:>=96}&&fg is {InWorld:true,Paused:false,GenerationBehind:true}
             &&(fg.Combined||fg.Enabled)&&FrameGeneration.GameForeground()
             ?"GPU 满载且补帧增益偏低，建议关闭补帧或降低渲染比例":"";

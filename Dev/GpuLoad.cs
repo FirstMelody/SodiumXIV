@@ -14,7 +14,7 @@ internal sealed class GpuLoad : IDisposable
     private readonly CancellationTokenSource stop=new();
     private long lastUse,adapter;
     private Task? worker;
-    internal sealed record Sample(long Adapter,long Time,int Percent,bool High);
+    internal sealed record Sample(long Adapter,long Time,int Percent,bool High,bool Board);
     private volatile Sample? latest;
     internal Sample? Read(long luid){
         long now=Environment.TickCount64;
@@ -37,14 +37,21 @@ internal sealed class GpuLoad : IDisposable
                 nint query=0;
                 try{
                     long id=Interlocked.Read(ref adapter);
-                    if(id!=0&&Environment.TickCount64-Interlocked.Read(ref lastUse)<2000&&
-                       PdhOpenQueryW(0,0,out query)==0&&
-                       PdhAddEnglishCounterW(query,@"\GPU Engine(*)\Utilization Percentage",0,out var counter)==0){
+                    if(id!=0&&Environment.TickCount64-Interlocked.Read(ref lastUse)<2000){
+                        using var nv=new NvidiaLoad(id);
+                        nint counter=0;
+                        bool pdh=PdhOpenQueryW(0,0,out query)==0&&
+                            PdhAddEnglishCounterW(query,@"\GPU Engine(*)\Utilization Percentage",0,out counter)==0;
                         string prefix=$"pid_{Environment.ProcessId}_luid_0x{(uint)(id>>32):x8}_0x{(uint)id:x8}_";
                         high=low=0;
-                        while(PdhCollectQueryData(query)==0){
-                            int load=Peak(counter,prefix);
-                            latest=load<0?null:new(id,Environment.TickCount64,load,Observe(load));
+                        while(!token.IsCancellationRequested){
+                            int load=nv.Read();
+                            bool board=load>=0;
+                            if(!board){
+                                if(!pdh||PdhCollectQueryData(query)!=0){latest=null;break;}
+                                load=Peak(counter,prefix);
+                            }
+                            latest=load<0?null:new(id,Environment.TickCount64,load,Observe(load),board);
                             if(load<0)high=low=0;
                             await Task.Delay(1000,token).ConfigureAwait(false);
                             if(id!=Interlocked.Read(ref adapter)||Environment.TickCount64-Interlocked.Read(ref lastUse)>2000)break;

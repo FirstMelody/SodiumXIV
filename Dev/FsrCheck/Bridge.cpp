@@ -157,9 +157,9 @@ struct Engine {
         if(!lock||!initialized||stopping||fault||!unified)return 0;
 #ifdef SODIUM_DLSSG
         if(useNv){
-            // Producer owns the slot until enqueue. The worker publishes rendering
-            // before releasing busy, so no token is touched during Present.
-            if(!active||busy||rendering||!nv->active()||nv->pending())return 0;
+            // Once Present consumes the token, only fence retirement remains.
+            // The producer cannot publish another frame until this call returns.
+            if(!active||busy||(rendering&&!nvPresented)||!nv->active()||nv->pending())return 0;
             if(nv->begin()){fault=-3110;return 0;}
             earlyAt=steady_clock::now();
             return 3;
@@ -1023,7 +1023,7 @@ struct Engine {
         float x,y,sx,sy,delta;
         bool cut,hud,plain,dual;
     };
-    std::atomic<bool> rendering{},nvWarming{};
+    std::atomic<bool> rendering{},nvWarming{},nvPresented{};
     Snapshot takeFrame(){
         Snapshot data{frame,rw,rh,jx,jy,mx,my,dt,reset,isolated,queuedPlain,queuedDual};
         if(retainHistory()){
@@ -1039,6 +1039,7 @@ struct Engine {
             workMarker=queuedMarker;workBegin=workMarker?queuedBegin:steady_clock::time_point{};
         }
         workAt=queuedAt;
+        nvPresented=false;
         rendering=true;
         busy=false;
         return data;
@@ -1286,7 +1287,10 @@ struct Engine {
 #ifdef SODIUM_DLSSG
         const auto waitStart=steady_clock::now();
         if(useNv&&!plainOutput){
-            // Two shared slots: wait for the SDK to finish reading this slot,
+            // No more host calls until the next takeFrame. Keep rendering set
+            // for teardown and tests, and leave every texture fence intact.
+            nvPresented=true;
+            // Wait for the SDK to finish reading this slot,
             // not for the last interpolated flip. The allocator still uses
             // displayFence, as do transitions and final teardown.
             auto inputs=nvStats.inputFence;
