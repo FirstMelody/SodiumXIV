@@ -115,7 +115,7 @@ public sealed partial class Plugin
                 if(dlss?.HooksOk==true) dlss.OnSettingsChanged(rebuild);
                 qualityInfo="已保存";
             }
-            fg?.UpdateXe(quality.ForceXeSS,dlss?.HooksOk==true);
+            fg?.UpdateXe(!NrOwnsDlss() && quality.ForceXeSS,dlss?.HooksOk==true);
             fg?.CheckDisplay(quality,trial.Owned);
             fg?.AutoFlip(quality,trial.Owned);
             fg?.OutputTick();
@@ -174,6 +174,7 @@ public sealed partial class Plugin
             ImGui.TextWrapped(gen.XeStatus);
             if(ImGui.SmallButton("重新检测输入"))gen.RetryXe();
         }
+        if(gen.Rtx)DrawNeuralRendering();
         if(pacing!=null){
             Section("低延迟");
             Switch("输入前等待",ref earlyWait);

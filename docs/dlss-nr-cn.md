@@ -1,6 +1,16 @@
 # DLSS 5 Neural Rendering 接入评估
 
-## 当前结论
+## 外置实验版
+
+本版使用 RenoDX Generic 10.8 自带的 DX11 桥。Sodium 检测实验配置和已加载的插件，暂停 XeSS 替换，保留原 DLSS 通道，并提供历史重置。实际推理由 RenoDX 负责。面板中模块已加载不等于推理成功。
+
+1. 使用 Python 3.12+，在仓库根目录运行 `python scripts/nr.py prepare`。通过本地 10808 代理取得 [Nexus 1.3.0 便携包](https://github.com/daemosofchaos/dlss-nexus/releases/tag/v1.3.0)，校验压缩包及三个组件的 SHA-256。仅提取资源，不执行 Nexus。不要分发第三方运行库。
+2. 关闭游戏，确认已安装支持完整插件的 ReShade，并使用默认插件搜索目录。脚本不启用被改名的代理。若已有其他 DLSS 5 提供程序，请勿叠加使用。将下方 GAME 换成含 ffxiv_dx11.exe 和 ReShade.ini 的目录。
+3. RTX 50 原版使用 `python scripts/nr.py native "GAME"`。RTX 20/30/40 强制兼容使用 `python scripts/nr.py fp16 "GAME" --accept-unsigned`。后者为第三方未签名 FP16 修改版，校验只能确认与固定包一致，不能保证稳定或安全。两条命令二选一。配置会备份原文件、撤下旧独立桥，启用 RenoDX，保持单次推理。
+4. 安装实验版 Sodium，进入游戏选择 DLSS，先关闭补帧。检查画质页、ReShade 的 RenoDX 面板及日志，确认实际执行和前后画面变化。单独比较同场景开关 NR 后的帧时间。若出现黑屏或崩溃，退出游戏恢复，切勿反复加载。
+5. 退出游戏后运行 `python scripts/nr.py restore "GAME"`。恢复安装前的文件与 ReShade.ini，期间改动的文件另存于 .SodiumNR-restored-*。更换实验配置前也须恢复。只关 Sodium 不能卸载外部插件。
+
+## 内置推理接口评估
 
 保留实验方向，暂不随插件发布。本项目固定的 Streamline 2.14.16 头文件提供 DLSS、DLSS-D 和 DLSS-G，未找到 NR 的公开调用定义。不能用 Ray Reconstruction 的接口代替 NR。[NVIDIA 开发者介绍](https://developer.nvidia.com/blog/whats-new-for-game-developers-dlss-5-with-3d-guided-neural-rendering-nvidia-ace-updates-and-new-rtx-kit-capabilities)描述了颜色和运动矢量输入及 RTX 50 系列运行场景，不能据此认定 RTX 3070 Laptop 支持。先取得来源和签名可验证的运行库、明确的接口及许可，再用独立进程查询设备支持并验证输出。签名不匹配时不加载。
 
