@@ -66,6 +66,7 @@ internal sealed unsafe class StandaloneBridge : IDisposable
     private uint OnCreate(nint ctx,uint feature,nint parameters,nint* output)
     {
         using var lease=callbacks.Enter();
+        if(!lease.Entered)return create!.OriginalDisposeSafe(ctx,feature,parameters,output);
         uint result=create!.Original(ctx,feature,parameters,output);
         if(result==1 && feature==1 && output!=null && *output!=0 && parameters!=0 && forwarding==null)
         {
@@ -78,6 +79,7 @@ internal sealed unsafe class StandaloneBridge : IDisposable
     private uint OnRelease(nint handle)
     {
         using var lease=callbacks.Enter();
+        if(!lease.Entered)return release!.OriginalDisposeSafe(handle);
         try { if(!closing && started && forwarding==null)host!.Releasing(handle); }
         catch(Exception e){Fail(e.Message);}
         return release!.Original(handle);
@@ -106,6 +108,7 @@ internal sealed unsafe class StandaloneBridge : IDisposable
     private uint OnEvaluate(nint ctx,nint handle,nint parameters,nint progress)
     {
         using var lease=callbacks.Enter();
+        if(!lease.Entered)return evaluate!.OriginalDisposeSafe(ctx,handle,parameters,progress);
         var original=evaluate!.Original;
         if(!DlssController.InGameDlss || forwarding!=null || closing || handle==0 || parameters==0)
             return original(ctx,handle,parameters,progress);
@@ -139,20 +142,27 @@ internal sealed unsafe class StandaloneBridge : IDisposable
     internal bool Settings(List<NrSetting> items,bool write=false)=>
         !closing && started && Failure.Length==0 && host!.Settings(items,write);
 
+    private void StopHost()
+    {
+        if(host!=null && !host.TryStop() && !host.TryStop())
+            log("SodiumNR · 停止失败，保留运行库，请重启游戏");
+    }
+
     public void Dispose()
     {
         if(closing)return;
         closing=true;
-        evaluate?.Disable();
-        create?.Disable();
-        release?.Disable();
+        var cleanup=new Teardown(log);
+        if(evaluate!=null)cleanup.Run(evaluate.Disable);
+        if(create!=null)cleanup.Run(create.Disable);
+        if(release!=null)cleanup.Run(release.Disable);
         callbacks.Close(()=>{
-            evaluate?.Dispose();
-            create?.Dispose();
-            release?.Dispose();
-            if(host!=null && !host.TryStop() && !host.TryStop())
-                log("SodiumNR · 停止失败，保留运行库，请重启游戏");
-            NativeLibrary.Free(library);
+            cleanup.Release(evaluate);
+            cleanup.Release(create);
+            cleanup.Release(release);
+            cleanup.Run(StopHost);
+            var handle=Interlocked.Exchange(ref library,0);
+            if(handle!=0)NativeLibrary.Free(handle);
         });
     }
 }

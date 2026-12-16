@@ -41,7 +41,12 @@ internal sealed partial class FramePacing
             AppDomain.CurrentDomain.SetData(LoopKey(address),disabledEntry);
             loopLive=true;
             log.Info("Frame loop timing probe enabled");
-        }catch(Exception ex){log.Warn($"Frame loop unavailable: {ex.Message}");}
+        }catch(Exception ex){
+            loopLive=false;
+            new Teardown(log.Warn).Release(loopHook);
+            loopHook=null;
+            log.Warn($"Frame loop unavailable: {ex.Message}");
+        }
     }
 
     // Calling Original enters the framework, which can unload us before the
@@ -66,9 +71,10 @@ internal sealed partial class FramePacing
     {
         if(enteringLoop!=null||Environment.CurrentManagedThreadId!=mainThreadId){
             using var nested=callbacks.Enter();
-            return loopHook!.Original();
+            return nested.Entered?loopHook!.Original():loopHook!.OriginalDisposeSafe();
         }
         loopLease=callbacks.Enter();
+        if(!loopLease.Entered)return loopHook!.OriginalDisposeSafe();
         try{
             enteringLoop=this;
             BeforeLoop();

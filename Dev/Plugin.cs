@@ -56,7 +56,8 @@ public sealed partial class Plugin : IDalamudPlugin
             Write(message);
         });
     }
-    private bool visible,legacyCommand;
+    private bool visible,mainCommand,legacyCommand;
+    private int shuttingDown;
     private long nextScan;
     private sealed record LibrarySnapshot(string Installed,string Backup,string[] Versions,string? Modules);
     private Task<LibrarySnapshot>? scan;
@@ -77,55 +78,61 @@ public sealed partial class Plugin : IDalamudPlugin
         cache = new(Path.Combine(dir, "DLSS"));
         Directory.CreateDirectory(cache.Root);
         log = new FileLog(dir);
-        NativeAssets.Ensure(dir, Path.GetDirectoryName(pi.AssemblyLocation.FullName)!, Write);
-        _=Task.Run(()=>{
-            var bytes=RuntimeCleanup.Run(dir);
-            if(bytes>0)Write($"已清理旧运行库 {bytes/1048576.0:F1} MiB");
-        });
-        runtime = new LocalRuntime(AppContextGameDir(),Path.Combine(dir,"LocalBackup"));
-        presentation = new Presentation(Path.Combine(dir,"Presentation"), Write);
-        trial = new FullscreenTrial(config,presentation,Write);
-        int? resume=null;
-        nint routeOwner=0;
-        object? nrHandoff=null;
-        devFile=pi.AssemblyLocation.FullName;
-        loadedStamp=File.GetLastWriteTimeUtc(devFile);
-        if(AppDomain.CurrentDomain.GetData(FullscreenHandoff) is long until){
-            AppDomain.CurrentDomain.SetData(FullscreenHandoff,null);
-            if(pi.IsDev && Environment.TickCount64<until){
-                if(AppDomain.CurrentDomain.GetData(FullscreenHandoff+".owned") is not false)
-                    trial.Adopt(AppDomain.CurrentDomain.GetData(FullscreenHandoff+".owned") is true);
-                nrHandoff=AppDomain.CurrentDomain.GetData(FullscreenHandoff+".nr");
-                routeOwner=AppDomain.CurrentDomain.GetData(FullscreenHandoff+".route") as nint? ?? 0;
-                resume=AppDomain.CurrentDomain.GetData(FullscreenHandoff+".mode") as int?;
+        try{
+            NativeAssets.Ensure(dir, Path.GetDirectoryName(pi.AssemblyLocation.FullName)!, Write);
+            _=Task.Run(()=>{
+                var bytes=RuntimeCleanup.Run(dir);
+                if(bytes>0)Write($"已清理旧运行库 {bytes/1048576.0:F1} MiB");
+            });
+            runtime = new LocalRuntime(AppContextGameDir(),Path.Combine(dir,"LocalBackup"));
+            presentation = new Presentation(Path.Combine(dir,"Presentation"), Write);
+            trial = new FullscreenTrial(config,presentation,Write);
+            int? resume=null;
+            nint routeOwner=0;
+            object? nrHandoff=null;
+            devFile=pi.AssemblyLocation.FullName;
+            loadedStamp=File.GetLastWriteTimeUtc(devFile);
+            if(AppDomain.CurrentDomain.GetData(FullscreenHandoff) is long until){
+                AppDomain.CurrentDomain.SetData(FullscreenHandoff,null);
+                if(pi.IsDev && Environment.TickCount64<until){
+                    if(AppDomain.CurrentDomain.GetData(FullscreenHandoff+".owned") is not false)
+                        trial.Adopt(AppDomain.CurrentDomain.GetData(FullscreenHandoff+".owned") is true);
+                    nrHandoff=AppDomain.CurrentDomain.GetData(FullscreenHandoff+".nr");
+                    routeOwner=AppDomain.CurrentDomain.GetData(FullscreenHandoff+".route") as nint? ?? 0;
+                    resume=AppDomain.CurrentDomain.GetData(FullscreenHandoff+".mode") as int?;
+                }
+                AppDomain.CurrentDomain.SetData(FullscreenHandoff+".nr",null);
+                AppDomain.CurrentDomain.SetData(FullscreenHandoff+".route",null);
+                AppDomain.CurrentDomain.SetData(FullscreenHandoff+".mode",null);
+                AppDomain.CurrentDomain.SetData(FullscreenHandoff+".owned",null);
             }
-            AppDomain.CurrentDomain.SetData(FullscreenHandoff+".nr",null);
-            AppDomain.CurrentDomain.SetData(FullscreenHandoff+".route",null);
-            AppDomain.CurrentDomain.SetData(FullscreenHandoff+".mode",null);
-            AppDomain.CurrentDomain.SetData(FullscreenHandoff+".owned",null);
+            Write($"SodiumXIV {BuildVersion} · 本地运行库模式 · 禁用自动全屏切换");
+            InitQuality(dir);
+            changed=AppDomain.CurrentDomain.GetData(RestartKey) is string;
+            if(resume.HasValue)dlss?.Resume(resume.Value);
+            if(routeOwner!=0)fg?.AdoptDlssRoute(routeOwner);
+            if(dlss?.HooksOk==true)ResumeNrRoute(nrHandoff);
+            Refresh();
+            mainCommand=commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
+                HelpMessage="打开设置。xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留常驻 Flip，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗。"
+            });
+            legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
+            pi.UiBuilder.OpenMainUi += Toggle;
+            pi.UiBuilder.OpenConfigUi += Toggle;
+            // Frames reach the output from Draw, so it must keep running in GPose,
+            // cutscenes and with the game UI hidden. Our own windows are hidden below.
+            pi.UiBuilder.DisableAutomaticUiHide = true;
+            pi.UiBuilder.DisableGposeUiHide = true;
+            pi.UiBuilder.DisableCutsceneUiHide = true;
+            pi.UiBuilder.DisableUserUiHide = true;
+            pi.ActivePluginsChanged += OnActivePluginsChanged;
+            framework.Update += UpdateTrial;
+            pi.UiBuilder.Draw += Draw;
+        }catch{
+            // Dalamud cannot call Dispose on a constructor that never returned.
+            Shutdown(false);
+            throw;
         }
-        Write($"SodiumXIV {BuildVersion} · 本地运行库模式 · 禁用自动全屏切换");
-        InitQuality(dir);
-        changed=AppDomain.CurrentDomain.GetData(RestartKey) is string;
-        if(resume.HasValue)dlss?.Resume(resume.Value);
-        if(routeOwner!=0)fg?.AdoptDlssRoute(routeOwner);
-        if(dlss?.HooksOk==true)ResumeNrRoute(nrHandoff);
-        Refresh();
-        commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
-            HelpMessage="打开设置。xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留常驻 Flip，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗。"
-        });
-        legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
-        pi.UiBuilder.OpenMainUi += Toggle;
-        pi.UiBuilder.OpenConfigUi += Toggle;
-        // Frames reach the output from Draw, so it must keep running in GPose,
-        // cutscenes and with the game UI hidden. Our own windows are hidden below.
-        pi.UiBuilder.DisableAutomaticUiHide = true;
-        pi.UiBuilder.DisableGposeUiHide = true;
-        pi.UiBuilder.DisableCutsceneUiHide = true;
-        pi.UiBuilder.DisableUserUiHide = true;
-        pi.ActivePluginsChanged += OnActivePluginsChanged;
-        framework.Update += UpdateTrial;
-        pi.UiBuilder.Draw += Draw;
     }
 
     private static string AppContextGameDir() => Path.GetDirectoryName(Environment.ProcessPath!)!;
@@ -510,11 +517,8 @@ public sealed partial class Plugin : IDalamudPlugin
         if(openDiagnostics){ImGui.SetNextItemOpen(true);openDiagnostics=false;}
         if(ImGui.CollapsingHeader("详细诊断与呈现测试"))DrawDiagnostics();
     }
-    public void Dispose()
+    private void RestoreOrHandOff()
     {
-        pi.ActivePluginsChanged -= OnActivePluginsChanged;
-        framework.Update -= UpdateTrial;
-        pi.UiBuilder.Draw -= Draw;
         // DLSS state must also survive developer updates in borderless mode.
         if(pi.IsDev && File.Exists(devFile) && File.GetLastWriteTimeUtc(devFile)!=loadedStamp){
             AppDomain.CurrentDomain.SetData(FullscreenHandoff,Environment.TickCount64+15000);
@@ -527,13 +531,25 @@ public sealed partial class Plugin : IDalamudPlugin
             }
             Write("DXGI 开发版更新，保留当前显示模式");
         }else if(trial.Owned)trial.Restore();
-        DisposeQuality();
-        gpuLoad.Dispose();
-        presentation.Dispose();
-        pi.UiBuilder.OpenMainUi -= Toggle;
-        pi.UiBuilder.OpenConfigUi -= Toggle;
-        commands.RemoveHandler("/sodium");
-        if(legacyCommand)commands.RemoveHandler("/fpcn");
-        log.Dispose();
+    }
+
+    public void Dispose()=>Shutdown(true);
+
+    private void Shutdown(bool initialized)
+    {
+        if(Interlocked.Exchange(ref shuttingDown,1)!=0)return;
+        var cleanup=new Teardown(log.Warn);
+        cleanup.Run(()=>pi.ActivePluginsChanged -= OnActivePluginsChanged);
+        cleanup.Run(()=>framework.Update -= UpdateTrial);
+        cleanup.Run(()=>pi.UiBuilder.Draw -= Draw);
+        cleanup.Run(()=>pi.UiBuilder.OpenMainUi -= Toggle);
+        cleanup.Run(()=>pi.UiBuilder.OpenConfigUi -= Toggle);
+        if(mainCommand)cleanup.Run(()=>commands.RemoveHandler("/sodium"));
+        if(legacyCommand)cleanup.Run(()=>commands.RemoveHandler("/fpcn"));
+        if(initialized)cleanup.Run(RestoreOrHandOff);
+        cleanup.Run(DisposeQuality);
+        cleanup.Release(gpuLoad);
+        cleanup.Release(presentation);
+        cleanup.Release(log);
     }
 }

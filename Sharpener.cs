@@ -97,6 +97,10 @@ void main(uint3 id : SV_DispatchThreadID)
 
         if (this.current <= 0.001f)
         {
+            // Once the fade is over, drop the command list and its references
+            // to the previous DLSS output and full-size scratch texture.
+            if (target==0 && this.commands!=null)
+                this.ReleaseTargets();
             if (State==activeState || State=="compiling shader...")
                 this.State = "off";
             return;

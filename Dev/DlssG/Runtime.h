@@ -8,8 +8,11 @@
 #include <cwchar>
 #include <cstdlib>
 #include <atomic>
+#include <memory>
+#include <type_traits>
 
 namespace sodium {
+using LibraryRef=std::unique_ptr<std::remove_pointer_t<HMODULE>,decltype(&FreeLibrary)>;
 // 0 = NVIDIA DLSS FG, 1 = CUDA XeSS-FG. Set by the plugin before the output
 // session is opened; the environment switch remains for standalone probes.
 inline std::atomic<int> g_dlssgEngine{0};
@@ -74,7 +77,10 @@ inline void* __cdecl HookNvQueryInterface(uint32_t id) {
 
 inline bool InstallNvArchSpoof() {
     if (g_origNvQueryInterface) return true;
-    HMODULE nv = LoadLibraryW(L"nvapi64.dll");
+    // Keep a process reference only once setup succeeds. A failed probe
+    // must release its own LoadLibrary reference on every early return.
+    LibraryRef pending(LoadLibraryW(L"nvapi64.dll"), &FreeLibrary);
+    HMODULE nv = pending.get();
     if (!nv) return false;
     auto qif = reinterpret_cast<void* (__cdecl*)(uint32_t)>(
         GetProcAddress(nv, "nvapi_QueryInterface"));
@@ -123,6 +129,7 @@ inline bool InstallNvArchSpoof() {
     FlushInstructionCache(GetCurrentProcess(), slot, sizeof(*slot));
     g_origNvQueryInterface = reinterpret_cast<void*>(qif);
     g_origNvGetArch = getArch;
+    pending.release();
     return true;
 }
 
@@ -268,12 +275,19 @@ struct Runtime {
             auto nativePath=dir+L"\\SodiumDlssg.dll";
             if(GetFileAttributesW(nativePath.c_str())!=INVALID_FILE_ATTRIBUTES){
                 HMODULE mod=GetModuleHandleW(L"SodiumDlssg.dll");
-                if(!mod)mod=LoadLibraryExW(nativePath.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
+                LibraryRef pending(nullptr,&FreeLibrary);
+                if(!mod){
+                    pending.reset(LoadLibraryExW(nativePath.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH));
+                    mod=pending.get();
+                }
                 auto install=mod?reinterpret_cast<int(__cdecl*)(const wchar_t*)>(
                     GetProcAddress(mod,"SodiumDlssg_Install")):nullptr;
                 if(!install)return -3112;
                 if(!modernAdapter.load()&&!InstallNvArchSpoof())return -3115;
                 auto pack=dir+L"\\sm86\\dlssg_sm86\\kernels\\fg_kernels.dll";
+                // Once called, even a partially initialized provider can
+                // own callbacks. Never free a borrowed or published module.
+                pending.release();
                 if(install(pack.c_str())!=0)return -3112;
                 // Streamline's sl.dlss_g plugin resolves the NGX runtime from
                 // the directory we preloaded here, exactly like the upstream

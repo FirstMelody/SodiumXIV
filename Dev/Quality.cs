@@ -269,12 +269,15 @@ public sealed partial class Plugin
     }
     private void DisposeQuality()
     {
-        standalone?.Dispose();
+        var cleanup=new Teardown(log.Warn);
+        cleanup.Release(standalone);
         standalone=null;
         nrRouted=false;
         nrProvider=0;
         nrCheck=0;
-        dlss?.Dispose();dlss=null;pacing?.Dispose();pacing=null;fg?.Dispose();fg=null;
-        cleanWindow?.Dispose();cleanWindow=null;
+        cleanup.Release(dlss);dlss=null;
+        cleanup.Release(pacing);pacing=null;
+        cleanup.Release(fg);fg=null;
+        cleanup.Release(cleanWindow);cleanWindow=null;
     }
 }

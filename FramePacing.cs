@@ -57,6 +57,9 @@ internal sealed partial class FramePacing : IDisposable
         }
         catch (Exception e)
         {
+            new Teardown(log.Warn).Release(presentHook);
+            presentHook=null;
+            HookOk=false;
             log.Error($"hook Kernel::SwapChain::Present failed: {e.Message}");
         }
     }
@@ -163,6 +166,7 @@ internal sealed partial class FramePacing : IDisposable
     private void PresentDetour(nint swapChain)
     {
         using var lease=callbacks.Enter();
+        if(!lease.Entered){presentHook!.OriginalDisposeSafe(swapChain);return;}
         PresentCore(swapChain);
     }
 
@@ -217,17 +221,18 @@ internal sealed partial class FramePacing : IDisposable
     {
         HookOk=false;
         loopLive=false;
-        loopHook?.Disable();
-        presentHook?.Disable();
+        var cleanup=new Teardown(log.Warn);
+        if(loopHook!=null)cleanup.Run(loopHook.Disable);
+        if(presentHook!=null)cleanup.Run(presentHook.Disable);
         reflexLive=false;
         // Dalamud can unload us inside the original game loop before our
         // Update runs. Release that thread's loop lease now, otherwise the
         // scoped hook provider checks both hooks before the loop returns.
         EnteredFramework();
         callbacks.Close(()=>{
-            loopHook?.Dispose();
-            presentHook?.Dispose();
-            reflex?.Dispose();
+            cleanup.Release(loopHook);
+            cleanup.Release(presentHook);
+            cleanup.Release(reflex);
         });
     }
 }

@@ -279,14 +279,15 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         }catch(Exception e){Fail(e.Message);}
     }
     public void Dispose(){
-        uiTail?.Dispose();
-        Limiter.Dispose();
-        targetHook?.Disable();
-        targetCallbacks.Close(()=>targetHook?.Dispose());
+        var cleanup=new Teardown(log);
+        cleanup.Release(uiTail);
+        cleanup.Release(Limiter);
+        if(targetHook!=null)cleanup.Run(targetHook.Disable);
+        targetCallbacks.Close(()=>cleanup.Release(targetHook));
         lock(gate){
             disposed=true;Enabled=Flip=false;CloseCombined();Stop();HandOffWorker();
-            FinishFlipCheck(true);
-            DisposeXe();
+            cleanup.Run(()=>FinishFlipCheck(true));
+            cleanup.Run(DisposeXe);
             if(module!=0){
                 // Leave ReShade's add-on list first, so a reload does not add another "SodiumXIV #n" entry.
                 if(NativeLibrary.TryGetExport(module,"detachLayers",out var detach))((delegate* unmanaged<void>)detach)();

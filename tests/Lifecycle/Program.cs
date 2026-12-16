@@ -1,0 +1,92 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
+
+// Use the Release DLL and the host's shared service interfaces, without a game
+// or any live hook targets. Retain service registrations until explicitly removed.
+public class Service : DispatchProxy
+{
+    public required Func<MethodInfo,object?[],object?> Handler;
+    protected override object? Invoke(MethodInfo? method, object?[]? args)=>Handler(method!,args!);
+}
+
+class Program
+{
+    static readonly Dictionary<string,object> Registrations=new();
+    static string dll="",root="";
+    static bool fail,decline,wrongRemoval;
+    static object? Handle(MethodInfo method,object?[] args){
+        var name=method.Name;
+        var result=method.ReturnType;
+        switch(name){
+            case "GetPluginConfigDirectory":return root;
+            case "get_AssemblyLocation":return new FileInfo(dll);
+            case "get_UiBuilder":return Ui??=Proxy(result);
+            case "get_InstalledPlugins":return Array.CreateInstance(result.GetGenericArguments()[0],0);
+            case "AddHandler":
+                if(decline && (string)args[0]! =="/sodium")return false;
+                Registrations.Add((string)args[0]!,args[1]!);
+                return true;
+            case "RemoveHandler":
+                if(!Registrations.Remove((string)args[0]!))wrongRemoval=true;
+                return true;
+            case "add_Draw" when fail:throw new InvalidOperationException("simulated Draw registration failure");
+        }
+        if(name.StartsWith("add_"))Registrations.Add(name[4..],args[0]!);
+        if(name.StartsWith("remove_") && Registrations.TryGetValue(name[7..],out var value) && Equals(value,args[0]))
+            Registrations.Remove(name[7..]);
+        return result.IsValueType&&result!=typeof(void)?Activator.CreateInstance(result):null;
+    }
+    static object? Ui;
+    static Service Proxy(Type type){
+        var obj=(Service)DispatchProxy.Create(type,typeof(Service));
+        obj.Handler=Handle;
+        return obj;
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static WeakReference Load(){
+        var alc=new AssemblyLoadContext("SodiumXIV",true);
+        var asm=alc.LoadFromAssemblyPath(dll);
+        var ctor=asm.GetType("FramePerfect.Plugin",true)!.GetConstructors().Single();
+        var args=ctor.GetParameters().Select(p=>Proxy(p.ParameterType)).ToArray();
+        try{
+            var plugin=(IDisposable)ctor.Invoke(args);
+            if(fail||Registrations.Count!=(decline?6:7))throw new Exception("Unexpected registration count "+Registrations.Count);
+            plugin.Dispose();
+            plugin.Dispose();
+        }catch(TargetInvocationException ex) when(fail && ex.InnerException?.Message=="simulated Draw registration failure"){}
+        if(wrongRemoval)throw new Exception("Removed another plugin's command");
+        using(var log=File.Open(Path.Combine(root,"startup.log"),FileMode.Open,FileAccess.Read,FileShare.None)){
+            using var reader=new StreamReader(log);
+            var text=reader.ReadToEnd();
+            if(!text.Contains("画质模块 False · Present False")||text.Contains("清理失败"))
+                throw new Exception(text);
+        }
+        File.Delete(Path.Combine(root,"startup.log"));
+        if(Registrations.Count!=0)throw new Exception("Registration leaked: "+string.Join(", ",Registrations.Keys));
+        alc.Unload();
+        return new WeakReference(alc);
+    }
+    static void Main(string[] args){
+        dll=Path.GetFullPath(args[0]);
+        string home=Environment.GetEnvironmentVariable("DALAMUD_HOME")!;
+        AssemblyLoadContext.Default.Resolving+=(context,name)=>{
+            var path=Path.Combine(home,name.Name+".dll");
+            return File.Exists(path)?context.LoadFromAssemblyPath(path):null;
+        };
+        var temp=Directory.CreateTempSubdirectory("sodium-lifecycle-");
+        root=temp.FullName;
+        try{
+            for(int i=0;i<12;i++){
+                fail=i%3==1;decline=i%3==2;
+                var weak=Load();
+                for(int j=0;j<40&&weak.IsAlive;j++){
+                    Thread.Sleep(25);
+                    GC.Collect();GC.WaitForPendingFinalizers();
+                }
+                if(weak.IsAlive)throw new Exception($"Plugin retained at round {i}");
+            }
+            Console.WriteLine("PASS 12 plugin unloads with normal disposal, failed startup and command conflict");
+        }finally{temp.Delete(true);}
+    }
+}

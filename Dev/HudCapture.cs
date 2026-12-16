@@ -49,11 +49,16 @@ internal sealed unsafe partial class FrameGeneration
             targetHook=Plugin.GameInterop.HookFromAddress<ImmediateContext.Delegates.DoSetTargetCommand>(address,OnTarget);
             targetHook.Enable();
             log("HUD · 已接入渲染目标切换");
-        }catch(Exception e){log("HUD · "+e.Message);}
+        }catch(Exception e){
+            new Teardown(log).Release(targetHook);
+            targetHook=null;
+            log("HUD · "+e.Message);
+        }
     }
     private void OnTarget(ImmediateContext* ctx,RenderCommandSetTarget* cmd)
     {
         using var lease=targetCallbacks.Enter();
+        if(!lease.Entered){targetHook!.OriginalDisposeSafe(ctx,cmd);return;}
         if(UseXe && cmd!=null && cmd->RenderTargetCount==1){
             try{TrackScene(cmd);}catch(Exception e){XeError(e.Message);}
         }

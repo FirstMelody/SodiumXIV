@@ -265,17 +265,56 @@ long allocated=GC.GetAllocatedBytesForCurrentThread()-start;
 Check(allocated==0,"allocations: "+allocated);
 Console.WriteLine($"PASS 100000 samples including callback leases and 3334 HUD reads: {allocated} B allocated");
 
+{
+    var closed=new CallbackLifetime();
+    int releases=0;
+    closed.Close(()=>releases++);
+    using(var late=closed.Enter())Check(!late.Entered,"late callback admitted");
+    Check(releases==1,$"late callback repeated cleanup {releases} times");
+}
 for(int i=0;i<200;i++){
     var owner=new CallbackLifetime();
     int disposed=0;
     var leases=Enumerable.Range(0,16).Select(_=>owner.Enter()).ToArray();
     owner.Close(()=>Interlocked.Increment(ref disposed));
+    using(var late=owner.Enter())Check(!late.Entered,"admitted while draining");
     Check(disposed==0,"premature cleanup");
     Parallel.ForEach(leases,lease=>lease.Dispose());
     owner.Close(()=>Interlocked.Increment(ref disposed));
     Check(disposed==1,"cleanup count");
 }
 Console.WriteLine("PASS concurrent callback teardown, 200 rounds");
+for(int i=0;i<1000;i++){
+    var owner=new CallbackLifetime();
+    int active=0,disposed=0;
+    void Close()=>owner.Close(()=>{
+        Check(Volatile.Read(ref active)==0,"callback still active");
+        Interlocked.Increment(ref disposed);
+    });
+    Parallel.For(0,32,j=>{
+        if(j is 8 or 16){Close();return;}
+        using var lease=owner.Enter();
+        if(!lease.Entered)return;
+        Interlocked.Increment(ref active);
+        Check(Volatile.Read(ref disposed)==0,"admitted after disposal");
+        Interlocked.Decrement(ref active);
+    });
+    Check(disposed==1,"racing cleanup count");
+}
+Console.WriteLine("PASS late entry and concurrent close, 1000 rounds");
+
+{
+    var messages=new List<string>();
+    var cleanup=new Teardown(messages.Add);
+    int good=0;
+    cleanup.Run(()=>throw new InvalidOperationException("disable failed"));
+    cleanup.Release(new TestResource(()=>throw new InvalidOperationException("dispose failed")));
+    cleanup.Release(null);
+    cleanup.Release(new TestResource(()=>good++));
+    Check(good==1&&messages.Count==2,"one fault stopped teardown");
+    new Teardown(_=>throw new IOException()).Release(new TestResource(()=>throw new IOException()));
+    Console.WriteLine("PASS independent cleanup after failure, including failed logger");
+}
 
 var directory=Directory.CreateTempSubdirectory("sodium-tests-");
 try{
@@ -296,6 +335,11 @@ try{
 
 namespace FramePerfect
 {
+    internal sealed class TestResource(Action dispose): IDisposable
+    {
+        public void Dispose()=>dispose();
+    }
+
     internal static class Plugin
     {
         internal static StubLog? PluginLog=>null;

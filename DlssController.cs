@@ -165,6 +165,7 @@ internal sealed unsafe class DlssController : IDisposable
         HooksOk=selectHook!=null && rangeHook!=null && createHook!=null && evalHook!=null;
         if(!HooksOk){
             pendingApply=false;
+            CloseHooks();
             log.Warn("DLSS 兼容性检查失败，未启用任何 DLSS Hook");
             return;
         }
@@ -179,17 +180,25 @@ internal sealed unsafe class DlssController : IDisposable
         }catch(Exception e){
             HooksOk=false;
             pendingApply=false;
-            DisableHooks();
+            CloseHooks();
             log.Error("DLSS 初始化已回滚 · "+e.Message);
         }
     }
 
-    private void DisableHooks()
+    private void CloseHooks()
     {
-        evalHook?.Disable();
-        createHook?.Disable();
-        rangeHook?.Disable();
-        selectHook?.Disable();
+        var cleanup=new Teardown(log.Warn);
+        if(evalHook!=null)cleanup.Run(evalHook.Disable);
+        if(createHook!=null)cleanup.Run(createHook.Disable);
+        if(rangeHook!=null)cleanup.Run(rangeHook.Disable);
+        if(selectHook!=null)cleanup.Run(selectHook.Disable);
+        callbacks.Close(()=>{
+            cleanup.Release(evalHook);
+            cleanup.Release(createHook);
+            cleanup.Release(rangeHook);
+            cleanup.Release(selectHook);
+            cleanup.Release(sharpener);
+        });
     }
 
     private Hook<T>? TryHook<T>(string name, string sig, T detour, nint moduleBase) where T : Delegate
@@ -218,6 +227,7 @@ internal sealed unsafe class DlssController : IDisposable
     private byte SelectModeDetour(nint dlss, uint* displaySize, byte flag)
     {
         using var lease=callbacks.Enter();
+        if(!lease.Entered)return selectHook!.OriginalDisposeSafe(dlss,displaySize,flag);
         this.dlssManager = dlss;
         Interlocked.Increment(ref this.selectCalls);
         var cfg = (byte*)GraphicsConfig.Instance();
@@ -301,6 +311,7 @@ internal sealed unsafe class DlssController : IDisposable
     private byte RangeDetour(uint* displaySize, uint* optimal, uint* min, uint* max)
     {
         using var lease=callbacks.Enter();
+        if(!lease.Entered)return rangeHook!.OriginalDisposeSafe(displaySize,optimal,min,max);
         var result = this.rangeHook!.Original(displaySize, optimal, min, max);
 
         try
@@ -348,6 +359,7 @@ internal sealed unsafe class DlssController : IDisposable
     private byte CreateFeatureDetour(nint dlss)
     {
         using var lease=callbacks.Enter();
+        if(!lease.Entered)return createHook!.OriginalDisposeSafe(dlss);
         var originalPreset = *(int*)(dlss + DlssPreset);
         var swapped = false;
         if (this.config.Enabled && this.config.Preset != PresetOverride.Game)
@@ -382,6 +394,7 @@ internal sealed unsafe class DlssController : IDisposable
     private byte EvaluateDetour(nint args)
     {
         using var lease=callbacks.Enter();
+        if(!lease.Entered)return evalHook!.OriginalDisposeSafe(args);
         float gmx = 0, gmy = 0;
         if (this.historyResetPending)
         {
@@ -648,15 +661,8 @@ internal sealed unsafe class DlssController : IDisposable
 
     public void Dispose()
     {
-        DisableHooks();
-        callbacks.Close(()=>{
-            selectHook?.Dispose();
-            rangeHook?.Dispose();
-            createHook?.Dispose();
-            evalHook?.Dispose();
-            sharpener.Dispose();
-        });
-        if(!HooksOk)return;
+        if(!HooksOk)return; // Already rolled back in the constructor.
+        CloseHooks();
         if (KeepOnReload || (!this.config.Enabled && !this.originalModeByte.HasValue)) return;
         try
         {
