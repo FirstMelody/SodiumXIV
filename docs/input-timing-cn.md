@@ -62,3 +62,9 @@ CUDA XeFG 和 DLSS FG 共用的 Streamline 路径现在保留上一帧、当前�
 - 在仓库根目录运行 `Dev\FsrCheck\TestCombo.cmd ui-state`，模拟后端持有上一帧纹理。GPU 回读应分别得到双槽 942/941 和三槽 940/941。该测试无法证明特定 SDK 实际读取了上一帧。
 - 用 `Combo.exe history`、`offscreen-history` 测试三槽轮换。在配置了 ReShade 的测试目录中另测 `layers-history` 和 `layers-native-history`。
 - 游戏内保持相同场景、倍率和 NR 设置，前台稳定后执行 `/sodium traceframes`，边转镜头边拖动窗口。用相同录制帧率统计有效标记中的双码倒退，排除计数器回绕、会话重置和损坏标记。若仍有倒退，继续对照生成帧的 UI 来源及实际呈现顺序。
+
+### 复测 Streamline 跨队列帧序
+
+三组纹理只能延后复用。若生成画面的标记为 B957，随后底图却为 A954，并且左侧 UI 计数器也倒退三帧，需检查同一物理纹理的旧内容是否仍可见。输出工作线程现在先等待 D3D11 的本帧共享围栏再标记输入，提交 D3D12 复制后再等待复制围栏，最后进入代理 Present。等待超时按围栏故障处理，保留原有提交后资源回收检查。
+
+在 VS x64 开发环境进入 Dev/obj，用 `cl /nologo /EHsc /std:c++20 ../FsrCheck/ReadOrder.cpp d3d11.lib dxgi.lib user32.lib` 编译诊断工具。从 PowerShell 运行 `./ReadOrder.exe (Get-Process ffxiv_dx11).MainWindowHandle 90 > order.csv`，回到游戏执行 `/sodium traceframes`。仅在游戏进程位于前台时读取客户端顶部的标记区，输出时间、UI 编号、A/B 来源、提交编号和桌面累计帧数，不保存图像。需要正常方向的显示器和完整可见的标记条。桌面复制会影响合成和帧率，可能漏采。只比较同一会话中连续有效的标记，差值按 4096 回绕处理。不要用此方式测量输入延迟。

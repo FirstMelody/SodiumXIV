@@ -178,6 +178,27 @@ int main(int argc,char** argv){
     ComPtr<ID3D11RenderTargetView> color,motion;
     CHECK(a->CreateRenderTargetView(back.Get(),nullptr,&color));
     if(argc>1&&std::string_view(argv[1])=="ui-state"){
+        {
+            Engine sync;
+            ComPtr<ID3D12Fence> inputReady,copyReady;
+            CHECK(D3D12CreateDevice(nullptr,D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&sync.b)));
+            CHECK(sync.b->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&inputReady)));
+            CHECK(sync.b->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&copyReady)));
+            for(UINT64 id=1;id<=6;id++){
+                const auto target=id*2-1;
+                std::thread signal([&]{
+                    Sleep(2);inputReady->Signal(target);
+                    Sleep(2);copyReady->Signal(target);
+                });
+                int rc=sync.awaitInput(inputReady.Get(),target);
+                bool first=inputReady->GetCompletedValue()==target;
+                int copied=sync.awaitInput(copyReady.Get(),target);
+                bool second=copyReady->GetCompletedValue()==target;
+                signal.join();
+                if(rc||copied||!first||!second||sync.awaitInput(copyReady.Get(),target))return 162;
+            }
+            puts("PASS: producer and back-buffer readiness across two slot rotations");
+        }
         Engine probe;
         CHECK(a.As(&probe.a));CHECK(ctx.As(&probe.ctx));
         probe.ready=true;probe.W=W;probe.H=H;

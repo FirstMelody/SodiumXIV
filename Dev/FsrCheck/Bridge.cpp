@@ -1198,6 +1198,19 @@ struct Engine {
 #ifdef FPCN_COMBO_TEST
     UINT dualFrames{},surfaceFrames{},wholeFrames{};
 #endif
+    // SDK work may start on a private queue. A Wait submitted to the app
+    // queue alone does not gate a CPU-side tag or a private queue read.
+    int awaitInput(ID3D12Fence* source,UINT64 target){
+        auto value=source->GetCompletedValue();
+        if(value<target){
+            CHECK(source->SetEventOnCompletion(target,completed));
+            DWORD result=WaitForSingleObject(completed,1000);
+            value=source->GetCompletedValue();
+            if(value<target){error=result==WAIT_FAILED?GetLastError():WAIT_TIMEOUT;return -3121;}
+        }
+        if(value==UINT64_MAX){error=b->GetDeviceRemovedReason();return -3121;}
+        return 0;
+    }
     int presentUnified(UINT64 frame,bool cleanBack,float delta,bool cut, Snapshot* snapshot=nullptr){
         ComPtr<ID3D12Resource> back;
         CHECK(chain->GetBuffer(chain->GetCurrentBackBufferIndex(),IID_PPV_ARGS(&back)));
@@ -1210,6 +1223,7 @@ struct Engine {
 #ifdef SODIUM_DLSSG
         if(useNv && !plainOutput){
             if(!snapshot)return -3108;
+            if(int rc=awaitInput(fence.Get(),frame*2-1))return rc;
             auto& s=*snapshot;
             sodium::Frame f{this->work[1].shared.Get(),this->work[2].shared.Get(),
                 this->work[5].shared.Get(),this->work[3].shared.Get(),back.Get(),
@@ -1238,7 +1252,12 @@ struct Engine {
         queue->ExecuteCommandLists(1,work);
 #ifdef SODIUM_DLSSG
         const bool earlyInput=useNv&&!plainOutput&&lastInputValue&&UINT64(W)*H>=6000000&&cadence.load()!=Cadence::LowLatency;
-        if(earlyInput){CHECK(queue->Signal(displayFence.Get(),frame*2-1));}
+        if(useNv&&!plainOutput){
+            // Do not let the proxy present the previous contents of this
+            // back buffer before the copy of this frame has completed.
+            CHECK(queue->Signal(displayFence.Get(),frame*2-1));
+            if(int rc=awaitInput(displayFence.Get(),frame*2-1))return rc;
+        }
 #endif
         phase=4;
         // Reflex already schedules Streamline. Do not add a second worker timer.
