@@ -30,7 +30,7 @@ internal sealed class NrResolution
             Enabled=false;
             Cost=null;
         }else if(line.Contains("NR effective settings:")){
-            int? next=Field(line," path=") switch{"before"=>1,"after"=>0,"present"=>2,_=>null};
+            int? next=Field(line," path=") switch{"before" or "pre-SR"=>1,"after"=>0,"present"=>2,_=>null};
             if(Order!=null&&next!=Order){Work=Time="";Cost=null;}
             Order=next;
             OrderTime=line[..8];
@@ -41,7 +41,7 @@ internal sealed class NrResolution
             if(input!=""&&output!=""){Input=input;Output=output;}
         }else if(line.Contains("NR working resolution")){
             var size=Size(Field(line,"evaluation:"));
-            if(size=="")size=Size(Field(line," -> "));
+            if(size=="")size=Size(Field(line," -> ").TrimEnd(';',')',',','.'));
             Work=size;
             Time=line[..8];
             Cost=null;
