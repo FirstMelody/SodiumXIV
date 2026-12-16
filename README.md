@@ -1,6 +1,6 @@
 # SodiumXIV
 
-适用于最终幻想 XIV 的 Dalamud 图形插件。支持 DLSS 和 XeSS 超分、FSR FG 和 XeFG 补帧、窗口化 Flip、Reflex、XeLL、性能浮窗与运行库管理。
+适用于最终幻想 XIV 的 Dalamud 图形插件。支持 DLSS 和 XeSS 超分、FSR FG 、DLSSG 和 XeFG 补帧。额外增加了对RTX显卡的DLSS5(DLSSNR)的支持。
 
 ## 安装
 
