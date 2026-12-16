@@ -40,6 +40,7 @@ public sealed partial class Plugin
             pendingNr=null;
             editingScale=false;
             nrSettings.Clear();
+            nrMessage="";
             fg.RetryXe();
             dlss.RequestHistoryReset("SodiumNR route");
             Write("SodiumNR · 已接入游戏 DLSS，等待 DX11 输入");
@@ -111,5 +112,54 @@ public sealed partial class Plugin
         }
         Section("DLSS 超分辨率");
         DrawDlssOptions(gen,true);
+        if(snapshot.Running==0)return;
+        if(nrSettings.Count==0){
+            if(!bridge.Settings(nrSettings)){
+                ImGui.TextColored(Subtle,"等待读取 NR 参数，请确认独立库已更新");
+                return;
+            }
+            Write($"SodiumNR · 已读取 {nrSettings.Count} 项画质参数");
+            nrMessage="调整下方参数后，点击应用修改";
+        }
+        string group="";
+        foreach(var x in nrSettings)
+        {
+            var next=x.Key switch {
+                "NRIntensity" or "NRPreset" or "NRStyle"=>"模型与强度",
+                "NRTransferMode" or "NRTransferStrength" or "NRColorStrength" or "NRChromaClamp" or
+                "NRStyleHighlightGuard" or "NRNeuralFloorGuard"=>"色彩迁移与保护",
+                "NRCostMeter" or "NRGpuTimers"=>"性能统计",
+                _=>x.Label.Group
+            };
+            if(group!=next){
+                Section(group=next);
+                if(x.Key=="NRLookMode")ImGui.TextColored(Subtle,"开启风格模式后，下方风格参数生效");
+            }
+            string[]? choices=x.Key switch {
+                "NRPreset"=>["默认","预设 1","预设 2","预设 3"],
+                "NRStyle"=>["默认","自然","电影"],
+                "NRDetailStability"=>["自动（推荐）","关闭","始终开启"],
+                "NRLookStabilize"=>["关闭","静态","运动"],
+                "NRLookUpsample"=>["自动","边缘感知","经典","边缘感知（区域输入）"],
+                "NRTransferMode"=>["限制比例","匹配曲线"],
+                _=>null
+            };
+            if(choices!=null){
+                int index=Math.Clamp((int)x.Edit,0,choices.Length-1);
+                Choice(x.Label.Name,choices,ref index);
+                x.Edit=index;
+            }
+            else if(x.Key=="NRSkinStructure"){
+                bool auto=x.Edit<0;
+                Row("皮肤结构");
+                if(Switch("自动",ref auto))x.Edit=auto?-1:0;
+                if(!auto){
+                    Row("皮肤强度");
+                    ImGui.SetNextItemWidth(-1);
+                    ImGui.SliderFloat("##skinStrength",ref x.Edit,0,1,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                }
+            }
+            else DrawNrRow(x);
+        }
     }
 }

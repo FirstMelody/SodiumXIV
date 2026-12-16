@@ -66,6 +66,44 @@ internal sealed unsafe class SodiumNRHost
             return started && SodiumNR.TryAccess(module,request,out status,"SodiumNR.dll");
         } finally {System.Threading.Monitor.Exit(gate);}
     }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Row
+    {
+        internal fixed byte Key[48];
+        internal float Value,Stock,Low,High;
+        internal uint Kind;
+    }
+
+    internal bool Settings(List<NrSetting> items,bool write)
+    {
+        if(!Monitor.TryEnter(gate))return false;
+        try
+        {
+            if(!started || !NativeLibrary.TryGetExport(module,"SodiumNR_SettingsV1",out var ptr))return false;
+            var api=(delegate* unmanaged<Row*,uint,uint,int>)ptr;
+            int count=api(null,0,0);
+            if(count is <1 or >128 || (write && items.Count!=count))return false;
+            Row* rows=stackalloc Row[count];
+            if(api(rows,(uint)count,0)!=count)return false;
+            for(int i=0;i<count;i++)
+            {
+                var row=rows+i;
+                string key=Marshal.PtrToStringAnsi((nint)row->Key)!;
+                if(write)
+                {
+                    if(items[i].Key!=key || !items[i].Valid)return false;
+                    row->Value=items[i].Edit;
+                }
+                else items.Add(new NrSetting(key,row->Value,row->Low,row->High,row->Kind,true){Stock=row->Stock});
+            }
+            if(!write)return true;
+            if(api(rows,(uint)count,1)!=count)return false;
+            foreach(var item in items)item.Saved=item.Edit;
+            return true;
+        }
+        finally {Monitor.Exit(gate);}
+    }
+
     internal bool Probe() { lock(gate) return started && ((delegate* unmanaged<int>)Export("Probe"))()!=0; }
     internal bool Frame() { lock(gate) return started && forwarding==0 && frame()!=0; }
     internal bool Created(nint handle,uint feature,nint parameters)

@@ -11,7 +11,7 @@ internal sealed class NrSetting(string key,float value,float low,float high,uint
     internal readonly bool Live=live;
     internal readonly float Original=value,Low=low,High=high;
     internal readonly uint Kind=kind;
-    internal float Saved=value,Edit=value;
+    internal float Saved=value,Edit=value,Stock=value;
     internal bool Dirty=>Edit!=Saved;
     internal bool Valid=>float.IsFinite(Edit)&&Edit>=Low&&Edit<=High&&(Kind is 0 or 3 or 4||Edit==MathF.Truncate(Edit));
     internal readonly (string Group,string Name,int Order) Label=NrLabels.All.GetValueOrDefault(key,("其他参数","未识别参数",int.MaxValue));
@@ -356,7 +356,9 @@ public sealed partial class Plugin
                             throw new IOException("执行顺序或工作分辨率已变更，请重新读取");
                 }
                 bool restart=nrSettings.Any(x=>x.Dirty&&!x.Live);
-                foreach(var x in nrSettings.Where(x=>x.Dirty))
+                if(standalone!=null && nrSettings.Exists(x=>x.Dirty) && !standalone.Settings(nrSettings,true))
+                    throw new IOException("NR 正忙，请再次应用");
+                if(standalone==null)foreach(var x in nrSettings.Where(x=>x.Dirty))
                     if(!fg!.NrApply(nrReadProvider,nrHost,x))throw new IOException(x.Label.Name+" 写入失败，请重新读取");
                 if(NrDlssDirty){applyQuality=applyNrDlss=true;qualityInfo="";}
                 nrMessage=restart?"已保存，标有「重启」的设置需重启游戏":"已应用修改";
@@ -375,9 +377,10 @@ public sealed partial class Plugin
         }
         ImGui.SameLine();
         if(standalone!=null){
-            if(ImGui.Button("重置历史"))dlss?.RequestHistoryReset("SodiumNR");
+            if(ImGui.Button("恢复 NR 默认"))foreach(var x in nrSettings)x.Edit=x.Stock;
             ImGui.SameLine();
-            ImGui.TextColored(Subtle,dirty?"DLSS 修改待应用":"NR 设置实时生效");
+            if(ImGui.Button("重置历史"))dlss?.RequestHistoryReset("SodiumNR");
+            ImGui.TextColored(dirty?Warn:Subtle,dirty?"有修改待应用  "+nrMessage:nrMessage);
             return;
         }
         if(ImGui.Button("重新读取"))RefreshNr();
