@@ -5,6 +5,11 @@ internal sealed class NrResolution
 {
     internal static readonly int[] Steps=[100,75,67,58,50];
     internal string Work="",Input="",Output="",Time="";
+    internal int? Order;
+    internal string OrderTime="";
+    internal static string Name(int order)=>order switch{
+        0=>"先超分，再 NR",1=>"先 NR，再超分",2=>"最终呈现时处理",_=>$"运行库模式 {order}"
+    };
     internal float? Cost;
     internal bool? Enabled;
     private static string Field(string line,string marker){
@@ -25,6 +30,10 @@ internal sealed class NrResolution
             Enabled=false;
             Cost=null;
         }else if(line.Contains("NR effective settings:")){
+            int? next=Field(line," path=") switch{"before"=>1,"after"=>0,"present"=>2,_=>null};
+            if(Order!=null&&next!=Order){Work=Time="";Cost=null;}
+            Order=next;
+            OrderTime=line[..8];
             Enabled=Field(line,"enabled=") switch{"0"=>false,"1"=>true,_=>null};
             if(Enabled==false)Cost=null;
         }else if(line.Contains("frame contract path=")){

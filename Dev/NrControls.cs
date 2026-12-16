@@ -16,10 +16,20 @@ internal sealed class NrSetting(string key,float value,float low,float high,uint
     internal bool Valid=>float.IsFinite(Edit)&&Edit>=Low&&Edit<=High&&(Kind is 0 or 3 or 4||Edit==MathF.Truncate(Edit));
     internal readonly (string Group,string Name,int Order) Label=NrLabels.All.GetValueOrDefault(key,("其他参数","未识别参数",int.MaxValue));
     internal string Effect=>Kind==3?"只读":Live?"即时":"重启";
+    internal static bool StageOrder(NrSetting order,NrSetting ratio,NrSetting follow,int next){
+        if(next is <0 or >2||order.Kind==3||next<order.Low||next>order.High)return false;
+        if(next==2){order.Edit=next;return true;}
+        if(follow.Kind!=2||ratio.Kind!=0||ratio.Low>1||ratio.High<1||next<follow.Low||next>follow.High)return false;
+        order.Edit=next;
+        follow.Edit=next;
+        ratio.Edit=1;
+        return true;
+    }
     internal static NrSetting Startup(string k,float v){
         (float min,float max,uint kind)=k switch {
             "NRResolutionScale"=>(.5f,1f,0u),
             "NRPasses"=>(1,4,1u),
+            "NRHookPoint"=>(0,2,1u),
             "NRToggleKey" or "NRScreenshotKey" or "NRShotKey"=>(0,255,1u),
             "NRScreenshotJpegQuality"=>(1,100,1u),
             "NRMVecScaleX" or "NRMVecScaleY"=>(-4,4,0u),
@@ -33,7 +43,7 @@ internal sealed class NrSetting(string key,float value,float low,float high,uint
             _ when k.StartsWith("NRPass") && k.EndsWith("Skin")=>(-1,1,0u),
             _ when k.StartsWith("NRPass") && !k.EndsWith("Style")=>(0,1,0u),
             // No published slider bounds. Keep unknown keys and lifetime controls read-only.
-            "NRCodecMode" or "NRDepthMode" or "NRFeedMode" or "NRHookPoint" or "NRNormGovernor" or
+            "NRCodecMode" or "NRDepthMode" or "NRFeedMode" or "NRNormGovernor" or
             "NRPresentEncoding" or "NRPresentWhiteSource" or "NRProxyAnchor" or "NRScreenshotFormat" or
             "NRScreenshotLayout" or "NRScreenshotSource" or "NRSdrBlackRestore" or "NRSleepMode" or
             "NRSourceEncoding" or "NRTransferMode" or "NRPass2Style" or "NRPass3Style" or "NRPass4Style"=>(0,255,5u),
@@ -217,16 +227,35 @@ public sealed partial class Plugin
         catch(UnauthorizedAccessException){nrSample=new();}
     }
 
-    private void DrawNrResolution(){
+    private bool DrawNrResolution(){
         var ratio=nrSettings.Find(x=>x.Key=="NRResolutionScale"&&x.Kind==0);
         var follow=nrSettings.Find(x=>x.Key=="NRFollowInputRes"&&x.Kind==2);
-        if(ratio==null||follow==null){if(nrSample.Cost is float cost)ImGui.TextColored(Subtle,$"推理耗时 {cost:F2} 毫秒");return;}
-        Section("神经渲染工作分辨率");
+        if(ratio==null||follow==null){if(nrSample.Cost is float cost)ImGui.TextColored(Subtle,$"推理耗时 {cost:F2} 毫秒");return false;}
+        var order=nrSettings.Find(x=>x.Key=="NRHookPoint");
+        Section("神经渲染执行顺序");
+        if(order!=null&&order.Kind!=3){
+            ImGui.SetNextItemWidth(Em*14);
+            if(ImGui.BeginCombo("##nrOrder",NrResolution.Name((int)order.Edit))){
+                for(int i=0;i<=2&&i<=order.High;i++){
+                    if(ImGui.Selectable(NrResolution.Name(i),order.Edit==i)&&!NrSetting.StageOrder(order,ratio,follow,i))
+                        nrMessage="当前运行库不支持此执行顺序";
+                    if(ImGui.IsItemHovered())ImGui.SetTooltip(i==2?"实验选项，可能同时处理界面。保留当前工作尺寸设置。":i==1?"将工作尺寸设为跟随 DLSS 输入，比例重置为 100%。":"恢复超分后处理，工作尺寸设为输出的 100%。");
+                }
+                ImGui.EndCombo();
+            }
+            ImGui.SameLine();
+            ImGui.TextColored(order.Dirty?Warn:Subtle,order.Dirty?"待应用":order.Effect);
+        }else ImGui.TextColored(Subtle,"运行库未提供可修改的执行顺序");
         var sample=nrSample;
         if(ImGui.SmallButton("刷新采样")){ReadNrSample();sample=nrSample;}
         ImGui.SameLine();
         ImGui.TextColored(Subtle,sample.Work==""?"尚无工作尺寸记录":
             $"{sample.Time}  记录 {sample.Work}"+(sample.Enabled==false?" · 已关闭":sample.Cost is float ms?$" · {ms:F2} 毫秒":""));
+        if(sample.Order is int actual)
+            ImGui.TextColored(order!=null&&actual!=order.Saved?Warn:Subtle,
+                $"{sample.OrderTime}  运行库配置 · {NrResolution.Name(actual)}"+(sample.Enabled==false?" · 已关闭":""));
+        else ImGui.TextColored(Subtle,"尚无执行顺序记录");
+        ImGui.TextUnformatted("工作分辨率");
         if(sample.Input!="")ImGui.TextColored(Subtle,$"DLSS 输入 {sample.Input}  ·  输出 {sample.Output}");
         string selected=follow.Edit!=0?"跟随输入":$"{ratio.Edit*100:0.#}%";
         ImGui.SetNextItemWidth(Em*10);
@@ -245,23 +274,27 @@ public sealed partial class Plugin
                 "NRResolutionScale"=>.75f,"NRPasses"=>1,"NRFollowInputRes" or "NRGpuTimers" or "NRDiagnostics" or "NREditTrace"=>0,_=>x.Edit};
         }
         if(ImGui.IsItemHovered())ImGui.SetTooltip("同时关闭跟随输入、显卡计时和调试记录。可能损失画面细节。");
-        ImGui.TextColored(ratio.Dirty||follow.Dirty?Warn:Subtle,
-            (ratio.Dirty||follow.Dirty?"待应用  ·  ":"")+(ratio.Live&&follow.Live?"应用后刷新采样核对工作尺寸":"应用后重启游戏，再刷新采样核对工作尺寸"));
+        bool changed=ratio.Dirty||follow.Dirty||order?.Dirty==true;
+        ImGui.TextColored(changed?Warn:Subtle,
+            (changed?"待应用  ·  ":"")+(ratio.Live&&follow.Live&&order?.Live!=false?"应用后刷新采样核对工作尺寸":"应用后重启游戏，再刷新采样核对工作尺寸"));
+        return order!=null;
     }
 
     private void DrawNrControls(){
         if(nrReadProvider!=nrProvider)RefreshNr();
         DrawNrMaster();
-        if(nrFilter.Length==0)DrawNrResolution();
+        bool orderVisible=nrFilter.Length==0||"神经渲染执行顺序 接入位置 NRHookPoint 先 NR 再超分".Contains(nrFilter,StringComparison.OrdinalIgnoreCase);
+        bool orderShown=orderVisible&&DrawNrResolution();
         ImGui.SetNextItemWidth(Space-Em*5);
         ImGui.InputTextWithHint("##nrFilter","搜索中文名称或参数原名",ref nrFilter,96);
         ImGui.SameLine();
         if(ImGui.Button("清空"))nrFilter="";
-        bool found=false;
+        bool found=orderShown;
         bool showDlss=nrRouted&&(nrFilter.Length==0||"DLSS 超分辨率 渲染模式 渲染比例 动态分辨率 锁定比例 预设 运动矢量尺度".Contains(nrFilter,StringComparison.OrdinalIgnoreCase));
         foreach(var group in nrGroups){
             bool heading=false;
             foreach(var x in group){
+                if(x.Key=="NRHookPoint"&&orderShown)continue;
                 if(nrFilter.Length!=0&&!x.Key.Contains(nrFilter,StringComparison.OrdinalIgnoreCase)&&
                     !x.Label.Name.Contains(nrFilter,StringComparison.OrdinalIgnoreCase)&&!group.Key.Contains(nrFilter,StringComparison.OrdinalIgnoreCase))continue;
                 if(!heading){Section(group.Key);heading=found=true;}
@@ -315,11 +348,11 @@ public sealed partial class Plugin
         if(Primary("应用修改",6)&&dirty){
             try{
                 if(nrSettings.Any(x=>x.Dirty&&!x.Valid))throw new IOException("请先修正无效数值");
-                if(nrSettings.Any(x=>x.Dirty&&(x.Key is "NRResolutionScale" or "NRFollowInputRes"))){
+                if(nrSettings.Any(x=>x.Dirty&&(x.Key is "NRResolutionScale" or "NRFollowInputRes" or "NRHookPoint"))){
                     foreach(var x in nrSettings)
-                        if(!x.Live&&(x.Key is "NRResolutionScale" or "NRFollowInputRes")&&
+                        if(!x.Live&&(x.Key is "NRResolutionScale" or "NRFollowInputRes" or "NRHookPoint")&&
                            (!fg!.NrConfig(nrHost,x.Key,null,out float value)||value!=x.Saved))
-                            throw new IOException("工作分辨率配置已变更，请重新读取");
+                            throw new IOException("执行顺序或工作分辨率已变更，请重新读取");
                 }
                 bool restart=nrSettings.Any(x=>x.Dirty&&!x.Live);
                 foreach(var x in nrSettings.Where(x=>x.Dirty))

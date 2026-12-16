@@ -105,7 +105,7 @@ internal static class NrLabels
         group="输入与运动";
         Add("NRDepthMode","深度模式");
         Add("NRFeedMode","输入模式");
-        Add("NRHookPoint","接入位置");
+        Add("NRHookPoint","神经渲染执行顺序");
         Add("NRCodecMode","编解码模式");
         Add("NRMVecScaleX","水平运动矢量比例");
         Add("NRMVecScaleY","垂直运动矢量比例");
