@@ -77,3 +77,47 @@ API int nrConfig(HMODULE expected,const char* key,const char* value,char* output
     FreeLibrary(m);
     return ok;
 }
+
+// Generic 10.8 only. The v1 parameter table excludes the master switch.
+// Check both the poller's call site and the state-selection instructions.
+// The managed caller also verifies the full file SHA-256 before enabling this.
+namespace nr {
+inline bool knownToggle(const unsigned char* base){
+    const auto dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if(dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<0||dos->e_lfanew>4096)return false;
+    const auto pe=reinterpret_cast<const IMAGE_NT_HEADERS64*>(base+dos->e_lfanew);
+    return pe->Signature==IMAGE_NT_SIGNATURE && pe->FileHeader.Machine==IMAGE_FILE_MACHINE_AMD64 &&
+        pe->FileHeader.TimeDateStamp==0x6ad7a323 && pe->OptionalHeader.SizeOfImage==0x7da000 &&
+        !memcmp(base+0x1fa081,"\x33\xd2\x41\x8b\xce\xe8\xe5\x01\x0a\x00",10) &&
+        !memcmp(base+0x29a270,"\x48\x89\x5c\x24\x18\x55\x56\x57\x41\x54\x41\x55\x41\x56\x41\x57",16) &&
+        !memcmp(base+0x29a2c8,"\x0f\xb6\x35\x54\xf1\x4f\x00\x40\x84\xf6\x74\x14",12) &&
+        !memcmp(base+0x29a2e8,"\x0f\xb6\x05\xca\x9b\x4c\x00\x90\x84\xc0\x40\x0f\x94\xc7\x40\x0f\xb6\xc7\x86\x05\xb9\x9b\x4c\x00",24);
+}
+}
+
+// desired = -1 queries only. Never post a key to the game or write provider data.
+API int nrMaster(HMODULE expected,int desired,unsigned key){
+    HMODULE m{};
+    if(!expected||desired < -1||desired>1||key>255||
+       !GetModuleHandleExW(0,L"renodx-dlss5.addon64",&m))return -1;
+    int state=-1;
+    __try {
+        auto base=reinterpret_cast<const unsigned char*>(m);
+        if(m==expected&&nr::knownToggle(base)){
+            auto data=reinterpret_cast<const volatile unsigned char*>(base);
+            // Do not change a temporary override during capture.
+            if(data[0x799423])state=-2;
+            else {
+                state=data[0x763eb9];
+                if(desired>=0&&state<=1&&state!=desired){
+                    auto toggle=reinterpret_cast<void(*)(unsigned,bool)>(base+0x29a270);
+                    toggle(key,false);
+                    state=data[0x763eb9];
+                }
+                if(state>1)state=-1;
+            }
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER){state=-3;}
+    FreeLibrary(m);
+    return state;
+}

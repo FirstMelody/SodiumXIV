@@ -9,7 +9,7 @@ internal static class NrLabels
         string group;
         void Add(string key,string name)=>labels.Add(key,(group,name,labels.Count));
         group="神经渲染";
-        Add("NeuralUplift","启动时启用");
+        Add("NeuralUplift","神经渲染总开关");
         Add("NRIntensity","渲染强度");
         Add("NRPreset","模型预设");
         Add("NRStyle","渲染风格");

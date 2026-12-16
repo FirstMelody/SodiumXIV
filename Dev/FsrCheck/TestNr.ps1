@@ -33,6 +33,8 @@ try{
     if($LASTEXITCODE){throw 'Native tests failed'}
     $mock=[Runtime.InteropServices.NativeLibrary]::Load("$dir\renodx-dlss5.addon64")
     '[RenoDX.DLSS5]','NRIntensity=1','NRResolutionScale=1','NRRuntimePath=unused' | Set-Content mock.ini
+    $master=$type.GetMethod('NrMaster',$flags)
+    if($master.Invoke($fg,@($mock,1,117)) -ne -1){throw 'Unknown provider accepted'}
     $read=$type.GetMethod('NrRead',$flags)
     $write=$type.GetMethod('NrApply',$flags)
     $argsRead=@($mock,$mock,"$dir\mock.ini")

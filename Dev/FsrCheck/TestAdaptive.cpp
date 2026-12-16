@@ -16,6 +16,16 @@ static int readValue(const char*,float* v){*v=intensity;return 1;}
 static int setValue(const nr::Value* v,unsigned n){intensity=v->value;return n==1;}
 
 int main(){
+    wchar_t image[1024]{};
+    if(GetEnvironmentVariableW(L"SODIUM_TEST_NR_IMAGE",image,1024)){
+        // Map as a resource only, without invoking the provider's entry point.
+        HMODULE m=LoadLibraryExW(image,nullptr,LOAD_LIBRARY_AS_IMAGE_RESOURCE|LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE);
+        assert(m && (reinterpret_cast<uintptr_t>(m)&2));
+        assert(nr::knownToggle(reinterpret_cast<const unsigned char*>(reinterpret_cast<uintptr_t>(m)&~uintptr_t(3))));
+        FreeLibrary(m);
+        puts("PASS RenoDX 10.8 master switch image check");
+    }
+    assert(nrMaster(nullptr,1,117)==-1);
     AdaptiveMultiplier a;
     auto feed=[&](int count,float fps,int every=0,unsigned target=239,unsigned cap=4){
         for(int i=0;i<count;++i){

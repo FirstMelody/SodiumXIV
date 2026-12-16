@@ -100,7 +100,28 @@ internal sealed unsafe partial class FrameGeneration
         }
     }
 
+    [DllImport("kernel32.dll",ExactSpelling=true)]
+    private static extern uint GetModuleFileNameW(nint module,char* path,uint size);
+    private nint verifiedNr;
+    internal int NrMaster(nint provider,int desired,int key){
+        lock(gate){
+            if(provider==0||disposed)return -1;
+            if(verifiedNr!=provider){
+                char* path=stackalloc char[1024];
+                uint length=GetModuleFileNameW(provider,path,1024);
+                if(length is 0 or >=1024)return -1;
+                using var file=File.OpenRead(new string(path,0,(int)length));
+                if(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file))!=
+                    "79871879324053D49931A9F8C1865FCB83E8146DF4A56B146D7A8A14CC7E70FE")return -1;
+                verifiedNr=provider;
+            }
+            var master=(delegate* unmanaged<nint,int,int,int>)NrExport("nrMaster");
+            return master(provider,desired,key);
+        }
+    }
+
     internal bool NrApply(nint provider,nint host,NrSetting item){
+        if(item.Key=="NeuralUplift")return false;
         if(!item.Valid||item.Kind==3)return false;
         if(item.Live){
             lock(gate){
@@ -132,6 +153,11 @@ public sealed partial class Plugin
         nrMessage=nrCost="";
         try{
             nrSettings=fg!.NrRead(nrProvider,nrHost,Path.Combine(NrDir,"ReShade.ini"));
+            nrSettings.RemoveAll(x=>x.Key=="NeuralUplift");
+            try{nrMasterState=fg.NrMaster(nrReadProvider,-1,0);}
+            catch(Exception e){nrMasterState=-1;Write("NR · 实时开关不可用 "+e.Message);}
+            nrNextToggle=Environment.TickCount64+500;
+            Write($"NR · 实时开关读取 {nrMasterState}");
             nrGroups=nrSettings.OrderBy(x=>x.Label.Order).GroupBy(x=>x.Label.Group).ToArray();
             int live=nrSettings.Count(x=>x.Live);
             nrMessage=$"实时 {live} 项 · 重启 {nrSettings.Count(x=>!x.Live&&x.Kind!=3)} 项";
@@ -168,22 +194,35 @@ public sealed partial class Plugin
     }
 
     private long nrNextToggle;
+    private int nrMasterState=-1;
+    private void DrawNrMaster(){
+        var key=nrSettings.Find(x=>x.Key=="NRToggleKey");
+        int vk=(int)(key?.Saved??0);
+        string hotkey=vk is >=112 and <=135?$"F{vk-111}":vk==0?"未绑定":$"键码 {vk}";
+        try{
+            long now=Environment.TickCount64;
+            if(nrMasterState is not (-1 or -3)&&now>=nrNextToggle){
+                nrNextToggle=now+500;
+                nrMasterState=fg!.NrMaster(nrReadProvider,-1,0);
+            }
+            Row("DLSS NR");
+            if(nrMasterState is 0 or 1){
+                bool on=nrMasterState==1;
+                if(Switch(on?"已开":"已关",ref on,"##nrMaster")){
+                    nrMasterState=fg!.NrMaster(nrReadProvider,on?1:0,vk);
+                    nrMessage=nrMasterState==(on?1:0)?(on?"已开启神经渲染":"已关闭神经渲染"):"切换未确认，请重新读取";
+                    Write($"NR · {nrMessage} · 状态 {nrMasterState}");
+                }
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("立即切换并由 RenoDX 保存，无需应用或重启。");
+                ImGui.SameLine();
+                ImGui.TextColored(Subtle,$"实时  ·  {hotkey}");
+            }else ImGui.TextColored(Warn,nrMasterState==-2?"捕获期间暂不可用":$"请用快捷键切换 · {hotkey}");
+        }catch(Exception e){nrMasterState=-1;nrMessage=e.Message;}
+    }
+
     private void DrawNrControls(){
         if(nrReadProvider!=nrProvider)RefreshNr();
-        // F6 also updates the saved start preference. Never overwrite a user draft.
-        if(nrHost!=0&&Environment.TickCount64>=nrNextToggle){
-            nrNextToggle=Environment.TickCount64+1000;
-            if(nrSettings.Find(x=>x.Key=="NeuralUplift") is {Dirty:false} start){
-                try{
-                    if(fg!.NrConfig(nrHost,start.Key,null,out float saved)&&saved is 0 or 1)
-                        start.Saved=start.Edit=saved;
-                }catch(Exception ex){nrMessage=ex.Message;}
-            }
-        }
-        if(nrSettings.Find(x=>x.Key=="NRToggleKey") is {} key){
-            string hotkey=key.Saved is >=112 and <=135?$"F{key.Saved-111}":$"键码 {key.Saved}";
-            ImGui.TextColored(Subtle,$"游戏内即时切换  ·  {hotkey}    启动设置需重启");
-        }
+        DrawNrMaster();
         if(nrCost.Length>0)ImGui.TextColored(Subtle,nrCost);
         ImGui.SetNextItemWidth(Space-Em*5);
         ImGui.InputTextWithHint("##nrFilter","搜索中文名称或参数原名",ref nrFilter,96);
