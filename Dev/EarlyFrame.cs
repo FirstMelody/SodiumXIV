@@ -48,11 +48,17 @@ internal sealed partial class FramePacing
     // loop returns. The first nested update is past the native trampoline.
     [ThreadStatic] private static FramePacing? enteringLoop;
     private CallbackLifetime.Lease loopLease;
+    private bool inOriginalLoop;
 
     private void EnteredFramework()
     {
-        if(enteringLoop!=this)return;
+        if(enteringLoop==this&&inOriginalLoop)LeaveLoop();
+    }
+
+    private void LeaveLoop()
+    {
         enteringLoop=null;
+        inOriginalLoop=false;
         loopLease.Dispose();
     }
 
@@ -66,9 +72,10 @@ internal sealed partial class FramePacing
         try{
             enteringLoop=this;
             BeforeLoop();
+            inOriginalLoop=true;
             return loopHook!.Original();
         }finally{
-            if(enteringLoop==this)EnteredFramework();
+            if(enteringLoop==this)LeaveLoop();
         }
     }
 

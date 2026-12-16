@@ -220,6 +220,10 @@ internal sealed partial class FramePacing : IDisposable
         loopHook?.Disable();
         presentHook?.Disable();
         reflexLive=false;
+        // Dalamud can unload us inside the original game loop before our
+        // Update runs. Release that thread's loop lease now, otherwise the
+        // scoped hook provider checks both hooks before the loop returns.
+        EnteredFramework();
         callbacks.Close(()=>{
             loopHook?.Dispose();
             presentHook?.Dispose();
