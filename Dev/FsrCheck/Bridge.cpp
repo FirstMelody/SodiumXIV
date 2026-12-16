@@ -1396,6 +1396,7 @@ struct Engine {
         if(useNv){
             // A missing HUD-less pair must never interpolate the game's interface.
             plain|=!isolated;
+            if(!plain&&(nvFlags&1))plain=!sodium::validHudPair(input[5].shared.Get(),input[3].shared.Get(),W,H);
             if((plain!=plainOutput||reset)&&submitted&&!wait(submitted))return -3120;
             reset|=plainOutput!=plain;
             if(plain&&nv->active()){if(nv->stop())return -3120;nvActual=2;}

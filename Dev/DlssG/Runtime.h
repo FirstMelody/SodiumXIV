@@ -126,6 +126,14 @@ inline bool InstallNvArchSpoof() {
     return true;
 }
 
+struct alignas(8) XefgConfig {
+    uint32_t size=sizeof(XefgConfig), version=1;
+    uint32_t enabled, flow, useHudless;
+    uint32_t reserved[3]{};
+    explicit XefgConfig(bool active):enabled(active),flow(g_flow.load()),useHudless(active?1u:2u){}
+};
+static_assert(sizeof(XefgConfig)==0x20 && offsetof(XefgConfig,useHudless)==0x10);
+
 // The backend latches its engine during DlssgMod_Install and refuses further
 // ConfigureXefg calls. Its internal setup routine is only invoked by Install
 // when XeFG was configured first, so a later in-process switch has to update
@@ -141,14 +149,8 @@ inline bool Sm86ConfigureXefg(HMODULE backend, bool enabled) {
     if (!VirtualProtect(guard, 1, PAGE_READWRITE, &old)) return false;
     uint8_t saved = *guard;
     *guard = 0;
-    alignas(8) unsigned char cfg[0x20]{};
-    *(uint32_t*)(cfg + 0) = 0x20;
-    *(uint32_t*)(cfg + 4) = 1;
-    *(uint32_t*)(cfg + 8) = enabled ? 1u : 0u;
-    *(uint32_t*)(cfg + 0xc) = g_flow.load();
-    *(uint32_t*)(cfg + 0x10) = 2;
-    *(uint32_t*)(cfg + 0x1c) = 0;
-    int rc = fn(cfg);
+    XefgConfig cfg(enabled);
+    int rc = fn(&cfg);
     *guard = saved;
     DWORD ignored = 0;
     VirtualProtect(guard, 1, old, &ignored);
@@ -257,11 +259,12 @@ struct Runtime {
         const wchar_t* xefgEnv=_wgetenv(L"SODIUM_XEFG");
         bool xefgRequested=g_dlssgEngine.load(std::memory_order_relaxed)!=0 ||
             (xefgEnv && xefgEnv[0]==L'1');
-        // Our own backend: same NGX kernel substitution, no engine pin, so the
-        // plugin can move between DLSS-G and CUDA XeFG inside one process. It
-        // only covers the DLSS-G path; XeFG still needs the upstream backend.
+        const auto backendDir=dir+L"\\sm86\\dlssg_sm86\\backend";
+        const auto backendPath=backendDir+L"\\sm86_backend.dll";
+        const bool sharedBackend=GetFileAttributesW(backendPath.c_str())!=INVALID_FILE_ATTRIBUTES;
+        // Streamline retains the first backend's frame limit across output sessions.
         bool nativeBackend=false;
-        if(!modernAdapter.load()&&!xefgRequested&&GetFileAttributesW((dir+L"\\sm86\\dlssg_sm86\\kernels\\fg_kernels.dll").c_str())!=INVALID_FILE_ATTRIBUTES){
+        if(!sharedBackend&&!modernAdapter.load()&&!xefgRequested&&GetFileAttributesW((dir+L"\\sm86\\dlssg_sm86\\kernels\\fg_kernels.dll").c_str())!=INVALID_FILE_ATTRIBUTES){
             auto nativePath=dir+L"\\SodiumDlssg.dll";
             if(GetFileAttributesW(nativePath.c_str())!=INVALID_FILE_ATTRIBUTES){
                 HMODULE mod=GetModuleHandleW(L"SodiumDlssg.dll");
@@ -294,10 +297,8 @@ struct Runtime {
         // proxy). The caller places the SM86 runtime at nvngx_dlssg.dll in the
         // DLSSG directory, so Streamline's normal lookup loads that runtime.
         {
-            auto backendDir=dir+L"\\sm86\\dlssg_sm86\\backend";
-            auto backendPath=backendDir+L"\\sm86_backend.dll";
             auto runtimePath=dir+L"\\nvngx_dlssg.dll";
-            if(GetFileAttributesW(backendPath.c_str())!=INVALID_FILE_ATTRIBUTES){
+            if(sharedBackend){
                 int installedEngine=g_sm86InstalledEngine.load(std::memory_order_acquire);
                 if(installedEngine<0){
                     // The plugin assembly/native bridge can be hot-reloaded while
@@ -352,17 +353,8 @@ struct Runtime {
                 if(!getInfo||!install)return -3112;
                 if(xefgRequested){
                     if(!configureXefg)return -3116;
-                    // Same values the release proxy passes for Engine=XeSS with the
-                    // selected [XeSSFG] section (Mode=Quality, selected flow,
-                    // UseHudless=Auto). Configure must happen before Install.
-                    alignas(8) unsigned char cfg[0x20]{};
-                    *(uint32_t*)(cfg+0)=0x20;
-                    *(uint32_t*)(cfg+4)=1;
-                    *(uint32_t*)(cfg+8)=1;
-                    *(uint32_t*)(cfg+0xc)=g_flow.load();
-                    *(uint32_t*)(cfg+0x10)=2;
-                    *(uint32_t*)(cfg+0x1c)=0;
-                    if(configureXefg(cfg)!=0)return -3116;
+                    XefgConfig cfg(true);
+                    if(configureXefg(&cfg)!=0)return -3116;
                 }
                 alignas(8) unsigned char info[0x48]{};
                 *(uint32_t*)(info+0)=0x48;

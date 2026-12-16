@@ -71,7 +71,7 @@ static void ForceForeground(HWND window) {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) {
-        fwprintf(stderr, L"usage: ProbeSm86Frame <Streamline DLL directory> [frames] [--repeat|--stress|--resume]\n");
+        fwprintf(stderr, L"usage: ProbeSm86Frame <Streamline DLL directory> [frames] [--repeat|--stress|--resume|--mfg-switch|--cuda-first]\n");
         return 2;
     }
     setvbuf(stdout,nullptr,_IONBF,0);
@@ -89,10 +89,13 @@ int wmain(int argc, wchar_t** argv) {
         sodium::Runtime host;
         bool stress=argc>3 && !wcscmp(argv[3],L"--stress");
         bool resume=argc>3 && !wcscmp(argv[3],L"--resume");
-        bool repeat=resume||stress||(argc>3 && !wcscmp(argv[3],L"--repeat"));
+        const bool cudaFirst=argc>3 && !wcscmp(argv[3],L"--cuda-first");
+        const bool switching=cudaFirst||(argc>3 && !wcscmp(argv[3],L"--mfg-switch"));
+        if(switching&&(frames<24||_wgetenv(L"SODIUM_XEFG")))return 2;
+        bool repeat=switching||resume||stress||(argc>3 && !wcscmp(argv[3],L"--repeat"));
         for(int pass=0;pass<(stress?12:repeat?6:1);++pass){
         auto session=[&]()->int{
-        if(repeat)sodium::g_dlssgEngine=resume?0:pass%2;
+        if(repeat)sodium::g_dlssgEngine=resume?0:(pass+int(cudaFirst))%2;
         auto began=GetTickCount64();
         int rc = host.open(path.c_str(), desc.AdapterLuid);
         fwprintf(stdout, L"Adapter %ls LUID=%08x:%08x, Sodium host admission %d\n",
@@ -117,7 +120,7 @@ int wmain(int argc, wchar_t** argv) {
                                       WS_OVERLAPPEDWINDOW, 100, 100, resume?480:width, resume?270:height,
                                       nullptr, nullptr, windowClass.hInstance, nullptr);
         if (!window) return 11;
-        if(!repeat)ShowWindow(window, SW_SHOW);
+        if(!repeat||switching)ShowWindow(window, SW_SHOW);
         UpdateWindow(window);
         if(!repeat)ForceForeground(window);
 
@@ -138,6 +141,14 @@ int wmain(int argc, wchar_t** argv) {
         auto scene = MakeTexture(device.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, width, height);
         auto ui = MakeTexture(device.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, width, height);
         if (!depth || !motion || !scene || !ui) return 14;
+        if(!sodium::validHudPair(scene.Get(),ui.Get(),width,height)||
+            sodium::validHudPair(nullptr,ui.Get(),width,height)||
+            sodium::validHudPair(scene.Get(),nullptr,width,height)||
+            sodium::validHudPair(scene.Get(),scene.Get(),width,height)||
+            sodium::validHudPair(scene.Get(),ui.Get(),width-1,height)||
+            sodium::validHudPair(scene.Get(),ui.Get(),width,height-1)||
+            sodium::validHudPair(depth.Get(),ui.Get(),width,height)||
+            sodium::validHudPair(scene.Get(),motion.Get(),width,height))return 50;
 
         ComPtr<ID3D12CommandAllocator> allocator;
         if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))) return 15;
@@ -163,10 +174,11 @@ int wmain(int argc, wchar_t** argv) {
         frame.my = -1;
         frame.camera = reinterpret_cast<const float*>(matrices);
 
-        if(!repeat||resume)ForceForeground(window);
+        if(!repeat||resume||switching)ForceForeground(window);
         ComPtr<ID3D12Fence> fence;
         if(FAILED(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence))))return 40;
         int foregroundFrames=0,generatedFrames=0;
+        unsigned triple=0,quad=0;
         int result = 0;
         for (int i = 0; i < frames; ++i) {
             MSG msg{};
@@ -178,6 +190,11 @@ int wmain(int argc, wchar_t** argv) {
             HRESULT hr = chain->GetBuffer(chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back));
             frame.back=back.Get();
             if (FAILED(hr)) { result = 17; break; }
+            if(switching&&(i==frames/3||i==2*frames/3)){
+                const unsigned requested=i==frames/3?3u:4u;
+                if(host.stats.numFramesToGenerateMax<requested-1){result=51;break;}
+                if(host.fg.update(requested)!=sl::Result::eOk){result=52;break;}
+            }
             if(resume&&i==3&&host.stats.numFramesToGenerateMax>=3&&host.fg.update(4)!=sl::Result::eOk)return 46;
             if(stress&&i==frames/2){
                 if(host.fg.stop()!=sl::Result::eOk||host.fg.enable()!=sl::Result::eOk)return 44;
@@ -209,7 +226,17 @@ int wmain(int argc, wchar_t** argv) {
                      static_cast<unsigned long long>(host.stats.estimatedVRAMUsageInBytes));
             foregroundFrames+=GetForegroundWindow()==window;
             generatedFrames+=host.stats.numFramesActuallyPresented>1;
+            if(switching){
+                if(host.fg.multiplier()==3&&host.stats.numFramesActuallyPresented==3)++triple;
+                if(host.fg.multiplier()==4&&host.stats.numFramesActuallyPresented==4)++quad;
+                Sleep(20);
+            }
             if (host.stats.status != sl::DLSSGStatus::eOk) { result = 21; break; }
+        }
+        if(switching){
+            fwprintf(stdout,L"switch pass=%d cuda=%d foreground=%d triple=%u quad=%u\n",
+                pass,sodium::g_dlssgEngine.load(),foregroundFrames,triple,quad);
+            if(!result&&(triple<3||quad<3))result=53;
         }
         if(stress)fwprintf(stdout,L"stress %ux%u inputFence=%d value=%llu multiplier=%u\n",
             width,height,host.stats.inputsProcessingCompletionFence!=nullptr,
