@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.Loader;
 using HarmonyLib;
 using TerraFX.Interop.DirectX;
@@ -17,21 +18,23 @@ internal sealed unsafe class CleanWindowCompat(Action<string> log) : IDisposable
         version==new Version(1,0,0,2) && build==KnownBuild;
     private readonly object gate = new();
     private MethodInfo? target;
+    private IDisposable? detour;
+    private Semaphore? ownership;
     private AssemblyLoadContext? context;
     private bool disposed;
     internal bool Attached => Volatile.Read(ref target)!=null;
 
     internal static void Publish(nint address) => Volatile.Write(ref primary,address);
 
-    private static bool CaptureGameOnly(IDXGISwapChain* __0) =>
-        __0!=null && (nint)__0==Volatile.Read(ref primary);
+    private static bool CaptureGameOnly(IDXGISwapChain* chain) =>
+        chain!=null && (nint)chain==Volatile.Read(ref primary);
 
     internal bool Refresh(bool loaded)
     {
         lock(gate){
             if(disposed)return false;
             NativePath=false;
-            if(!loaded){Detach();return true;}
+            if(!loaded)return Detach();
             try{
                 Assembly? found=null;
                 foreach(var assembly in AppDomain.CurrentDomain.GetAssemblies()){
@@ -45,12 +48,12 @@ internal sealed unsafe class CleanWindowCompat(Action<string> log) : IDisposable
                 // Never inspect or patch methods of a different build, including
                 // an upstream rebuild released under the same version number.
                 if(!NeedsFilter(found.GetName().Version,found.ManifestModule.ModuleVersionId)){
-                    Detach();
+                    if(!Detach())return false;
                     NativePath=true;
                     return true;
                 }
                 if(target?.Module.Assembly==found)return true;
-                Detach();
+                if(!Detach())return false;
                 var type=found.GetType("CleanWindow.CleanCapture",true)!;
                 var method=type.GetMethod("CaptureFrame",BindingFlags.NonPublic|BindingFlags.Instance,
                     null,[typeof(IDXGISwapChain*)],null);
@@ -65,42 +68,98 @@ internal sealed unsafe class CleanWindowCompat(Action<string> log) : IDisposable
         }
     }
 
+    // Harmony.Unpatch keeps the original MethodInfo in process-wide tables.
+    // Use the bundled MonoMod factory directly so the only detour we own is
+    // disposable. Never edit Harmony's shared dictionaries or another patch.
     private void Install(MethodInfo method)
     {
-        var harmony=new Harmony(Owner);
-        if(Harmony.GetPatchInfo(method)?.Owners.Contains(Owner)==true)
-            throw new InvalidOperationException("已存在兼容补丁");
-        var prefix=typeof(CleanWindowCompat).GetMethod(nameof(CaptureGameOnly),BindingFlags.NonPublic|BindingFlags.Static)!;
+        // Cover overlapping SodiumXIV load contexts during developer reload.
+        var claim=new Semaphore(1,1,$"{Owner}.{Environment.ProcessId}");
+        if(!claim.WaitOne(0)){
+            claim.Dispose();
+            throw new InvalidOperationException("另一个实例正在过滤抓帧");
+        }
+        ownership=claim;
         context=AssemblyLoadContext.GetLoadContext(method.Module.Assembly)!;
         context.Unloading+=OnUnload;
-        target=method;
-        harmony.Patch(method,prefix:new HarmonyMethod(prefix));
-        if(Harmony.GetPatchInfo(method)?.Prefixes.Any(p=>p.owner==Owner && p.PatchMethod==prefix)!=true)
+        if(!AssemblyLoadContext.All.Contains(context))
+            throw new InvalidOperationException("CleanWindow 正在卸载");
+        if(Harmony.GetPatchInfo(method)?.Owners.Count>0)
+            throw new InvalidOperationException("抓帧方法已有其他补丁");
+
+        // Dalamud embeds MonoMod in 0Harmony. Resolve only during install,
+        // before applying anything. An incompatible API trips the existing
+        // capture conflict guard instead of falling back to a permanent patch.
+        var assembly=typeof(Harmony).Assembly;
+        var factory=assembly.GetType("MonoMod.Core.DetourFactory",true)!;
+        var current=factory.GetProperty("Current")!.GetValue(null)!;
+        var create=factory.GetMethod("CreateDetour")!;
+        var contract=assembly.GetType("MonoMod.Core.ICoreDetourBase",true)!;
+        var apply=contract.GetMethod("Apply")!;
+        var applied=contract.GetProperty("IsApplied")!;
+        var definition=assembly.GetType("MonoMod.Utils.DynamicMethodDefinition",true)!;
+        using var copy=(IDisposable)Activator.CreateInstance(definition,method)!;
+        var original=(MethodInfo)definition.GetMethod("Generate",Type.EmptyTypes)!.Invoke(copy,null)!;
+        var wrapper=BuildFilter(method.DeclaringType!,original);
+        detour=(IDisposable)create.Invoke(null,[current,method,wrapper,false])!;
+        apply.Invoke(detour,null);
+        if(applied.GetValue(detour) is not true)
             throw new InvalidOperationException("无法确认兼容补丁");
+        Volatile.Write(ref target,method);
         log("CleanWindow 1.0.0.2 · 已启用游戏主交换链过滤");
+    }
+
+    private static DynamicMethod BuildFilter(Type captureType,MethodInfo original)
+    {
+        // The copy has an explicit 'this' argument. Rejected chains return
+        // before CleanWindow touches their D3D device. No per-frame reflection.
+        Type[] signature=[captureType,typeof(IDXGISwapChain*)];
+        if(!original.IsStatic || original.ReturnType!=typeof(void) ||
+           !original.GetParameters().Select(p=>p.ParameterType).SequenceEqual(signature))
+            throw new InvalidOperationException("抓帧方法签名不匹配");
+        var wrapper=new DynamicMethod("SodiumXIV_FilterCapture",typeof(void),signature,typeof(CleanWindowCompat),true);
+        var il=wrapper.GetILGenerator();
+        var done=il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call,typeof(CleanWindowCompat).GetMethod(nameof(CaptureGameOnly),BindingFlags.NonPublic|BindingFlags.Static)!);
+        il.Emit(OpCodes.Brfalse_S,done);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call,original);
+        il.MarkLabel(done);
+        il.Emit(OpCodes.Ret);
+        return wrapper;
     }
 
     private void OnUnload(AssemblyLoadContext unloading){
         lock(gate)if(context==unloading)Detach();
     }
 
-    private void Detach(){
+    private bool Detach(){
+        var attached=Interlocked.Exchange(ref target,null)!=null;
+        try{
+            detour?.Dispose();
+            detour=null;
+        }catch(Exception e){
+            log("CleanWindow 过滤卸载失败 · "+e.GetBaseException().Message);
+            return false;
+        }
         if(context!=null)context.Unloading-=OnUnload;
         context=null;
-        var method=target;
-        target=null;
-        if(method==null)return;
-        try{
-            new Harmony(Owner).Unpatch(method,HarmonyPatchType.Prefix,Owner);
-            log("CleanWindow · 已移除交换链过滤");
-        }catch(Exception e){log("CleanWindow 过滤卸载失败 · "+e.GetBaseException().Message);}
+        if(ownership!=null){
+            Publish(0);
+            ownership.Release();
+            ownership.Dispose();
+            ownership=null;
+        }
+        if(attached)log("CleanWindow · 已移除交换链过滤");
+        return true;
     }
 
     public void Dispose(){
         lock(gate){
             disposed=true;
             Detach();
-            Publish(0);
         }
     }
 }

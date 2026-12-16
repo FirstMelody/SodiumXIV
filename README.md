@@ -36,7 +36,9 @@ DLSS FG 和 CUDA XeFG 需要 Flip 和额外的运行库。首次安装按当前�
 
 在「补帧」页选择引擎和 UI 处理方式，点击「应用」。遇到文字闪烁、窗口边缘扭曲或补帧暂停时，在「运行库与状态」查看捕获路径和 UI 抽样，再点击「复制诊断」。底图计数仅表示取得了底图，不代表所有像素都分离正确。
 
-旧版 CleanWindow 1.0.0.2 的已知构建需要 Harmony 过滤非游戏交换链。离线测试中，卸载后抓帧行为已经恢复，但加载上下文在多次垃圾回收后仍未释放。仅应用再撤销 Harmony 补丁也能复现。其他构建使用 CleanWindow 自身的抓帧路径。可用 `tests/CleanWindow` 对比无补丁、仅 Harmony 和完整过滤三种情况。
+旧版 CleanWindow 1.0.0.2 的已知构建使用可卸载的抓帧过滤器，只抓取游戏主交换链。其他构建沿用自身的抓帧路径。如果检测到已有补丁或 Dalamud 内置的 MonoMod 接口不兼容，SodiumXIV 会暂停补帧。旧版 Harmony 补丁已留下的引用可能持续到游戏进程退出。
+
+可用 `tests/CleanWindow` 检查抓帧和双向重载。设置 `DALAMUD_HOME` 后运行 `dotnet run --project tests/CleanWindow -c Release -- <原版DLL> <同版本重编译DLL> Dev/bin/Release/SodiumXIV.dll`。测试使用模拟交换链，对新过滤器和宿主的加载上下文执行回收断言，旧版 Harmony 对照组仅报告回收结果。
 
 FSR FG 与 Flip 同时开启时，「UI 处理」提供四种选择。
 
