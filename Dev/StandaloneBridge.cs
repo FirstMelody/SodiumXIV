@@ -1,0 +1,153 @@
+using System.Runtime.InteropServices;
+using Dalamud.Hooking;
+
+namespace FramePerfect;
+
+// Bind only the already loaded SR implementation. The driver and the SR DLL
+// can export the same operation on the same stack with different handles.
+internal sealed unsafe class StandaloneBridge : IDisposable
+{
+    private delegate uint Create(nint context,uint feature,nint parameters,nint* output);
+    private delegate uint Evaluate(nint context,nint handle,nint parameters,nint progress);
+    private delegate uint Release(nint handle);
+    private Hook<Create>? create;
+    private Hook<Evaluate>? evaluate;
+    private Hook<Release>? release;
+    private readonly CallbackLifetime callbacks=new();
+    private readonly Action<string> log;
+    private readonly string root;
+    private SodiumNRHost? host;
+    private nint library;
+    private bool seenInput;
+    private volatile bool closing,started;
+    internal volatile string Failure="";
+    [ThreadStatic] private static Evaluate? forwarding;
+
+    [DllImport("kernel32.dll",ExactSpelling=true,CharSet=CharSet.Unicode)]
+    private static extern bool GetModuleHandleExW(uint flags,string name,out nint module);
+
+    internal StandaloneBridge(string directory,Action<string> write)
+    {
+        log=write;
+        root=directory;
+        if(!GetModuleHandleExW(0,"nvngx_dlss.dll",out library))
+            throw new InvalidOperationException("DLSS 模块已卸载");
+        try
+        {
+            nint Entry(string suffix)=>NativeLibrary.GetExport(library,"NVSDK_NGX_D3D11_"+suffix);
+            host=new SodiumNRHost(Path.Combine(directory,"SodiumNR.dll"));
+            create=Plugin.GameInterop.HookFromAddress<Create>(Entry("CreateFeature"),OnCreate);
+            release=Plugin.GameInterop.HookFromAddress<Release>(Entry("ReleaseFeature"),OnRelease);
+            evaluate=Plugin.GameInterop.HookFromAddress<Evaluate>(Entry("EvaluateFeature"),OnEvaluate);
+            release.Enable();
+            create.Enable();
+            evaluate.Enable();
+        }
+        catch { Dispose(); throw; }
+    }
+
+    private void Fail(string message)
+    {
+        if(Failure.Length!=0)return;
+        Failure=message;
+        log("SodiumNR · "+message);
+    }
+
+    private bool Ready(nint context)
+    {
+        if(closing || Failure.Length!=0)return false;
+        if(started)return true;
+        if(context==0 || !host!.Start(context,root)){Fail("无法启动独立运行库");return false;}
+        started=true;
+        log("SodiumNR · DX11 独立运行库已启动");
+        return true;
+    }
+
+    private uint OnCreate(nint ctx,uint feature,nint parameters,nint* output)
+    {
+        using var lease=callbacks.Enter();
+        uint result=create!.Original(ctx,feature,parameters,output);
+        if(result==1 && feature==1 && output!=null && *output!=0 && parameters!=0 && forwarding==null)
+        {
+            try { if(Ready(ctx))host!.Created(*output,feature,parameters); }
+            catch(Exception e){Fail(e.Message);}
+        }
+        return result;
+    }
+
+    private uint OnRelease(nint handle)
+    {
+        using var lease=callbacks.Enter();
+        try { if(!closing && started && forwarding==null)host!.Releasing(handle); }
+        catch(Exception e){Fail(e.Message);}
+        return release!.Original(handle);
+    }
+
+    private struct Call
+    {
+        internal nint Context,Handle,Parameters,Progress;
+        internal uint Result;
+        internal bool Called;
+    }
+
+    [UnmanagedCallersOnly]
+    private static uint Forward(nint data)
+    {
+        var call=(Call*)data;
+        if(!call->Called)
+        {
+            call->Called=true;
+            try {call->Result=forwarding!(call->Context,call->Handle,call->Parameters,call->Progress);}
+            catch {call->Result=0xBAD00000;}
+        }
+        return call->Result;
+    }
+
+    private uint OnEvaluate(nint ctx,nint handle,nint parameters,nint progress)
+    {
+        using var lease=callbacks.Enter();
+        var original=evaluate!.Original;
+        if(!DlssController.InGameDlss || forwarding!=null || closing || handle==0 || parameters==0)
+            return original(ctx,handle,parameters,progress);
+        Call call=new(){Context=ctx,Handle=handle,Parameters=parameters,Progress=progress};
+        forwarding=original;
+        try
+        {
+            if(Ready(ctx) && host!.Frame())
+            {
+                if(!seenInput)
+                {
+                    seenInput=true;
+                    log("SodiumNR · 已收到游戏 DLSS 评估");
+                }
+                return host.Evaluate(ctx,handle,parameters,&Forward,(nint)(&call));
+            }
+        }
+        catch(Exception e){Fail(e.Message);}
+        finally {forwarding=null;}
+        return call.Called?call.Result:original(ctx,handle,parameters,progress);
+    }
+
+    internal bool Control(SodiumNR.Config? config,out SodiumNR.Status status)
+    {
+        status=default;
+        return !closing && started && Failure.Length==0 && host!.Control(config,out status);
+    }
+
+    public void Dispose()
+    {
+        if(closing)return;
+        closing=true;
+        evaluate?.Disable();
+        create?.Disable();
+        release?.Disable();
+        callbacks.Close(()=>{
+            evaluate?.Dispose();
+            create?.Dispose();
+            release?.Dispose();
+            if(host!=null && !host.TryStop() && !host.TryStop())
+                log("SodiumNR · 停止失败，保留运行库，请重启游戏");
+            NativeLibrary.Free(library);
+        });
+    }
+}

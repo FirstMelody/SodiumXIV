@@ -16,7 +16,7 @@ public sealed partial class Plugin
 
     // ReShade owns these modules. Keep only identities across assembly changes,
     // never call an address from the previous assembly or decrement its DLL refs.
-    private object? SaveNrRoute() => nrRouted ? (nrProfile,nrProvider,nrRuntime) : null;
+    private object? SaveNrRoute() => nrRouted && standalone==null ? (nrProfile,nrProvider,nrRuntime) : null;
 
     private void ResumeNrRoute(object? saved)
     {
@@ -37,6 +37,12 @@ public sealed partial class Plugin
 
     private bool NrOwnsDlss()
     {
+        if(Environment.TickCount64>=nextStandaloneCheck)
+        {
+            nextStandaloneCheck=Environment.TickCount64+1000;
+            CheckStandalone();
+        }
+        if(standalone!=null)return nrRouted=true;
         if (nrProfile.Length == 0) return false;
         var now = Environment.TickCount64;
         if (now >= nrCheck)

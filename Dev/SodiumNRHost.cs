@@ -1,0 +1,112 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+namespace FramePerfect;
+
+// Serialize calls at the owner's render thread. Stop after removing event
+// subscriptions and draining callers. Never unload on a failed stop.
+internal sealed unsafe class SodiumNRHost
+{
+    private nint module;
+    private readonly delegate* unmanaged<int> frame;
+    private readonly delegate* unmanaged<nint,nint,nint,nint,nint,uint> evaluate;
+    private readonly object gate = new();
+    private bool started;
+    private int forwarding;
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Guides
+    {
+        public nint Motion, Depth;
+        public uint Width, Height, Flags;
+        public float ScaleX, ScaleY;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Surface
+    {
+        public uint Size, Encoding, Reset, Multiplier;
+        public nint Color;
+        public Guides Game, Fg;
+    }
+    private nint Export(string name) => NativeLibrary.GetExport(module,"SodiumNR_"+name);
+    internal SodiumNRHost(string dll)
+    {
+        if (!Path.IsPathFullyQualified(dll)) throw new ArgumentException(nameof(dll));
+        module=NativeLibrary.Load(dll);
+        try {
+            frame=(delegate* unmanaged<int>)Export("Frame");
+            evaluate=(delegate* unmanaged<nint,nint,nint,nint,nint,uint>)Export("Evaluate");
+            foreach (var name in new[]{"Start","Stop","Probe","Created","Releasing",
+                                      "GetApi","BackgroundDelay","Present","Offline"}) Export(name);
+        } catch { NativeLibrary.Free(module); module=0; throw; }
+    }
+    internal bool Start(nint context,string directory,string? import=null)
+    {
+        lock(gate) {
+            if (module==0 || started || !Path.IsPathFullyQualified(directory)) return false;
+            fixed(char* root=directory, ini=import)
+                return started=((delegate* unmanaged<nint,char*,char*,int>)Export("Start"))(context,root,ini)!=0;
+        }
+    }
+    internal bool TryStop()
+    {
+        lock(gate) {
+            if(module==0) return true;
+            if(forwarding!=0 || (started && ((delegate* unmanaged<int>)Export("Stop"))()==0)) return false;
+            started=false;
+            NativeLibrary.Free(module);
+            module=0;
+            return true;
+        }
+    }
+    internal bool Control(SodiumNR.Config? request,out SodiumNR.Status status)
+    {
+        status=default;
+        if(!System.Threading.Monitor.TryEnter(gate))return false;
+        try {
+            return started && SodiumNR.TryAccess(module,request,out status,"SodiumNR.dll");
+        } finally {System.Threading.Monitor.Exit(gate);}
+    }
+    internal bool Probe() { lock(gate) return started && ((delegate* unmanaged<int>)Export("Probe"))()!=0; }
+    internal bool Frame() { lock(gate) return started && forwarding==0 && frame()!=0; }
+    internal bool Created(nint handle,uint feature,nint parameters)
+    {
+        lock(gate) return started && forwarding==0 &&
+            ((delegate* unmanaged<nint,uint,nint,int>)Export("Created"))(handle,feature,parameters)!=0;
+    }
+    internal bool Releasing(nint handle)
+    {
+        lock(gate) return started && forwarding==0 && ((delegate* unmanaged<nint,int>)Export("Releasing"))(handle)!=0;
+    }
+    internal uint Evaluate(nint ctx,nint handle,nint parameters,delegate* unmanaged<nint,uint> original,nint data)
+    {
+        lock(gate) {
+            if(!started || forwarding!=0) return original(data);
+            forwarding++;
+            try {return evaluate(ctx,handle,parameters,(nint)original,data);}
+            finally {forwarding--;}
+        }
+    }
+    internal uint BackgroundDelay(bool studio,bool fg)
+    {
+        lock(gate) return started && forwarding==0 ?
+            ((delegate* unmanaged<uint,uint,uint>)Export("BackgroundDelay"))(studio?1u:0u,fg?1u:0u):0;
+    }
+    internal bool Present(Surface frame)
+    {
+        if(!System.Threading.Monitor.TryEnter(gate)) return false;
+        try {
+            frame.Size=(uint)sizeof(Surface);
+            return started && forwarding==0 && ((delegate* unmanaged<Surface*,int>)Export("Present"))(&frame)!=0;
+        } finally {System.Threading.Monitor.Exit(gate);}
+    }
+    internal uint Offline(Surface frame,nint source,delegate* unmanaged<nint,int> cancel,nint data)
+    {
+        lock(gate) {
+            if(!started || forwarding!=0) return 0;
+            frame.Size=(uint)sizeof(Surface);
+            forwarding++;
+            try {return ((delegate* unmanaged<Surface*,nint,nint,nint,uint>)Export("Offline"))(&frame,source,(nint)cancel,data);}
+            finally {forwarding--;}
+        }
+    }
+}

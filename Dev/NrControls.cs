@@ -183,6 +183,7 @@ public sealed partial class Plugin
         Math.Abs(quality.CustomScalePercent-scale)>.01f);
 
     private void DrawNrPage(FrameGeneration gen){
+        if(standalone!=null){DrawStandalone(gen,standalone);return;}
         ImGui.TextColored(Mint,"DLSS NR  ·  神经渲染");
         ImGui.SameLine();
         ImGui.TextColored(Subtle,nrProfile switch{
@@ -373,6 +374,12 @@ public sealed partial class Plugin
             nrMessage="已撤销未应用的修改";
         }
         ImGui.SameLine();
+        if(standalone!=null){
+            if(ImGui.Button("重置历史"))dlss?.RequestHistoryReset("SodiumNR");
+            ImGui.SameLine();
+            ImGui.TextColored(Subtle,dirty?"DLSS 修改待应用":"NR 设置实时生效");
+            return;
+        }
         if(ImGui.Button("重新读取"))RefreshNr();
         if(ImGui.IsItemHovered())ImGui.SetTooltip("重新读取 NR 值和最近耗时，放弃 NR 草稿");
         ImGui.SameLine();

@@ -377,6 +377,8 @@ internal sealed unsafe class DlssController : IDisposable
         this.historyResetPending = true;
     }
 
+    [ThreadStatic] internal static bool InGameDlss;
+
     private byte EvaluateDetour(nint args)
     {
         using var lease=callbacks.Enter();
@@ -418,7 +420,14 @@ internal sealed unsafe class DlssController : IDisposable
 
         var replaced = this.Pacing?.Generation?.ReplaceDlss(args, EvalOutputTexture, EvalSubrect,
             EvalJitter, EvalMvScale, EvalReset) == true;
-        var result = replaced ? (byte)1 : this.evalHook!.Original(args);
+        byte result = 1;
+        if (!replaced)
+        {
+            var previous = InGameDlss;
+            InGameDlss = true;
+            try { result = this.evalHook!.Original(args); }
+            finally { InGameDlss = previous; }
+        }
 
         if (result != 0)
         {

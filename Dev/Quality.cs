@@ -255,6 +255,11 @@ public sealed partial class Plugin
     }
     private void DisposeQuality()
     {
+        standalone?.Dispose();
+        standalone=null;
+        nrRouted=false;
+        nrProvider=0;
+        nrCheck=0;
         dlss?.Dispose();dlss=null;pacing?.Dispose();pacing=null;fg?.Dispose();fg=null;
         cleanWindow?.Dispose();cleanWindow=null;
     }
