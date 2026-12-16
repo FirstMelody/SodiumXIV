@@ -19,6 +19,7 @@ public sealed partial class Plugin
     private FrameGeneration? fg;
     private FramePacing? pacing;
     private Configuration quality = new();
+    private bool applyNrDlss;
     private bool fixedScale=true,applyQuality,antiLag2,earlyWait;
     private int mvScale,mode,preset,reflexMode,superResolution;
     private float scale=66.7f,sharp;
@@ -112,16 +113,20 @@ public sealed partial class Plugin
                     dlss?.RequestHistoryReset("DLSS motion scale");
                 }
                 quality.Mode=Modes[mode];quality.Preset=Presets[preset];quality.LockResolution=fixedScale;
-                quality.CustomScalePercent=scale;quality.Sharpness=sharp/100f;
-                quality.AntiLag2=antiLag2;
-                quality.EarlyFrameWait=earlyWait;
-                quality.Reflex=(ReflexMode)reflexMode;
-                if(quality.ForceXeSS!=(superResolution==1)){
-                    quality.ForceXeSS=superResolution==1;
-                    fg?.RetryXe();
-                    dlss?.RequestHistoryReset("super resolution switch");
+                quality.CustomScalePercent=scale;
+                if(!applyNrDlss){
+                    quality.Sharpness=sharp/100f;
+                    quality.AntiLag2=antiLag2;
+                    quality.EarlyFrameWait=earlyWait;
+                    quality.Reflex=(ReflexMode)reflexMode;
+                    if(quality.ForceXeSS!=(superResolution==1)){
+                        quality.ForceXeSS=superResolution==1;
+                        fg?.RetryXe();
+                        dlss?.RequestHistoryReset("super resolution switch");
+                    }
                 }
-                quality.Enabled=dlss?.HooksOk==true && (mode!=0 || preset!=0 || sharp>0 || mvScale!=0);
+                applyNrDlss=false;
+                quality.Enabled=dlss?.HooksOk==true && (mode!=0 || preset!=0 || quality.Sharpness>0 || mvScale!=0);
                 quality.Save();
                 if(dlss?.HooksOk==true) dlss.OnSettingsChanged(rebuild);
                 qualityInfo="已保存";
@@ -148,15 +153,8 @@ public sealed partial class Plugin
         finally{ImGui.EndCombo();}
     }
 
-    private void DrawQuality()
+    private void DrawDlssOptions(FrameGeneration gen,bool nrPage)
     {
-        var gen=fg!;
-        Section("超分辨率");
-        Row("引擎");
-        if(!gen.AdapterReady)ImGui.TextUnformatted("正在识别显卡…");
-        else if(gen.Rtx&&nrRouted)ImGui.TextUnformatted("DLSS · NR 接管（暂停 XeSS）");
-        else if(gen.Rtx)Segments("sr",["DLSS","XeSS"],ref superResolution);
-        else ImGui.TextUnformatted("XeSS");
         if(gen.AdapterReady&&gen.Rtx&&dlss?.HooksOk==true)
         {
             Choice("渲染模式",["跟随游戏","DLAA  ·  100%","质量  ·  67%","平衡  ·  58%","性能  ·  50%","超级性能  ·  33%","自定义"],ref mode);
@@ -174,16 +172,29 @@ public sealed partial class Plugin
                 Switch("锁定比例",ref fixedScale);
             }
             if(superResolution==0||nrRouted)Choice("DLSS 预设",["跟随游戏","NVIDIA 推荐","F","J","K","L","M"],ref preset);
-            if((superResolution==0||nrRouted)&&ImGui.TreeNode("DLSS 高级诊断")){
+            if(nrPage || (superResolution==0&&ImGui.TreeNode("DLSS 高级诊断"))){
                 Choice("运动矢量尺度",["游戏默认（推荐）","渲染尺寸"],ref mvScale);
-                ImGui.TextWrapped("仅用于排查运动拖影。渲染尺寸会改变传入 DLSS 的运动矢量，可能导致画面跳动。");
-                ImGui.TreePop();
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("仅用于排查拖影。切换到渲染尺寸可能导致画面跳动。");
+                if(!nrPage)ImGui.TreePop();
             }
+            if(nrPage)return;
             Row("CAS 锐化");
             ImGui.SetNextItemWidth(-1);
             ImGui.SliderFloat("##cas",ref sharp,0,100,"%.0f%%",ImGuiSliderFlags.AlwaysClamp);
         }
         else if(gen.AdapterReady)ImGui.TextWrapped(!gen.Rtx?"当前显卡使用 XeSS，渲染尺寸跟随游戏。":"此客户端无法调整 DLSS 参数。");
+    }
+
+    private void DrawQuality()
+    {
+        var gen=fg!;
+        Section("超分辨率");
+        Row("引擎");
+        if(!gen.AdapterReady)ImGui.TextUnformatted("正在识别显卡…");
+        else if(gen.Rtx&&nrRouted)ImGui.TextUnformatted("DLSS · NR 接管（暂停 XeSS）");
+        else if(gen.Rtx)Segments("sr",["DLSS","XeSS"],ref superResolution);
+        else ImGui.TextUnformatted("XeSS");
+        DrawDlssOptions(gen,false);
         if(!nrRouted&&gen.AdapterReady&&FrameGeneration.ChooseXe(superResolution==1,gen.Rtx)&&!gen.Runtimes.XeSr.Installed){
             if(ImGui.Button("前往安装 XeSS 超分")){page=2;Refresh();}
         }

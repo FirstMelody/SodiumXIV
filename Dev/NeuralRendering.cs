@@ -82,24 +82,12 @@ public sealed partial class Plugin
                 nrProvider=installed;
                 ImGui.TextWrapped("已加载 RenoDX，当前未接管游戏 DLSS 通道。");
                 DrawNrControls();
+                DrawNrFooter();
                 return;
             }
             ImGui.TextWrapped("未安装实验配置。退出游戏后使用 scripts/nr.py 选择原版或 RTX 20/30/40 系 FP16 兼容版。");
             return;
         }
-        ImGui.TextUnformatted(nrProfile switch { "fp16"=>"FP16 · 第三方未签名兼容版", "native"=>"原版 · RTX 50 系", _=>"自动识别 · 本地 RenoDX 配置" });
-        if (!nrRouted)
-        {
-            ImGui.TextWrapped("未检测到 RenoDX。请检查 ReShade 完整插件支持和禁用列表。");
-            return;
-        }
-        ImGui.TextWrapped("保留游戏 DLSS 通道。XeSS 选择在移除实验配置后恢复。");
-        ImGui.TextUnformatted(nrInput?"已收到游戏 DLSS 输入":"等待游戏 DLSS 输入");
-        if(nrResumed)ImGui.TextUnformatted("热重载 · 已接续原运行库");
-        ImGui.TextWrapped(nrRuntime == 0
-            ? "尚未检测到 NR 运行库。请在游戏中启用 DLSS 并检查 ReShade 日志。"
-            : "NR 运行库已加载。推理状态请以 RenoDX 为准。");
-        DrawNrControls();
-        if (ImGui.SmallButton("重置 DLSS 历史")) dlss?.RequestHistoryReset("manual NR reset");
+        ImGui.TextWrapped("未检测到 RenoDX。请检查 ReShade 完整插件支持和禁用列表。");
     }
 }

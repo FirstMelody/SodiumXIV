@@ -7,6 +7,7 @@ public sealed partial class Plugin
 {
     private int page;
     private static readonly string[] Pages=["超分","补帧与 Flip","运行库与状态"];
+    private static readonly string[] NrPages=["DLSS NR",Pages[1],Pages[2]];
     private static readonly Vector4 Panel=new(.125f,.165f,.215f,1);
     private static readonly Vector4 Selected=new(.095f,.275f,.26f,1);
     private static readonly Vector4 Warn=new(1,.77f,.46f,1);
@@ -151,23 +152,27 @@ public sealed partial class Plugin
 
     private void DrawSettings()
     {
-        if(Segments("tabs",Pages,ref page,true)&&page==2)Refresh();
-        var size=page==1&&fg!=null?new Vector2(0,-Em*3.05f):Vector2.Zero;
+        var tabs=nrRouted&&fg is {Rtx:true}?NrPages:Pages;
+        if(Segments("tabs",tabs,ref page,true)&&page==2)Refresh();
+        bool nrPage=page==0&&tabs==NrPages;
+        var size=nrPage?new Vector2(0,-Em*4.6f):page==1&&fg!=null?new Vector2(0,-Em*3.05f):Vector2.Zero;
         // Borderless children otherwise discard horizontal window padding.
         float inset=.85f*Em;
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding,new Vector2(inset,.48f*Em));
         bool open;
-        try{open=ImGui.BeginChild(Pages[page],size,false,ImGuiWindowFlags.AlwaysUseWindowPadding);}
+        try{open=ImGui.BeginChild(tabs[page],size,false,ImGuiWindowFlags.AlwaysUseWindowPadding);}
         finally{ImGui.PopStyleVar();}
         try
         {
             if(!open)return;
             if(page==2)DrawLibrary();
             else if(fg==null)ImGui.TextWrapped("画面模块不可用  "+qualityInfo);
+            else if(nrPage)DrawNrPage(fg);
             else if(page==0)DrawQuality();
             else DrawOutput(fg);
         }
         finally{ImGui.EndChild();}
+        if(nrPage)DrawNrFooter();
         if(page==1&&fg!=null){
             ImGui.Indent(inset);
             try{DrawOutputFooter(fg);}

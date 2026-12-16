@@ -1,3 +1,4 @@
+param([string]$ReShadeIni)
 $ErrorActionPreference='Stop'
 $lib=if($env:DALAMUD_LIB_PATH){$env:DALAMUD_LIB_PATH}else{Join-Path $env:APPDATA 'XIVLauncherCN\addon\Hooks\dev'}
 foreach($name in 'Dalamud.Bindings.ImGui','FFXIVClientStructs','Dalamud'){
@@ -7,6 +8,23 @@ $package=(Resolve-Path "$PSScriptRoot/../bin/Release/SodiumXIV").Path
 $asm=[Reflection.Assembly]::LoadFrom("$package/SodiumXIV.dll")
 $type=$asm.GetType('FramePerfect.FrameGeneration',$true)
 $flags=[Reflection.BindingFlags]'NonPublic,Public,Instance'
+$labels=$asm.GetType('FramePerfect.NrLabels',$true).GetField('All',[Reflection.BindingFlags]'NonPublic,Static').GetValue($null)
+foreach($key in $labels.Keys){
+    if($labels[$key].Item2 -notmatch '[\u4e00-\u9fff]'){throw "Untranslated key $key"}
+}
+if($ReShadeIni){
+    $section=$false
+    $count=0
+    foreach($line in Get-Content -LiteralPath $ReShadeIni){
+        if($line.StartsWith('[')){$section=$line -eq '[RenoDX.DLSS5]'}
+        if($section -and $line -match '^(NR\w+|NeuralUplift)=([-+0-9.eE]+)$'){
+            if(!$labels.ContainsKey($Matches[1])){throw "Missing label $($Matches[1])"}
+            $count++
+        }
+    }
+    if(!$count){throw 'No NR settings found'}
+    "PASS Chinese labels for $count numeric settings"
+}
 $fg=$type.GetConstructors($flags)[0].Invoke(@($package,[Action[string]]{param($line)}))
 $dir=New-Item -ItemType Directory -Force "$PSScriptRoot/../obj/NrTest"
 Push-Location $dir

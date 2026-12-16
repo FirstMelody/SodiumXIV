@@ -13,11 +13,9 @@ internal sealed class NrSetting(string key,float value,float low,float high,uint
     internal readonly uint Kind=kind;
     internal float Saved=value,Edit=value;
     internal bool Dirty=>Edit!=Saved;
-    internal bool Valid=>float.IsFinite(Edit)&&Edit>=Low&&Edit<=High&&(Kind is 0 or 4||Edit==MathF.Truncate(Edit));
-    internal string Group=>Live?"实时 · "+(Key.StartsWith("NRLook")?"画面风格":Key.StartsWith("NRModel")?"模型参数":"强度与合成")
-        :Kind==3?"只读 · 运行库与生命周期":Kind>=4?"重启 · 高级原始值":
-        Key.StartsWith("NRPass")&&Key!="NRPasses"?"重启 · 多遍渲染":"重启 · 推理与输出";
-
+    internal bool Valid=>float.IsFinite(Edit)&&Edit>=Low&&Edit<=High&&(Kind is 0 or 3 or 4||Edit==MathF.Truncate(Edit));
+    internal readonly (string Group,string Name,int Order) Label=NrLabels.All.GetValueOrDefault(key,("其他参数","未识别参数",int.MaxValue));
+    internal string Effect=>Kind==3?"只读":Live?"即时":"重启";
     internal static NrSetting Startup(string k,float v){
         (float min,float max,uint kind)=k switch {
             "NRResolutionScale"=>(.5f,1f,0u),
@@ -134,82 +132,141 @@ public sealed partial class Plugin
         nrMessage=nrCost="";
         try{
             nrSettings=fg!.NrRead(nrProvider,nrHost,Path.Combine(NrDir,"ReShade.ini"));
-            nrGroups=nrSettings.GroupBy(x=>x.Group).ToArray();
+            nrGroups=nrSettings.OrderBy(x=>x.Label.Order).GroupBy(x=>x.Label.Group).ToArray();
             int live=nrSettings.Count(x=>x.Live);
             nrMessage=$"实时 {live} 项 · 重启 {nrSettings.Count(x=>!x.Live&&x.Kind!=3)} 项";
             if(live==0)nrMessage+=" · 实时接口不可用";
             if(!nrSettings.Any(x=>!x.Live))nrMessage+=" · 未读取到启动配置";
+            if(!File.Exists(Path.Combine(NrDir,"ReShade.log")))return;
             using var file=new FileStream(Path.Combine(NrDir,"ReShade.log"),FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
             file.Position=Math.Max(0,file.Length-65536);
             using var reader=new StreamReader(file);
             while(reader.ReadLine() is { } line){
                 int i=line.IndexOf("NR cost: gpu_ms=",StringComparison.Ordinal);
-                if(i>=0)nrCost="最近日志样本 · "+line[..Math.Min(i,8)]+" · "+line[(i+9)..].Split('|')[0];
+                if(i<0)continue;
+                string ms=line[(i+16)..].Split(' ')[0];
+                if(float.TryParse(ms,NumberStyles.Float,CultureInfo.InvariantCulture,out float cost))
+                    nrCost=$"{line[..Math.Min(i,8)]} 采样  ·  推理耗时 {cost:F2} 毫秒";
             }
         }catch(Exception e){nrMessage+=" · "+e.Message;}
     }
 
-    private void DrawNrControls(){
-        if(!ImGui.TreeNode("NR 参数与性能"))return;
-        if(nrReadProvider!=nrProvider)RefreshNr();
-        if(ImGui.SmallButton("重新读取并放弃编辑"))RefreshNr();
+    private bool NrDlssDirty=>nrRouted&&(mvScale!=(int)quality.MvScale||quality.Mode!=Modes[mode]||
+        quality.Preset!=Presets[preset]||quality.LockResolution!=fixedScale||
+        Math.Abs(quality.CustomScalePercent-scale)>.01f);
+
+    private void DrawNrPage(FrameGeneration gen){
+        ImGui.TextColored(Mint,"DLSS NR  ·  神经渲染");
         ImGui.SameLine();
-        if(ImGui.SmallButton("还原本次读取值"))foreach(var x in nrSettings)x.Edit=x.Original;
-        ImGui.TextWrapped(nrMessage);
-        if(nrCost.Length>0)ImGui.TextWrapped(nrCost);
-        var toggle=nrSettings.Find(x=>x.Key=="NRToggleKey");
-        if(toggle!=null)ImGui.TextUnformatted("配置的实时开关快捷键 · "+(toggle.Saved is >=112 and <=135?$"F{toggle.Saved-111}":$"VK {toggle.Saved}"));
-        ImGui.TextWrapped("实时项应用后由 RenoDX 保存。重启项写入 ReShade 配置缓存，需重启游戏验证。降低工作分辨率可能损失细节。");
-        bool profileAvailable=nrSettings.Exists(x=>x.Key=="NRResolutionScale"&&x.Kind==0)&&
-            nrSettings.Exists(x=>x.Key=="NRPasses"&&x.Kind==1)&&nrSettings.Exists(x=>x.Key=="NRFollowInputRes"&&x.Kind==2);
-        if(profileAvailable&&ImGui.SmallButton("性能预设 · 75% 单遍")){
-            foreach(var x in nrSettings)if(x.Kind!=3)x.Edit=x.Key switch{
-                "NRResolutionScale"=>.75f,"NRPasses"=>1,"NRFollowInputRes" or "NRGpuTimers" or "NRDiagnostics" or "NREditTrace"=>0,_=>x.Edit};
-            nrMessage="已暂存性能预设，请检查改动后应用。";
+        ImGui.TextColored(Subtle,nrProfile switch{
+            "fp16"=>"FP16 第三方未签名版","native"=>"原生版",_=>"本地配置"});
+        ImGui.TextColored(nrInput&&nrRuntime!=0?Mint:Warn,nrRuntime==0?"等待推理库加载":
+            !nrInput?"等待游戏 DLSS 输入":nrResumed?"已接续运行库  ·  已收到 DLSS 输入":"已收到 DLSS 输入");
+        ImGui.SameLine();
+        if(ImGui.SmallButton("重置历史"))dlss?.RequestHistoryReset("manual NR reset");
+        DrawNrControls();
+    }
+
+    private void DrawNrControls(){
+        if(nrReadProvider!=nrProvider)RefreshNr();
+        if(nrCost.Length>0)ImGui.TextColored(Subtle,nrCost);
+        ImGui.SetNextItemWidth(Space-Em*5);
+        ImGui.InputTextWithHint("##nrFilter","搜索中文名称或参数原名",ref nrFilter,96);
+        ImGui.SameLine();
+        if(ImGui.Button("清空"))nrFilter="";
+        if(nrFilter.Length==0&&nrSettings.Exists(x=>x.Key=="NRResolutionScale"&&x.Kind==0)&&
+               nrSettings.Exists(x=>x.Key=="NRPasses"&&x.Kind==1)&&nrSettings.Exists(x=>x.Key=="NRFollowInputRes"&&x.Kind==2)){
+            if(ImGui.SmallButton("性能预设 · 75% 单遍")){
+                foreach(var x in nrSettings)if(x.Kind!=3)x.Edit=x.Key switch{
+                    "NRResolutionScale"=>.75f,"NRPasses"=>1,"NRFollowInputRes" or "NRGpuTimers" or "NRDiagnostics" or "NREditTrace"=>0,_=>x.Edit};
+                nrMessage="性能预设已暂存，应用并重启后生效";
+            }
+            if(ImGui.IsItemHovered())ImGui.SetTooltip("降低工作分辨率，关闭跟随输入、显卡计时和调试记录。可能损失画面细节。");
         }
-        if(profileAvailable)ImGui.SameLine();
-        if(ImGui.SmallButton("应用 NR 修改")){
+        bool found=false;
+        bool showDlss=nrRouted&&(nrFilter.Length==0||"DLSS 超分辨率 渲染模式 渲染比例 动态分辨率 锁定比例 预设 运动矢量尺度".Contains(nrFilter,StringComparison.OrdinalIgnoreCase));
+        foreach(var group in nrGroups){
+            bool heading=false;
+            foreach(var x in group){
+                if(nrFilter.Length!=0&&!x.Key.Contains(nrFilter,StringComparison.OrdinalIgnoreCase)&&
+                    !x.Label.Name.Contains(nrFilter,StringComparison.OrdinalIgnoreCase)&&!group.Key.Contains(nrFilter,StringComparison.OrdinalIgnoreCase))continue;
+                if(!heading){Section(group.Key);heading=found=true;}
+                DrawNrRow(x);
+            }
+            if(group.Key=="神经渲染"&&showDlss){
+                Section("DLSS 超分辨率");
+                DrawDlssOptions(fg!,true);
+                showDlss=false;
+                found=true;
+            }
+        }
+        if(showDlss){Section("DLSS 超分辨率");DrawDlssOptions(fg!,true);}
+        else if(!found&&nrFilter.Length>0)ImGui.TextColored(Subtle,"没有匹配的配置项");
+    }
+
+    private static void DrawNrRow(NrSetting x){
+        ImGui.PushID(x.Key);
+        try{
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(x.Dirty?Mint:Subtle,x.Label.Name);
+            if(ImGui.IsItemHovered())ImGui.SetTooltip($"{x.Key}  ·  已保存 {x.Saved:G6}"+
+                (x.Kind>=4?"\n原始数值，取值表未公开。错误设置可能导致启动失败。":""));
+            ImGui.SameLine(Em*11.8f);
+            float width=Space-Em*3.6f;
+            float right=ImGui.GetCursorPosX()+width+Em*.65f;
+            if(x.Kind is not (2 or 3))ImGui.SetNextItemWidth(width);
+            if(x.Kind==2){
+                bool on=x.Edit!=0;
+                if(Switch("启用",ref on))x.Edit=on?1:0;
+            }else if(x.Kind==1){
+                int v=(int)x.Edit;
+                string format=x.Key.EndsWith("Key")&&v is >=112 and <=135?$"F{v-111}": "%d";
+                if(ImGui.SliderInt("##choice",ref v,(int)x.Low,(int)x.High,format,ImGuiSliderFlags.AlwaysClamp))x.Edit=v;
+            }else if(x.Kind==0){
+                if(x.Key=="NRResolutionScale"){
+                    float percent=x.Edit*100;
+                    if(ImGui.SliderFloat("##value",ref percent,x.Low*100,x.High*100,"%.1f%%",ImGuiSliderFlags.AlwaysClamp))x.Edit=percent/100;
+                }else ImGui.SliderFloat("##value",ref x.Edit,x.Low,x.High,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+            }else if(x.Kind>=4)ImGui.InputFloat("##raw",ref x.Edit,0,0,"%.5g");
+            else ImGui.TextUnformatted(x.Saved.ToString("G"));
+            ImGui.SameLine(right);
+            ImGui.TextColored(!x.Valid||x.Kind>=4?Warn:x.Live?Mint:Subtle,!x.Valid?"无效":x.Effect);
+            if(ImGui.IsItemHovered())ImGui.SetTooltip(x.Kind==3?"由运行库管理":x.Live?"应用后即时生效":"应用后重启游戏生效");
+        }finally{ImGui.PopID();}
+    }
+
+    private void DrawNrFooter(){
+        ImGui.Separator();
+        bool dirty=nrSettings.Exists(x=>x.Dirty)||NrDlssDirty;
+        if(Primary("应用修改",6)&&dirty){
             try{
-                int saved=0;
-                if(nrSettings.Any(x=>x.Dirty&&!x.Valid))throw new IOException("存在超出范围的修改");
-                foreach(var x in nrSettings.Where(x=>x.Dirty)){
-                    if(!fg!.NrApply(nrReadProvider,nrHost,x))throw new IOException(x.Key+" 写入或回读失败，请重新读取");
-                    saved++;
-                }
-                nrMessage=$"已回读确认 {saved} 项 · 重启项请在重启后复查";
+                if(nrSettings.Any(x=>x.Dirty&&!x.Valid))throw new IOException("请先修正无效数值");
+                bool restart=nrSettings.Any(x=>x.Dirty&&!x.Live);
+                foreach(var x in nrSettings.Where(x=>x.Dirty))
+                    if(!fg!.NrApply(nrReadProvider,nrHost,x))throw new IOException(x.Label.Name+" 写入失败，请重新读取");
+                if(NrDlssDirty){applyQuality=applyNrDlss=true;qualityInfo="";}
+                nrMessage=restart?"已保存，标有「重启」的设置需重启游戏":"已应用修改";
             }catch(Exception e){nrMessage=e.Message;}
         }
-        foreach(var x in nrSettings)if(x.Dirty)ImGui.TextUnformatted($"{x.Key}  {x.Saved:G5} → {x.Edit:G5}");
-        ImGui.InputText("筛选参数",ref nrFilter,96);
-        foreach(var group in nrGroups){
-            bool filter=nrFilter.Length>0;
-            if(!filter&&!ImGui.TreeNode(group.Key))continue;
-            if(group.Key=="重启 · 高级原始值")
-                ImGui.TextWrapped("这些参数没有公开有效取值表。只填已知可用的值，错误设置可能导致启动失败。模式编号须为整数。");
-            foreach(var x in group){
-                string label=x.Key switch {
-                    "NeuralUplift"=>"启用 NR","NRResolutionScale"=>"工作分辨率比例","NRPasses"=>"推理遍数",
-                    "NRFollowInputRes"=>"跟随输入分辨率","NRIntensity"=>"强度","NRPreset"=>"预设","NRStyle"=>"风格",
-                    "NRGpuTimers"=>"GPU 计时","NRDiagnostics"=>"诊断","NRCostMeter"=>"耗时统计","NRToggleKey"=>"切换键",
-                    "NRUICorrection"=>"界面修正","NRChainedHistory"=>"连续历史","NREnableUpscaling"=>"启用上采样",_=>""};
-                if(filter&&!x.Key.Contains(nrFilter,StringComparison.OrdinalIgnoreCase)&&!label.Contains(nrFilter,StringComparison.OrdinalIgnoreCase))continue;
-                ImGui.PushID(x.Key);
-                ImGui.TextUnformatted((x.Dirty?"* ":"")+(filter?group.Key+" · ":"")+label+" "+x.Key);
-                if(x.Kind==2){
-                    bool on=x.Edit!=0;
-                    if(ImGui.Checkbox("##enabled",ref on))x.Edit=on?1:0;
-                }else if(x.Kind==1){
-                    int v=(int)x.Edit;
-                    if(ImGui.SliderInt("##choice",ref v,(int)x.Low,(int)x.High,"%d",ImGuiSliderFlags.AlwaysClamp))x.Edit=v;
-                }else if(x.Kind==0)ImGui.SliderFloat("##value",ref x.Edit,x.Low,x.High,"%.4f",ImGuiSliderFlags.AlwaysClamp);
-                else if(x.Kind>=4){
-                    ImGui.InputFloat("##raw",ref x.Edit,0,0,"%.5g");
-                    if(!x.Valid)ImGui.TextUnformatted("无效数值");
-                }else ImGui.TextUnformatted(x.Saved.ToString("G"));
-                ImGui.PopID();
+        ImGui.SameLine();
+        if(ImGui.Button("撤销编辑")){
+            foreach(var x in nrSettings)x.Edit=x.Saved;
+            if(nrRouted){
+                mode=Math.Max(0,Array.IndexOf(Modes,quality.Mode));
+                preset=Math.Max(0,Array.IndexOf(Presets,quality.Preset));
+                mvScale=quality.MvScale==MotionVectorScale.RenderSize?1:0;
+                scale=quality.CustomScalePercent;fixedScale=quality.LockResolution;
             }
-            if(!filter)ImGui.TreePop();
+            nrMessage="已撤销未应用的修改";
         }
-        ImGui.TreePop();
+        ImGui.SameLine();
+        if(ImGui.Button("重新读取"))RefreshNr();
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("重新读取 NR 值和最近耗时，放弃 NR 草稿");
+        ImGui.SameLine();
+        if(ImGui.Button("还原初值"))foreach(var x in nrSettings)x.Edit=x.Original;
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("恢复到上次读取时的 NR 值，再点击应用修改");
+        if(dirty){ImGui.TextColored(Warn,"待应用");ImGui.SameLine();}
+        ImGui.TextColored(Subtle,nrMessage);
+        if(ImGui.IsItemHovered())ImGui.SetTooltip(nrMessage);
     }
 }
