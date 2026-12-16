@@ -75,5 +75,25 @@ try{
 }finally{$drop.Invoke()}
 if(!$ready.Invoke($second,@()) -or $claim.Invoke() -ne 0){throw 'Could not reuse the host after retirement'}
 $drop.Invoke()
+# Model an output worker that is still retiring while the managed assembly changes.
+foreach($backend in 'FSR','Intel','Streamline'){
+    $evt=[Threading.ManualResetEvent]::new($false)
+    try{
+        $worker=$type.GetField('retiringWorker',$flags)
+        $worker.SetValue($first,$evt.SafeWaitHandle)
+        $type.GetField('retirementStarted',$flags).SetValue($first,[Environment]::TickCount64)
+        $type.GetField('retiringIntel',$flags).SetValue($first,($backend -ne 'FSR'))
+        $type.GetField('retiringStreamline',$flags).SetValue($first,($backend -eq 'Streamline'))
+        $type.GetMethod('HandOffWorker',$flags).Invoke($first,@())
+        $type.GetMethod('AdoptWorker',$flags).Invoke($second,@())
+        $retiring=$type.GetMethod('Retiring',$flags)
+        if($worker.GetValue($first) -or $worker.GetValue($second) -ne $evt.SafeWaitHandle -or
+            !$retiring.Invoke($second,@())){throw "Lost $backend retirement barrier"}
+        [void]$evt.Set()
+        if(!$retiring.Invoke($second,@()) -or $retiring.Invoke($second,@()) -or
+            $worker.GetValue($second)){throw "Did not drain $backend"}
+        "PASS: $backend pending worker ownership transferred and drained"
+    }finally{$evt.Dispose()}
+}
 $second.Dispose()
 'PASS: matching host ABI, legacy migration guard, cross-DLL lease, renderer unload and reuse'

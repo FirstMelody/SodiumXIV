@@ -281,6 +281,8 @@ public sealed partial class Plugin
             else ImGui.TextWrapped("不按倍率限制原始帧率。手动上限仍生效。");
             bool fsrFlip=draft.Flip&&!draft.Streamline&&!draft.Intel;
             if(fsrFlip){
+                Switch("队列持续拥堵时限制原始帧",ref draft.BalanceQueue);
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("连续两个采样窗口因队列忙跳过至少 10% 输入时，按实际处理速度限帧。队列恢复后逐步解除。");
                 Row("UI 处理");
                 int method=draft.FsrUi;
                 if(Segments("fsrui",["自动","AMD 双输入","独立合成","完整插值"],ref method,hints:[

@@ -9,6 +9,7 @@ internal sealed unsafe partial class FrameGeneration
     private const string OwnerKey="SodiumXIV.SM86.NativeBridge.v1";
     private const string HostDigestKey="SodiumXIV.Streamline.HostDigest.v1";
     private const string WorkerKey="SodiumXIV.Streamline.Retirement.v1";
+    private const string OutputWorkerKey="SodiumXIV.Output.Retirement.v1";
     private const int HostWaitLimitMs=15000;
     private delegate* unmanaged<int> hostBusy;
     private long hostWaitingSince;
@@ -52,7 +53,14 @@ internal sealed unsafe partial class FrameGeneration
 
     private bool HostReady(){
         AttachHost();
-        if(DlssActive||hostBusy()==0){hostWaitingSince=0;return true;}
+        bool available=DlssActive||hostBusy()==0;
+        if(!DlssActive && nvTiming!=null){
+            ulong* state=stackalloc ulong[2];
+            nvTiming(0,state);
+            if(state[1]!=0)
+                throw new IOException($"Streamline 上次释放失败（阶段 {state[0]}，0x{state[1]:X}），请重启游戏");
+        }
+        if(available){hostWaitingSince=0;return true;}
         long now=Environment.TickCount64;
         if(hostWaitingSince==0){
             hostWaitingSince=now;
@@ -68,6 +76,10 @@ internal sealed unsafe partial class FrameGeneration
             lock(string.Intern(WorkerKey)){
                 AppDomain.CurrentDomain.SetData(WorkerKey,(retiringWorker,retirementStarted,cancelledBeforeChain));
             }
+        }else if(!retiringWorker.IsInvalid){
+            lock(string.Intern(WorkerKey)){
+                AppDomain.CurrentDomain.SetData(OutputWorkerKey,(retiringWorker,retirementStarted,retiringIntel));
+            }
         }else retiringWorker.Dispose();
         retiringWorker=null;
     }
@@ -75,6 +87,12 @@ internal sealed unsafe partial class FrameGeneration
     internal void AdoptWorker(){
         lock(string.Intern(WorkerKey)){
             var domain=AppDomain.CurrentDomain;
+            if(domain.GetData(OutputWorkerKey) is ValueTuple<SafeWaitHandle,long,bool> output){
+                domain.SetData(OutputWorkerKey,null);
+                (retiringWorker,retirementStarted,retiringIntel)=output;
+                log("接续上一版输出线程的退出检查");
+                return;
+            }
             if(domain.GetData(WorkerKey) is not ValueTuple<SafeWaitHandle,long,bool> worker)return;
             domain.SetData(WorkerKey,null);
             (retiringWorker,retirementStarted,cancelledBeforeChain)=worker;

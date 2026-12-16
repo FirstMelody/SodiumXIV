@@ -127,12 +127,16 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         engine=0;
         ResetUiSession();
     }
+    private int inputResets;
+    private uint renderW,renderH;
+    private float sourceMx,sourceMy,usedMx,usedMy;
     internal void Capture(uint w,uint h,float x,float y,float mx,float my,byte reset,nint output=0)
     {
         if(!InWorld||Paused||(!Enabled&&!Combined))return;
         lock(gate)try{
             if(!InWorld||disposed||Paused||inside||Flip||retiringWorker!=null)return;
             if(Combined ? (session==0||engine==0) : (!Enabled||session!=0))return;
+            cameraReady=captureBusy=false;
             var rt=RenderTargetManager.Instance();
             if(rt==null||rt->DepthStencil==null||rt->Velocity==null||w==0||h==0)return;
             void* z=rt->DepthStencil->D3D11Texture2D;
@@ -147,7 +151,23 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
                 if(first&&standaloneOpen!=null){
                     fixed(nint* handle=&standalone)rc=standaloneOpen(handle,p,z,path);
                     if(rc==0)rc=1;
-                }else rc=capture(p,path,z,v,w,h,x,y,MathF.CopySign(w,mx),MathF.CopySign(h,my),resetInput?1:reset);
+                }else{
+                    if(!float.IsFinite(mx)||!float.IsFinite(my)||!float.IsFinite(x)||!float.IsFinite(y)){
+                        resetInput=true;
+                        return;
+                    }
+                    renderW=w;renderH=h;sourceMx=mx;sourceMy=my;
+                    usedMx=MathF.CopySign(w,mx);usedMy=MathF.CopySign(h,my);
+                    bool cameraCut=false;
+                    if(Combined){
+                        bool sampled=SampleCamera(out cameraCut);
+                        if(!sampled&&(IntelActive||DlssActive)){resetInput=true;return;}
+                    }
+                    int cut=resetInput||cameraCut?1:reset;
+                    rc=capture(p,path,z,v,w,h,x,y,usedMx,usedMy,cut);
+                    cameraReady=rc==0&&(IntelActive||DlssActive);
+                    if(rc==0&&cut!=0)inputResets++;
+                }
             }
             if(rc==0){
                 int mode=(FsrUi<<4)|(UiDetect<<2)|(UseXe?2:0)|(SeparateHud?1:0);

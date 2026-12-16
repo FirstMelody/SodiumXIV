@@ -55,6 +55,17 @@ static bool testCamera() {
         c.mvecScale.x!=1.f/1280 || c.mvecScale.y!=-1.f/720) return false;
     set(XMMatrixTranslation(1,0,0),projection);
     if (!h.prepare(f,c) || c.reset!=sl::eFalse || c.cameraPos.x!=-1) return false;
+    // Mirror the plugin's signed pixel scale under a moving camera.
+    for(unsigned i=0;i<360;i++){
+        set(XMMatrixRotationY(i*XM_PI/180.f),projection);
+        f.mx=float(f.rw);f.my=-float(f.rh);
+        if(!h.prepare(f,c)||c.reset!=sl::eFalse||c.mvecScale.x!=1||c.mvecScale.y!=-1)return false;
+        XMFLOAT4X4 forward,back;
+        memcpy(&forward,&c.clipToPrevClip,64);memcpy(&back,&c.prevClipToClip,64);
+        auto pair=XMLoadFloat4x4(&forward)*XMLoadFloat4x4(&back);
+        for(int k=0;k<4;k++)
+            if(!XMVector4NearEqual(pair.r[k],XMMatrixIdentity().r[k],XMVectorReplicate(.001f)))return false;
+    }
     f.rw=1200;
     if (!h.prepare(f,c) || c.reset!=sl::eTrue) return false;
     set(XMMatrixIdentity(),XMMatrixPerspectiveFovLH(1.f,1.f,.2f,200.f));
@@ -122,6 +133,7 @@ int main(int argc,char** argv) {
     }
     if (!testCamera()) return 5;
     puts("Camera tests passed");
+    if(argc==2&&!strcmp(argv[1],"--camera-test"))return 0;
     auto dir = std::filesystem::current_path();
     auto dll = LoadLibraryExW((dir/L"sl.interposer.dll").c_str(),nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);

@@ -86,6 +86,8 @@ public sealed partial class Plugin : IDalamudPlugin
         presentation = new Presentation(Path.Combine(dir,"Presentation"), Write);
         trial = new FullscreenTrial(config,presentation,Write);
         int? resume=null;
+        nint routeOwner=0;
+        object? nrHandoff=null;
         devFile=pi.AssemblyLocation.FullName;
         loadedStamp=File.GetLastWriteTimeUtc(devFile);
         if(AppDomain.CurrentDomain.GetData(FullscreenHandoff) is long until){
@@ -93,8 +95,12 @@ public sealed partial class Plugin : IDalamudPlugin
             if(pi.IsDev && Environment.TickCount64<until){
                 if(AppDomain.CurrentDomain.GetData(FullscreenHandoff+".owned") is not false)
                     trial.Adopt(AppDomain.CurrentDomain.GetData(FullscreenHandoff+".owned") is true);
+                nrHandoff=AppDomain.CurrentDomain.GetData(FullscreenHandoff+".nr");
+                routeOwner=AppDomain.CurrentDomain.GetData(FullscreenHandoff+".route") as nint? ?? 0;
                 resume=AppDomain.CurrentDomain.GetData(FullscreenHandoff+".mode") as int?;
             }
+            AppDomain.CurrentDomain.SetData(FullscreenHandoff+".nr",null);
+            AppDomain.CurrentDomain.SetData(FullscreenHandoff+".route",null);
             AppDomain.CurrentDomain.SetData(FullscreenHandoff+".mode",null);
             AppDomain.CurrentDomain.SetData(FullscreenHandoff+".owned",null);
         }
@@ -102,6 +108,8 @@ public sealed partial class Plugin : IDalamudPlugin
         InitQuality(dir);
         changed=AppDomain.CurrentDomain.GetData(RestartKey) is string;
         if(resume.HasValue)dlss?.Resume(resume.Value);
+        if(routeOwner!=0)fg?.AdoptDlssRoute(routeOwner);
+        if(dlss?.HooksOk==true)ResumeNrRoute(nrHandoff);
         Refresh();
         commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
             HelpMessage="打开设置。xefg 切换 XeFG（RTX 使用 CUDA），on 开启联合输出，off 停止，combo 切换联合输出，flip 单独翻转，fg 单独插帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗。"
@@ -487,6 +495,8 @@ public sealed partial class Plugin : IDalamudPlugin
             AppDomain.CurrentDomain.SetData(FullscreenHandoff+".owned",trial.Owned);
             if(dlss?.HooksOk==true){
                 dlss.KeepOnReload=true;
+                AppDomain.CurrentDomain.SetData(FullscreenHandoff+".nr",SaveNrRoute());
+                AppDomain.CurrentDomain.SetData(FullscreenHandoff+".route",fg?.TransferDlssRoute());
                 AppDomain.CurrentDomain.SetData(FullscreenHandoff+".mode",dlss.SavedMode);
             }
             Write("DXGI 开发版更新，保留当前显示模式");

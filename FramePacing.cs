@@ -68,6 +68,7 @@ internal sealed partial class FramePacing : IDisposable
     // XeLL must own latency control before this frame's sleep, including the first frame.
     public void FrameStart()
     {
+        EnteredFramework();
         mainThreadId=Environment.CurrentManagedThreadId;
         if(!HookOk){Generation?.LimitOriginalFrame(config);return;}
         long now=Environment.TickCount64;

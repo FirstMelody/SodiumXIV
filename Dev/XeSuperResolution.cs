@@ -102,6 +102,19 @@ internal sealed unsafe partial class FrameGeneration
         }
         routedDlss=rebuildPending=false;nextRoute=0;
     }
+    // Only transfer ownership of the temporary game setting, never a GPU object.
+    internal nint TransferDlssRoute(){
+        if(!routedDlss)return 0;
+        routedDlss=false;
+        return graphicsOwner;
+    }
+    internal void AdoptDlssRoute(nint owner){
+        var cfg=GraphicsConfig.Instance();
+        if(cfg==null||(nint)cfg!=owner||cfg->GraphicsRezoUpscaleType!=2)return;
+        graphicsOwner=owner;
+        routedDlss=true;
+        resetInput=true;
+    }
     private void DisposeXe(){
         if(routedDlss)RestoreRoute();
         UseXe=false;

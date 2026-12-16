@@ -11,6 +11,7 @@ struct UnifiedSession {
     bool shown{},paused{};
     UINT resumeCount{},resumeFrame{};
     bool resuming{};
+    ULONGLONG resumeUntil{};
     ULONGLONG progress=GetTickCount64();
     UINT lastCount{};
     ULONGLONG inputAt=GetTickCount64();
@@ -208,6 +209,7 @@ static int progressStatus(UnifiedSession& s,UINT* info,ULONGLONG now){
     if(int rc=e.fault.load())return rc;
     if(s.paused){
         s.paused=false;
+        s.resumeUntil=now+2500;
         s.progress=now;
         s.resumeCount=info[2];
         s.resumeFrame=UINT(e.frame)+1;
@@ -232,7 +234,17 @@ static int progressStatus(UnifiedSession& s,UINT* info,ULONGLONG now){
         s.resuming=true;s.resumeCount=info[2];s.resumeFrame=info[0]+1;
         return 3;
     }
+    // After Alt+Tab the compositor can stall even after the first two presents.
+    // Uncover the game while the same queue drains. Do not extend a hung session.
+    if(e.useNv && s.resumeUntil && now-s.progress>250){
+        if(now>=s.resumeUntil && now-s.progress>600)return -1001;
+        if(now<s.resumeUntil && s.shown){
+            s.resuming=true;s.resumeCount=info[2];s.resumeFrame=info[0]+1;
+            return 3;
+        }
+    }
     if(now-s.progress>(s.shown?600u:(e.useIntel||e.useNv?15000u:4000u)))return -1001;
+    if(now>=s.resumeUntil)s.resumeUntil=0;
     if(s.resuming && INT(info[0]-s.resumeFrame)<0)return 0;
     if(info[2]-s.resumeCount<2)return 0;
     s.resuming=false;

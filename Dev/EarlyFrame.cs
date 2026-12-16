@@ -44,9 +44,36 @@ internal sealed partial class FramePacing
         }catch(Exception ex){log.Warn($"Frame loop unavailable: {ex.Message}");}
     }
 
+    // Calling Original enters the framework, which can unload us before the
+    // loop returns. The first nested update is past the native trampoline.
+    [ThreadStatic] private static FramePacing? enteringLoop;
+    private CallbackLifetime.Lease loopLease;
+
+    private void EnteredFramework()
+    {
+        if(enteringLoop!=this)return;
+        enteringLoop=null;
+        loopLease.Dispose();
+    }
+
     private byte LoopDetour()
     {
-        using var lease=callbacks.Enter();
+        if(enteringLoop!=null||Environment.CurrentManagedThreadId!=mainThreadId){
+            using var nested=callbacks.Enter();
+            return loopHook!.Original();
+        }
+        loopLease=callbacks.Enter();
+        try{
+            enteringLoop=this;
+            BeforeLoop();
+            return loopHook!.Original();
+        }finally{
+            if(enteringLoop==this)EnteredFramework();
+        }
+    }
+
+    private void BeforeLoop()
+    {
         if(loopLive&&boundary.Enter(Environment.CurrentManagedThreadId)){
             try{WaitForFrame();}
             catch(Exception ex){
@@ -54,6 +81,5 @@ internal sealed partial class FramePacing
                 log.Warn($"Early timing failed, reverting to framework: {ex.Message}");
             }
         }
-        return loopHook!.Original();
     }
 }

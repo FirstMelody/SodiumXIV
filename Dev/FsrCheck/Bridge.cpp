@@ -149,7 +149,11 @@ struct Engine {
     }
     bool useNv{};
 #else
+#ifdef FPCN_COMBO_TEST
+    bool useNv{};
+#else
     static constexpr bool useNv=false;
+#endif
 #endif
     IntelFG intel;
     // XeMFG multiplier policy: low byte is the cap (0 means adaptive -> 4),
@@ -1305,8 +1309,12 @@ struct Engine {
         if(retire->GetCompletedValue()<retireValue){
             CHECK(retire->SetEventOnCompletion(retireValue,completed));
             DWORD waited=WaitForSingleObject(completed,500);
+            // Never release a busy input on timeout. Allow one bounded drain on
+            // the worker before reporting a fence fault, including on teardown.
+            if(useNv&&waited==WAIT_TIMEOUT&&retire->GetCompletedValue()<retireValue)
+                waited=WaitForSingleObject(completed,500);
             if(retire->GetCompletedValue()<retireValue){
-                if(useNv&&waited==WAIT_TIMEOUT){error=500;return -3121;}
+                if(useNv&&waited==WAIT_TIMEOUT){error=1000;return -3121;}
                 return -__LINE__;
             }
             if(retire->GetCompletedValue()==UINT64_MAX)CHECK(b->GetDeviceRemovedReason());

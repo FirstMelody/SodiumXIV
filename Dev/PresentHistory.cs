@@ -19,6 +19,9 @@ internal sealed class PresentHistory
     }
 
     internal int Read(Span<float> output, out float mean, out float p99)
+        =>Read(output,out mean,out _,out p99);
+
+    internal int Read(Span<float> output,out float mean,out float p95,out float p99)
     {
         int n=0;
         float total=0;
@@ -32,12 +35,13 @@ internal sealed class PresentHistory
             }
         }
         mean=n==0 ? 0 : total/n;
-        p99=0;
+        p95=p99=0;
         if(n==0) return 0;
         output[..n].Reverse();
         Span<float> sorted=stackalloc float[n];
         output[..n].CopyTo(sorted);
         sorted.Sort();
+        p95=sorted[(int)Math.Ceiling(n*.95)-1];
         p99=sorted[(int)Math.Ceiling(n*.99)-1];
         return n;
     }

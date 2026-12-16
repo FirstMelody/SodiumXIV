@@ -5,6 +5,38 @@ static void Check(bool ok,string reason)
     if(!ok)throw new InvalidOperationException(reason);
 }
 
+var identity=("fp16",(nint)17,(nint)19);
+Check(NrIdentity.Matches(identity,"fp16",17,19),"same NR provider");
+Check(!NrIdentity.Matches(identity,"native",17,19)&&!NrIdentity.Matches(identity,"fp16",18,19)&&
+    !NrIdentity.Matches(identity,"fp16",17,20)&&!NrIdentity.Matches(("fp16",17,0),"fp16",17,0),"stale NR provider");
+Console.WriteLine("PASS NR handoff identity");
+var cameraTrack=new CameraContinuity();
+for(int i=0;i<=360;i++)
+    Check(!cameraTrack.Observe(System.Numerics.Matrix4x4.CreateRotationY(i*MathF.PI/180)),"smooth camera pan");
+Check(cameraTrack.Observe(System.Numerics.Matrix4x4.CreateRotationY(MathF.PI)),"camera cut");
+Check(!cameraTrack.Observe(System.Numerics.Matrix4x4.CreateRotationY(MathF.PI)),"single reset");
+Check(cameraTrack.Observe(System.Numerics.Matrix4x4.CreateTranslation(100,0,0)*System.Numerics.Matrix4x4.CreateRotationY(MathF.PI)),"teleport");
+var timing=new PresentHistory();
+for(int i=1;i<=100;i++)timing.Add(i/10f);
+float[] sourceFrames=new float[128];
+Check(timing.Read(sourceFrames,out _,out float p95Source,out float p99Source)==100&&
+    p95Source==9.5f&&p99Source==9.9f,"source percentiles");
+var pressure=new QueuePressure();
+pressure.Observe(true,30,14,1000);
+Check(pressure.Cap==0,"single busy window");
+pressure.Observe(true,30,12,1000);
+Check(pressure.Limit(0) is >29 and <30 && pressure.Limit(27)==27,"bounded FSR input");
+for(int i=0;i<4;i++)pressure.Observe(true,29,0,1000);
+Check(pressure.Cap>30,"recover capacity");
+pressure.Observe(false,30,14,1000);
+Check(pressure.Cap==0,"other engine");
+var placement=new ReflexPlacement();
+for(int i=0;i<3;i++)placement.Report(false,100);
+Check(!placement.TryEarly(5099)&&placement.TryEarly(5100),"Reflex hold");
+placement.Reset();
+Check(placement.TryEarly(200),"resume");
+Console.WriteLine("PASS queue pressure, recovery and Reflex hysteresis");
+
 var offscreen=new SceneTarget();
 Check(!offscreen.Match(1,false,true,false,false),"scene color");
 Check(!offscreen.Match(2,false,false,false,false),"small target");

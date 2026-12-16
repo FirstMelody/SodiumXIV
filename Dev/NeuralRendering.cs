@@ -11,6 +11,22 @@ public sealed partial class Plugin
     private readonly string nrProfile = ReadNrProfile();
     private bool nrRouted;
     private long nrCheck;
+    private nint nrProvider, nrRuntime;
+    private bool nrResumed;
+
+    // ReShade owns these modules. Keep only identities across assembly changes,
+    // never call an address from the previous assembly or decrement its DLL refs.
+    private object? SaveNrRoute() => nrRouted ? (nrProfile,nrProvider,nrRuntime) : null;
+
+    private void ResumeNrRoute(object? saved)
+    {
+        if(saved is not ValueTuple<string,nint,nint> state ||
+           !NrIdentity.Matches(state,nrProfile,NrModule("renodx-dlss5.addon64"),NrModule("nvngx_dlssnr.dll")))return;
+        nrProvider=state.Item2;
+        nrRuntime=state.Item3;
+        nrResumed=nrRouted=true;
+        Write("NR · 接续同一运行库，保留 DLSS 历史");
+    }
 
     private static string ReadNrProfile()
     {
@@ -32,9 +48,16 @@ public sealed partial class Plugin
         if (now >= nrCheck)
         {
             nrCheck = now + 1000;
-            bool loaded = NrModule("renodx-dlss5.addon64") != 0;
-            if (loaded != nrRouted)
+            nint provider=NrModule("renodx-dlss5.addon64");
+            nint runtime=NrModule("nvngx_dlssnr.dll");
+            bool loaded=provider!=0;
+            bool changed=provider!=nrProvider || (nrRuntime!=0 && runtime!=nrRuntime);
+            nrProvider=provider;
+            nrRuntime=runtime;
+            if (changed && (nrRouted||loaded))
             {
+                nrResumed=false;
+                if(loaded!=nrRouted)fg?.RetryXe();
                 nrRouted = loaded;
                 dlss?.RequestHistoryReset("NR route");
                 Write(loaded ? "NR · 保留游戏 DLSS 输入，暂停 XeSS 替换" : "NR · 已恢复超分选择");
@@ -52,13 +75,14 @@ public sealed partial class Plugin
             return;
         }
         ImGui.TextUnformatted(nrProfile == "fp16" ? "FP16 · 第三方未签名兼容版" : "原版 · RTX 50 系");
-        if (!NrOwnsDlss())
+        if (!nrRouted)
         {
             ImGui.TextWrapped("未检测到 RenoDX。请检查 ReShade 完整插件支持和禁用列表。");
             return;
         }
         ImGui.TextWrapped("保留游戏 DLSS 通道。XeSS 选择在移除实验配置后恢复。");
-        ImGui.TextWrapped(NrModule("nvngx_dlssnr.dll") == 0
+        if(nrResumed)ImGui.TextUnformatted("热重载 · 已接续原运行库");
+        ImGui.TextWrapped(nrRuntime == 0
             ? "尚未检测到 NR 运行库。请在游戏中启用 DLSS 并检查 ReShade 日志。"
             : "NR 运行库已加载。实际推理状态和开关请查看 RenoDX 面板。");
         if (ImGui.SmallButton("重置 DLSS 历史")) dlss?.RequestHistoryReset("manual NR reset");

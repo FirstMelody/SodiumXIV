@@ -7,5 +7,5 @@ set opts=%opts% /DSODIUM_XEMFG /I"..\XeMfg\src" /I"..\XeSS\inc\xess_fg" /I"..\Xe
 set mfg=..\..\XeMfg\Port.cpp ..\XeMfg\src\xess\host_unlock.cpp bcrypt.lib
 set libs=d3d12.lib d3d11.lib d3dcompiler.lib dxgi.lib dxguid.lib user32.lib
 cl %opts% ..\..\FsrCheck\Combo.cpp %mfg% /Fe:Combo.exe %libs% || exit /b 1
-Combo.exe %1
+.\Combo.exe %1
 exit /b %errorlevel%

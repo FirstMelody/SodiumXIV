@@ -56,6 +56,7 @@ public sealed partial class Plugin
             fg.ConfigureGeneration(quality);
             fg.InitHud();
             pacing=new FramePacing(quality,log){Generation=fg};
+            fg.SourceTiming=pacing.History;
             dlss=new DlssController(quality,log){Pacing=pacing};
             if(!dlss.HooksOk) quality.Enabled=false;
             Write($"画质模块 {dlss.HooksOk} · Present {pacing.HookOk}");
@@ -85,6 +86,11 @@ public sealed partial class Plugin
             if(pacing!=null)pacing.FrameStart();
             else fg.LimitOriginalFrame(quality);
             if(Interlocked.Exchange(ref checkCapturePlugins,0)!=0){
+                bool chill=pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName.Equals("ChillFrame",StringComparison.OrdinalIgnoreCase));
+                if(chill!=fg.ExternalPacing){
+                    fg.ExternalPacing=chill;
+                    Write(chill?"ChillFrame 已加载，Streamline 固定在输出线程等待":"ChillFrame 已卸载，恢复帧首调度");
+                }
                 fg.AcrylicLoaded=pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName=="AcrylicXIV");
                 bool loaded=pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName=="CleanWindow");
                 if(loaded)cleanWindow??=new CleanWindowCompat(Write);
@@ -143,6 +149,7 @@ public sealed partial class Plugin
         Section("超分辨率");
         Row("引擎");
         if(!gen.AdapterReady)ImGui.TextUnformatted("正在识别显卡…");
+        else if(gen.Rtx&&nrRouted)ImGui.TextUnformatted("DLSS · NR 接管（暂停 XeSS）");
         else if(gen.Rtx)Segments("sr",["DLSS","XeSS"],ref superResolution);
         else ImGui.TextUnformatted("XeSS");
         if(gen.AdapterReady&&gen.Rtx&&dlss?.HooksOk==true)
@@ -161,16 +168,16 @@ public sealed partial class Plugin
                 Row("动态分辨率");
                 Switch("锁定比例",ref fixedScale);
             }
-            if(superResolution==0)Choice("DLSS 预设",["跟随游戏","NVIDIA 推荐","F","J","K","L","M"],ref preset);
+            if(superResolution==0||nrRouted)Choice("DLSS 预设",["跟随游戏","NVIDIA 推荐","F","J","K","L","M"],ref preset);
             Row("CAS 锐化");
             ImGui.SetNextItemWidth(-1);
             ImGui.SliderFloat("##cas",ref sharp,0,100,"%.0f%%",ImGuiSliderFlags.AlwaysClamp);
         }
         else if(gen.AdapterReady)ImGui.TextWrapped(!gen.Rtx?"当前显卡使用 XeSS，渲染尺寸跟随游戏。":"此客户端无法调整 DLSS 参数。");
-        if(gen.AdapterReady&&FrameGeneration.ChooseXe(superResolution==1,gen.Rtx)&&!gen.Runtimes.XeSr.Installed){
+        if(!nrRouted&&gen.AdapterReady&&FrameGeneration.ChooseXe(superResolution==1,gen.Rtx)&&!gen.Runtimes.XeSr.Installed){
             if(ImGui.Button("前往安装 XeSS 超分")){page=2;Refresh();}
         }
-        if(gen.NeedsXeAttention||(!quality.ForceXeSS&&gen.DlssPending)){
+        if(gen.NeedsXeAttention||((nrRouted||!quality.ForceXeSS)&&gen.DlssPending)){
             ImGui.TextWrapped(gen.XeStatus);
             if(ImGui.SmallButton("重新检测输入"))gen.RetryXe();
         }
@@ -178,7 +185,10 @@ public sealed partial class Plugin
         if(pacing!=null){
             Section("低延迟");
             Switch("输入前等待",ref earlyWait);
-            if(gen.WantsXeLL||gen.WantsStreamline)ImGui.TextUnformatted(gen.LatencyLabel);
+            if(gen.WantsXeLL||gen.WantsStreamline){
+                ImGui.TextUnformatted(gen.LatencyLabel);
+                if(gen.WantsStreamline&&gen.ExternalPacing)ImGui.TextWrapped("检测到 ChillFrame，Reflex 固定在输出线程。");
+            }
             else if(gen.Radeon){
                 Switch("Anti-Lag 2（实验）",ref antiLag2);
                 ImGui.TextWrapped("FSR FG + Flip 时自动启用。请勿与驱动 Anti-Lag 同时开启。");

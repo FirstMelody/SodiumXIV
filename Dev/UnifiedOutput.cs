@@ -140,6 +140,10 @@ internal sealed unsafe partial class FrameGeneration
     internal int LatencyResult {get;private set;}
     internal string LatencyStats {get;private set;}="";
     private long latencyTicks,nextLatencyStats;
+    private readonly ReflexPlacement latencyPolicy=new();
+    private readonly QueuePressure pressure=new();
+    internal bool ExternalPacing;
+    internal PresentHistory? SourceTiming;
     private int latencyCalls;
     internal string LatencyLabel=>WantsStreamline?(LatencyResult==3?"Reflex · 帧首":"Reflex · 输出线程"):LatencyResult switch{
         3=>"Streamline Reflex 开",1=>"XeLL 开",2=>"Anti-Lag 2 开",-1=>"XeLL 异常",-2=>"Anti-Lag 2 不可用",
@@ -157,7 +161,12 @@ internal sealed unsafe partial class FrameGeneration
             if(disposed||session==0||engine==0||latencyStart==null)return;
             uint us=0;
             long start=System.Diagnostics.Stopwatch.GetTimestamp();
-            int result=latencyStart(engine,(WantsStreamline||WantsXeLL||request)&&reflexReleased?1:0,request?1:0,&us);
+            bool nv=WantsStreamline && reflexReleased;
+            bool attempt=nv && !ExternalPacing && latencyPolicy.TryEarly(Environment.TickCount64);
+            bool active=attempt || ((WantsXeLL||request)&&reflexReleased);
+            int result=latencyStart(engine,active?1:0,request?1:0,&us);
+            if(attempt)latencyPolicy.Report(result==3,Environment.TickCount64);
+            else if(!nv)latencyPolicy.Reset();
             long ticks=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(result!=LatencyResult){
                 LatencyResult=result;
@@ -229,7 +238,9 @@ internal sealed unsafe partial class FrameGeneration
     internal volatile string XeFallback="";
     private bool WantsXeMfg=>Radeon&&(requestedXe>2||requestedXe==0)&&XeFallback.Length==0;
     private bool CanReuseXe=>xeMfgSession==WantsXeMfg;
+    private bool balanceFsrQueue;
     internal void ConfigureGeneration(Configuration c){
+        balanceFsrQueue=c.BalanceFsrQueue;
         cudaFlow=Math.Clamp(c.CudaFlow,0,3);
         int xe=OutputSettings.ClampMultiplier(c.XeFgMultiplier);
         int n=OutputSettings.ClampMultiplier(c.FgMultiplier);
@@ -351,21 +362,35 @@ internal sealed unsafe partial class FrameGeneration
         view.M44=1;
         return view;
     }
+    private readonly float[] frameCamera=new float[32];
+    private bool cameraReady;
+    private CameraContinuity continuity;
+
+    // Sample camera, velocity and depth at the same render boundary. Present may
+    // run after the game has already begun setting up the next camera.
+    private bool SampleCamera(out bool cut){
+        cut=false;
+        fixed(float* data=frameCamera){
+            var manager=FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CameraManager.Instance();
+            if(manager==null)return false;
+            var scene=manager->CurrentCamera;
+            if(scene==null||scene->RenderCamera==null)return false;
+            var cam=scene->RenderCamera;
+            var view=cam->ViewMatrix;
+            var projection=cam->ProjectionMatrix;
+            if(sizeof(FFXIVClientStructs.FFXIV.Common.Math.Matrix4x4)!=64)return false;
+            *(System.Numerics.Matrix4x4*)data=ExpandCameraView(*(System.Numerics.Matrix4x4*)&view);
+            Buffer.MemoryCopy(&projection,data+16,64,64);
+            for(int i=0;i<32;i++)if(!float.IsFinite(data[i]))return false;
+            if(!cameraLogged){cameraLogged=true;log("FG camera "+string.Join(",",frameCamera));}
+            cut=continuity.Observe(*(System.Numerics.Matrix4x4*)data);
+            return true;
+        }
+    }
     private int SubmitIntel(){
-        var manager=FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CameraManager.Instance();
-        if(manager==null)return 0;
-        var scene=manager->CurrentCamera;
-        if(scene==null||scene->RenderCamera==null)return 0;
-        var cam=scene->RenderCamera;
-        float* data=stackalloc float[32];
-        var view=cam->ViewMatrix;
-        var projection=cam->ProjectionMatrix;
-        if(sizeof(FFXIVClientStructs.FFXIV.Common.Math.Matrix4x4)!=64)return 0;
-        *(System.Numerics.Matrix4x4*)data=ExpandCameraView(*(System.Numerics.Matrix4x4*)&view);
-        Buffer.MemoryCopy(&projection,data+16,64,64);
-        for(int i=0;i<32;i++)if(!float.IsFinite(data[i]))return 0;
-        if(!cameraLogged){cameraLogged=true;var values=new float[32];for(int i=0;i<32;i++)values[i]=data[i];log("FG camera "+string.Join(",",values));}
-        return intelSubmit(engine,(void*)sessionSource,data);
+        if(!cameraReady){resetInput=true;return 0;}
+        cameraReady=false;
+        fixed(float* data=frameCamera)return intelSubmit(engine,(void*)sessionSource,data);
     }
     private long combinedDeadline,combinedSample,requestedAt;
     private bool trialRequested,showing;
@@ -564,6 +589,8 @@ internal sealed unsafe partial class FrameGeneration
         var currentBackend=DlssActive?NvMode:IntelActive?OutputMode.IntelFlip:OutputMode.FsrFlip;
         if(plain ? !Combined : !SessionFlip||mode!=currentBackend)return false;
         reportPlain=plain;
+        pressure.Reset();latencyPolicy.Reset();
+        cameraReady=false;continuity=default;resetInput=true;
         TrackDeficit(0,0,0);
         Combined=!plain;
         Flip=plain;
@@ -591,6 +618,8 @@ internal sealed unsafe partial class FrameGeneration
             cancelledBeforeChain=DlssActive&&engine!=0&&nvStartup!=null&&nvStartup(engine,null)!=0;
             retiringStreamline=DlssActive;retiringIntel=IntelActive||DlssActive;
         }
+        latencyPolicy.Reset();
+        pressure.Reset();
         DlssActive=false;
         IntelActive=false;Combined=false;combinedDeadline=0;showing=Paused=false;
         if(session==0)return;
@@ -599,6 +628,7 @@ internal sealed unsafe partial class FrameGeneration
         hasReShade=false;
         ResetUiSession();
         session=engine=sessionSource=0;
+        cameraReady=false;continuity=default;resetInput=true;
         Rate="";
         Retire(old);
     }
@@ -624,6 +654,9 @@ internal sealed unsafe partial class FrameGeneration
         if(Paused==background)return;
         TrackDeficit(0,0,0);
         Paused=background;
+        resetInput=true;cameraReady=false;continuity=default;
+        latencyPolicy.Reset();
+        pressure.Reset();
         showing=false;
         afterEval=gotHud=sceneBound=false;
         ComboHud=Rate="";
@@ -811,6 +844,7 @@ internal sealed unsafe partial class FrameGeneration
                     return;
                 }
                 ReportHud(IntelActive,now);
+                pressure.Observe(balanceFsrQueue&&!IntelActive&&!DlssActive&&lastDisplay!=0,completed,busySkips,now-combinedSample);
                 UpdateScheduleStats(missed,locked);
                 TrackDeficit(now,lastDisplay!=0?completed+missed:0,submissions);
                 Limiter.ObserveWindow(completed,submissions,missed);
@@ -829,6 +863,14 @@ internal sealed unsafe partial class FrameGeneration
                 if(SeparateHud){ComboStatus+=$" · 底图 {hudCaptured}/{submittedInputs}";ReportUiStatus();}
                 else if(!IntelActive&&!DlssActive)ComboStatus+=" · 完整插值";
                 hudCaptured=submittedInputs=0;hudWindow.Reset();
+                if(SourceTiming is { } timing){
+                    Span<float> intervals=stackalloc float[512];
+                    if(timing.Read(intervals,out float avg,out float p95,out float p99)>0)
+                        ScheduleStats+=$" · 原帧间隔 avg/P95/P99 {avg:F2}/{p95:F2}/{p99:F2} ms";
+                }
+                ScheduleStats+=$" · 输入重置 {inputResets} · 渲染 {renderW}×{renderH} · MV {sourceMx:F2}/{sourceMy:F2} → {usedMx:F2}/{usedMy:F2}";
+                inputResets=0;
+                if(pressure.Cap>0)ScheduleStats+=$" · FSR 队列限速 {pressure.Cap:F1}";
                 if(trialRequested || DlssActive || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · XeSS 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')}");
                 // Exclude startup. Compare complete one-second windows only.
                 if(SlowGeneration(lastDisplay!=0&&submissions<completed+missed)){

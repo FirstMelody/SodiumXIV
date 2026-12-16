@@ -65,7 +65,7 @@ public sealed partial class Plugin
         hudScale=s is {EvalsPerSecond:>0,OutputH:>0,RenderH:>0}
             ? $"DLSS  {s.RenderW}×{s.RenderH}  {100.0*s.RenderH/s.OutputH:F0}%"
             : "DLSS  --";
-        if(fg is {DlssPending:true}&&!quality.ForceXeSS)hudScale="DLSS 等待输入";
+        if(fg is {DlssPending:true}&&(nrRouted||!quality.ForceXeSS))hudScale="DLSS 等待输入";
         else if(fg is {UseXe:true} or {NeedsXeAttention:true})hudScale=fg.XeActive?"XeSS":"XeSS 未接管";
         hudReflex=fg!=null&&(fg.WantsXeLL||fg.WantsStreamline||fg.Radeon&&quality.AntiLag2)?fg.LatencyLabel:
             fg?.Rtx!=true?"插件低延迟关":quality.Reflex==ReflexMode.Off?"Reflex 关":
