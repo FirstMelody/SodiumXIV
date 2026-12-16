@@ -649,7 +649,7 @@ $type.GetMethod("RetryXe",$flags).Invoke($live,@())
 if($take.Invoke($live,@($true,$true,$true))){throw 'Manual stop was ignored'}
 'PASS: routing labels, auto FG preferences, foreground, one-shot and cancellation'
 $retarget=$limiterType.GetMethod('Retarget',$static)
-foreach($case in @(@(1100,100,150,1040,1150),@(1100,100,50,1040,1050),@(0,100,50,1040,1040))){
+foreach($case in @(@(1100,100,150,1040,1150),@(1100,100,50,1040,1050),@(0,100,50,1040,1040),@(1000,0,50,1040,1050),@(1000,0,50,1070,1050))){
     if($retarget.Invoke($null,@([long]$case[0],[long]$case[1],[long]$case[2],[long]$case[3])) -ne $case[4]){throw 'Frame deadline retarget failed'}
 }
 'PASS: changing the target preserves frame cadence'

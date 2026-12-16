@@ -74,10 +74,12 @@ internal sealed class OriginalFrameLimiter : IDisposable
 
     internal void Pace(float fps)
     {
-        if(fps<=0){next=0;Current=0;return;}
+        long now=Stopwatch.GetTimestamp();
+        // Anchor the first protected frame to the last uncapped frame start.
+        // Retarget subtracts time already spent rendering or in driver waits.
+        if(fps<=0){next=now;previousPeriod=0;Current=0;return;}
         Current=fps;
         long period=(long)(Stopwatch.Frequency/(double)fps);
-        long now=Stopwatch.GetTimestamp();
         // Retarget the existing deadline instead of granting a free frame every
         // time the adaptive estimate changes. Preserve the small drift correction.
         next=Retarget(next,previousPeriod,period,now);

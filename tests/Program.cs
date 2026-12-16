@@ -85,6 +85,30 @@ Check(reserve.Cap>0,"missing PDH sustained backlog");
 pressure.Reset();
 Check(reserve.Cap==0,"focus change clears GPU cap");
 Console.WriteLine("PASS GPU reserve, floor, manual cap, steady overload and recovery");
+// CUDA XeFG x2, 21:44:53–21:45:03. Replay GPU and input-reuse samples
+// against 1s windows with rounded completion counts (logs round rates).
+(int completed,int gpu,float service)[] overlapTrace=[
+    (28,97,39.82f),(29,97,37.85f),(27,90,27.76f),(27,87,4.11f),
+    (30,97,36.41f),(29,97,37.96f),(27,97,25.29f),(27,95,1.57f),
+    (30,97,35.56f),(29,97,37.51f),(26,89,34.51f)];
+int transitions=0;
+foreach(var sample in overlapTrace){
+    var before=reserve.Cap;
+    reserve.Observe(true,sample.completed,1000,sample.gpu,sample.service);
+    if(reserve.Cap!=before)transitions++;
+}
+Console.WriteLine($"GPU reserve replay transitions: {transitions}");
+Check(transitions==1&&reserve.Cap==27,"stable cap while GPU stays busy");
+for(int i=0;i<3;i++)reserve.Observe(true,27,1000,80,6);
+Check(reserve.Cap>27&&reserve.Cap<28.5f,"gradual GPU recovery");
+for(int i=0;i<3;i++)reserve.Observe(true,28,1000,82,7);
+Check(reserve.Cap==0,"release after persistent headroom");
+for(int i=0;i<4;i++)reserve.Observe(true,31,1000,-1,34);
+for(int i=0;i<5;i++)reserve.Observe(true,29,1000,-1,3);
+Check(reserve.Cap>0,"avoid early release without GPU counters");
+for(int i=0;i<7;i++)reserve.Observe(true,29,1000,-1,3);
+Check(reserve.Cap==0,"eventual recovery without GPU counters");
+
 var placement=new ReflexPlacement();
 for(int i=0;i<3;i++)placement.Report(false,100);
 Check(!placement.TryEarly(349)&&placement.TryEarly(350),"Reflex hold");

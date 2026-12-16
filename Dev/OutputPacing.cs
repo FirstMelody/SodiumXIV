@@ -97,12 +97,15 @@ internal sealed class GpuReserve
         // Never compound a reduction by measuring our own capped rate.
         // A much slower scene needs a fresh baseline, not a stale ceiling.
         if(fps<Cap*.85f){Reset();return;}
-        bool spare=occupied<.78f || gpu is >=0 and <85;
+        // A paced producer drains the queue even when the GPU is still busy.
+        // A short reuse wait alone must not release the cap that caused it.
+        bool spare=gpu<0?occupied<.65f:gpu<85;
         if(!spare){cool=0;return;}
-        if(++cool>=2){
-            cool=0;
-            if(occupied<.65f||gpu is >=0 and <75||Cap>=baseline*.97f)Reset();
-            else Cap=baseline*.98f;
-        }
+        bool idle=gpu is >=0 and <75 && occupied<.65f;
+        int required=gpu<0?6:idle?2:3;
+        if(++cool<required)return;
+        cool=0;
+        if(idle||Cap>=baseline*.97f)Reset();
+        else Cap=baseline*.98f;
     }
 }
