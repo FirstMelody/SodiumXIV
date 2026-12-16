@@ -32,7 +32,7 @@ try{
     cmd.exe /d /c 'call ..\..\NativeToolchain.cmd && cl /nologo /std:c++20 /EHsc /DNOMINMAX ..\..\FsrCheck\TestAdaptive.cpp && .\TestAdaptive.exe && cl /nologo /std:c++20 /EHsc /DNOMINMAX /LD ..\..\FsrCheck\MockNr.cpp /link /OUT:renodx-dlss5.addon64'
     if($LASTEXITCODE){throw 'Native tests failed'}
     $mock=[Runtime.InteropServices.NativeLibrary]::Load("$dir\renodx-dlss5.addon64")
-    '[RenoDX.DLSS5]','NRIntensity=1','NRResolutionScale=1','NRRuntimePath=unused' | Set-Content mock.ini
+    '[RenoDX.DLSS5]','NRIntensity=1','NRResolutionScale=1','NRFollowInputRes=0','NRRuntimePath=unused' | Set-Content mock.ini
     $master=$type.GetMethod('NrMaster',$flags)
     if($master.Invoke($fg,@($mock,1,117)) -ne -1){throw 'Unknown provider accepted'}
     $read=$type.GetMethod('NrRead',$flags)
@@ -40,17 +40,28 @@ try{
     $argsRead=@($mock,$mock,"$dir\mock.ini")
     $rows=$read.Invoke($fg,$argsRead)
     $old=$read.Invoke($fg,$argsRead)
-    if($rows.Count -ne 2){throw "Expected two settings, got $($rows.Count)"}
+    if($rows.Count -ne 3){throw "Expected three settings, got $($rows.Count)"}
     $edit=$rows[0].GetType().GetField('Edit',$flags)
-    foreach($row in $rows){
+    foreach($row in $rows[0..1]){
         $edit.SetValue($row,[float]0.75)
         if(!$write.Invoke($fg,@($mock,$mock,$row))){throw 'Write failed'}
     }
     $edit.SetValue($old[1],[float]0.5)
     if($write.Invoke($fg,@($mock,$mock,$old[1]))){throw 'Overwrote external change'}
-    foreach($row in $read.Invoke($fg,$argsRead)){
+    foreach($row in ($read.Invoke($fg,$argsRead))[0..1]){
         if($edit.GetValue($row) -ne 0.75){throw 'Readback failed'}
     }
+    foreach($ratio in 1,.75,.67,.58,.5){
+        $follow=[float]($ratio -eq 1)
+        $edit.SetValue($rows[1],[float]$ratio)
+        $edit.SetValue($rows[2],$follow)
+        foreach($row in $rows[1..2]){
+            if(!$write.Invoke($fg,@($mock,$mock,$row))){throw 'NR resolution write failed'}
+        }
+        $check=$read.Invoke($fg,$argsRead)
+        if($edit.GetValue($check[1]) -ne [float]$ratio -or $edit.GetValue($check[2]) -ne $follow){throw 'Resolution readback failed'}
+    }
+    'PASS NR follow input and fixed resolution pairs'
     [Runtime.InteropServices.NativeLibrary]::Free($mock)
     if($write.Invoke($fg,@($mock,$mock,$rows[0]))){throw 'Accepted unloaded provider'}
     'PASS packaged NR live and startup controls, stale config and unload'

@@ -5,6 +5,21 @@ static void Check(bool ok,string reason)
     if(!ok)throw new InvalidOperationException(reason);
 }
 
+var nrSample=new NrResolution();
+void NrLine(string text)=>nrSample.Observe("21:30:00:000 [1] | INFO | DLSS5 Generic: "+text);
+NrLine("frame contract path=inline in=1533x806 out=1920x1009 hdr=1");
+NrLine("NR working resolution initialized on first evaluation: 1920x1009");
+NrLine("NR cost: gpu_ms=25.88 frame_ms=36.47");
+Check(nrSample.Input=="1533×806"&&nrSample.Output=="1920×1009"&&nrSample.Work==nrSample.Output&&nrSample.Cost==25.88f,"NR work vs DLSS input");
+NrLine("NR working resolution initialized on first evaluation: 1440x757");
+Check(nrSample.Work=="1440×757"&&nrSample.Cost==null,"discard previous NR cost");
+NrLine("NR effective settings: enabled=0 disable_release=0");
+NrLine("NR cost: gpu_ms=27.2");
+Check(nrSample.Enabled==false&&nrSample.Cost==null,"disabled NR");
+NrLine("NR working resolution initialized on first evaluation: 0x99999");
+Check(nrSample.Work=="","invalid work size");
+Console.WriteLine("PASS NR work size, telemetry and disabled state");
+
 var nrDir=Directory.CreateTempSubdirectory("SodiumNR-");
 try{
     void Asset(string name,string contents="")=>File.WriteAllText(Path.Combine(nrDir.FullName,name),contents);

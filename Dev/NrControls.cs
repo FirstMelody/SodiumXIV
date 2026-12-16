@@ -143,14 +143,15 @@ public sealed partial class Plugin
     private List<NrSetting> nrSettings=[];
     private IGrouping<string,NrSetting>[] nrGroups=[];
     private nint nrReadProvider,nrHost;
-    private string nrMessage="",nrFilter="",nrCost="";
+    private string nrMessage="",nrFilter="";
+    private NrResolution nrSample=new();
     private static readonly string NrDir=Path.GetDirectoryName(Environment.ProcessPath!)!;
     private void RefreshNr(){
         nrReadProvider=nrProvider;
         nrHost=NrModule(Path.Combine(NrDir,"dxgi.dll"));
         nrSettings=[];
         nrGroups=[];
-        nrMessage=nrCost="";
+        nrMessage="";nrSample=new();
         try{
             nrSettings=fg!.NrRead(nrProvider,nrHost,Path.Combine(NrDir,"ReShade.ini"));
             nrSettings.RemoveAll(x=>x.Key=="NeuralUplift");
@@ -163,17 +164,7 @@ public sealed partial class Plugin
             nrMessage=$"实时 {live} 项 · 重启 {nrSettings.Count(x=>!x.Live&&x.Kind!=3)} 项";
             if(live==0)nrMessage+=" · 实时接口不可用";
             if(!nrSettings.Any(x=>!x.Live))nrMessage+=" · 未读取到启动配置";
-            if(!File.Exists(Path.Combine(NrDir,"ReShade.log")))return;
-            using var file=new FileStream(Path.Combine(NrDir,"ReShade.log"),FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
-            file.Position=Math.Max(0,file.Length-65536);
-            using var reader=new StreamReader(file);
-            while(reader.ReadLine() is { } line){
-                int i=line.IndexOf("NR cost: gpu_ms=",StringComparison.Ordinal);
-                if(i<0)continue;
-                string ms=line[(i+16)..].Split(' ')[0];
-                if(float.TryParse(ms,NumberStyles.Float,CultureInfo.InvariantCulture,out float cost))
-                    nrCost=$"{line[..Math.Min(i,8)]} 采样  ·  推理耗时 {cost:F2} 毫秒";
-            }
+            ReadNrSample();
         }catch(Exception e){nrMessage+=" · "+e.Message;}
     }
 
@@ -220,23 +211,52 @@ public sealed partial class Plugin
         }catch(Exception e){nrMasterState=-1;nrMessage=e.Message;}
     }
 
+    private void ReadNrSample(){
+        try{nrSample=NrResolution.Read(Path.Combine(NrDir,"ReShade.log"));}
+        catch(IOException){nrSample=new();}
+        catch(UnauthorizedAccessException){nrSample=new();}
+    }
+
+    private void DrawNrResolution(){
+        var ratio=nrSettings.Find(x=>x.Key=="NRResolutionScale"&&x.Kind==0);
+        var follow=nrSettings.Find(x=>x.Key=="NRFollowInputRes"&&x.Kind==2);
+        if(ratio==null||follow==null){if(nrSample.Cost is float cost)ImGui.TextColored(Subtle,$"推理耗时 {cost:F2} 毫秒");return;}
+        Section("神经渲染工作分辨率");
+        var sample=nrSample;
+        if(ImGui.SmallButton("刷新采样")){ReadNrSample();sample=nrSample;}
+        ImGui.SameLine();
+        ImGui.TextColored(Subtle,sample.Work==""?"尚无工作尺寸记录":
+            $"{sample.Time}  记录 {sample.Work}"+(sample.Enabled==false?" · 已关闭":sample.Cost is float ms?$" · {ms:F2} 毫秒":""));
+        if(sample.Input!="")ImGui.TextColored(Subtle,$"DLSS 输入 {sample.Input}  ·  输出 {sample.Output}");
+        string selected=follow.Edit!=0?"跟随输入":$"{ratio.Edit*100:0.#}%";
+        ImGui.SetNextItemWidth(Em*10);
+        if(ImGui.BeginCombo("##nrWork",selected)){
+            if(ImGui.Selectable("跟随输入",follow.Edit!=0)){follow.Edit=1;ratio.Edit=1;}
+            foreach(int pct in NrResolution.Steps){
+                if(ImGui.Selectable($"{pct}%",follow.Edit==0&&Math.Abs(ratio.Edit-pct/100f)<.0001f)){
+                    follow.Edit=0;ratio.Edit=pct/100f;
+                }
+            }
+            ImGui.EndCombo();
+        }
+        ImGui.SameLine();
+        if(ImGui.SmallButton("性能预设 · 75% 单遍")){
+            foreach(var x in nrSettings)if(x.Kind!=3)x.Edit=x.Key switch{
+                "NRResolutionScale"=>.75f,"NRPasses"=>1,"NRFollowInputRes" or "NRGpuTimers" or "NRDiagnostics" or "NREditTrace"=>0,_=>x.Edit};
+        }
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("同时关闭跟随输入、显卡计时和调试记录。可能损失画面细节。");
+        ImGui.TextColored(ratio.Dirty||follow.Dirty?Warn:Subtle,
+            (ratio.Dirty||follow.Dirty?"待应用  ·  ":"")+(ratio.Live&&follow.Live?"应用后刷新采样核对工作尺寸":"应用后重启游戏，再刷新采样核对工作尺寸"));
+    }
+
     private void DrawNrControls(){
         if(nrReadProvider!=nrProvider)RefreshNr();
         DrawNrMaster();
-        if(nrCost.Length>0)ImGui.TextColored(Subtle,nrCost);
+        if(nrFilter.Length==0)DrawNrResolution();
         ImGui.SetNextItemWidth(Space-Em*5);
         ImGui.InputTextWithHint("##nrFilter","搜索中文名称或参数原名",ref nrFilter,96);
         ImGui.SameLine();
         if(ImGui.Button("清空"))nrFilter="";
-        if(nrFilter.Length==0&&nrSettings.Exists(x=>x.Key=="NRResolutionScale"&&x.Kind==0)&&
-               nrSettings.Exists(x=>x.Key=="NRPasses"&&x.Kind==1)&&nrSettings.Exists(x=>x.Key=="NRFollowInputRes"&&x.Kind==2)){
-            if(ImGui.SmallButton("性能预设 · 75% 单遍")){
-                foreach(var x in nrSettings)if(x.Kind!=3)x.Edit=x.Key switch{
-                    "NRResolutionScale"=>.75f,"NRPasses"=>1,"NRFollowInputRes" or "NRGpuTimers" or "NRDiagnostics" or "NREditTrace"=>0,_=>x.Edit};
-                nrMessage="性能预设已暂存，应用并重启后生效";
-            }
-            if(ImGui.IsItemHovered())ImGui.SetTooltip("降低工作分辨率，关闭跟随输入、显卡计时和调试记录。可能损失画面细节。");
-        }
         bool found=false;
         bool showDlss=nrRouted&&(nrFilter.Length==0||"DLSS 超分辨率 渲染模式 渲染比例 动态分辨率 锁定比例 预设 运动矢量尺度".Contains(nrFilter,StringComparison.OrdinalIgnoreCase));
         foreach(var group in nrGroups){
@@ -295,6 +315,12 @@ public sealed partial class Plugin
         if(Primary("应用修改",6)&&dirty){
             try{
                 if(nrSettings.Any(x=>x.Dirty&&!x.Valid))throw new IOException("请先修正无效数值");
+                if(nrSettings.Any(x=>x.Dirty&&(x.Key is "NRResolutionScale" or "NRFollowInputRes"))){
+                    foreach(var x in nrSettings)
+                        if(!x.Live&&(x.Key is "NRResolutionScale" or "NRFollowInputRes")&&
+                           (!fg!.NrConfig(nrHost,x.Key,null,out float value)||value!=x.Saved))
+                            throw new IOException("工作分辨率配置已变更，请重新读取");
+                }
                 bool restart=nrSettings.Any(x=>x.Dirty&&!x.Live);
                 foreach(var x in nrSettings.Where(x=>x.Dirty))
                     if(!fg!.NrApply(nrReadProvider,nrHost,x))throw new IOException(x.Label.Name+" 写入失败，请重新读取");
