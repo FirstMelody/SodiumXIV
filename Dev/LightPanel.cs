@@ -10,6 +10,8 @@ public sealed partial class Plugin
     private LightLook? lightLook;
     private LightLink? lightLink;
     private string lightPath="",lightMessage="",lightSaveError="";
+    private string lightClipboardMessage="";
+    private Dictionary<string,float>? lightClipboardUndo;
     private bool lightChanged=true,lightVerified,lightUnloaded;
     private int lightInstalled,lightCheckPlugins=1,lightSlot;
     private long lightSaveAt,lightPoll,lightStatusAt,lightWindow;
@@ -167,6 +169,31 @@ public sealed partial class Plugin
         if(ImGui.Button("轻量##lw")){look.Style(1);EditLook();}
         ImGui.SameLine();
         if(ImGui.Button("人像##lw")){look.Style(2);EditLook();}
+        ImGui.SameLine();
+        if(ImGui.Button("导出配置##lwBasic")){
+            try{ImGui.SetClipboardText(look.Export());lightClipboardMessage="已复制简版光照配置";}
+            catch(Exception){lightClipboardMessage="导出失败";}
+        }
+        ImGui.SameLine();
+        if(ImGui.Button("导入配置##lwBasic")){
+            try{
+                var old=look.Current;
+                look.Import(ImGui.GetClipboardText()??"");
+                lightClipboardUndo=old;
+                EditLook();
+                lightClipboardMessage="已导入简版光照配置";
+            }catch(Exception){lightClipboardMessage="简版光照配置无效";}
+        }
+        if(lightClipboardUndo!=null){
+            ImGui.SameLine();
+            if(ImGui.Button("撤销导入##lwBasic")){
+                look.Apply(lightClipboardUndo);
+                lightClipboardUndo=null;
+                lightClipboardMessage="";
+                EditLook();
+            }
+        }
+        if(lightClipboardMessage!="")ImGui.TextDisabled(lightClipboardMessage);
         ImGui.SetNextItemWidth(8*Em);
         if(ImGui.BeginCombo("##lwSlots",$"预设槽 {lightSlot+1}")){
             for(int i=0;i<3;i++)if(ImGui.Selectable($"预设槽 {i+1}"+(look.Slots[i]==null?"（空）":""),i==lightSlot))lightSlot=i;

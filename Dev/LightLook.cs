@@ -64,6 +64,19 @@ internal sealed class LightLook
     public Dictionary<string,float> Current {get;set;}=new();
     public Dictionary<string,float>?[] Slots {get;set;}=new Dictionary<string,float>?[3];
 
+    private const string ClipboardPrefix="SodiumXIV.LightLook/1:";
+    internal string Export()=>ClipboardPrefix+JsonSerializer.Serialize(Current);
+    internal void Import(string text){
+        text=text.Trim();
+        if(text.Length>1024*1024 || !text.StartsWith(ClipboardPrefix,StringComparison.Ordinal))
+            throw new InvalidDataException();
+        var values=JsonSerializer.Deserialize<Dictionary<string,float>>(text.AsSpan(ClipboardPrefix.Length))
+            ??throw new InvalidDataException();
+        if(values.Count!=All.Length || All.Any(s=>!values.TryGetValue(s.Key,out var v) ||
+            !float.IsFinite(v)||v!=s.Clamp(v)))throw new InvalidDataException();
+        Apply(values);
+    }
+
     internal void Apply(Dictionary<string,float> values){
         Current=All.ToDictionary(x=>x.Key,x=>x.Clamp(values.GetValueOrDefault(x.Key,x.Default)));
         foreach(var s in All.Where(x=>x.Kind=='T'&&Current[x.Key]>0))Exclusive(s);

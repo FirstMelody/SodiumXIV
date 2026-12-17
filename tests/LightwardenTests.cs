@@ -26,6 +26,15 @@ internal static class LightwardenTests
             string path=Path.Combine(temp.FullName,"LightLook.json");
             var look=LightLook.Load(path);
             look.Style(2);
+            var share=look.Export();
+            var imported=LightLook.Load(path);
+            imported.Import(share);
+            if(imported.Export()!=share)throw new Exception("basic LW clipboard");
+            foreach(string invalid in new[]{"[SodiumNR]\nNRStyle=1","SodiumXIV.LightLook/1:{}"}){
+                try {imported.Import(invalid);throw new Exception("bad basic LW accepted");}
+                catch(InvalidDataException){}
+                if(imported.Export()!=share)throw new Exception("basic LW partial import");
+            }
             var bloom=LightLook.All.Single(x=>x.Key=="Bloom.LW_ConvBloom");
             look.Set(bloom,1);
             if(look.Current["Bloom.LW_ConvBloom_Light"]!=0)throw new Exception("double bloom");

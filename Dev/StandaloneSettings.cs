@@ -8,6 +8,8 @@ public sealed partial class Plugin
     private long nextStandaloneCheck,nextNrRead;
     private SodiumNR.Status snapshot;
     private SodiumNR.Config? pendingNr;
+    private SodiumNR.Config? nrRouteDraft;
+    private SodiumNR.Config DisplayRoute=>nrRouteDraft??pendingNr??snapshot.Desired;
     private float workScale;
     private bool editingScale;
     private int nrModelState;
@@ -57,6 +59,7 @@ public sealed partial class Plugin
             nrModelState=0;
             requestedSwitch=null;
             pendingNr=null;
+            nrRouteDraft=null;
             editingScale=false;
             nrSettings.Clear();
             nrMessage="";
@@ -156,6 +159,61 @@ public sealed partial class Plugin
         }catch(Exception e){Write("NR 权重槽位 · "+e.Message);nrMessage="权重槽位读写失败";}
     }
 
+    private void DrawNrSharing()
+    {
+        bool extended=(snapshot.Capabilities&32)!=0;
+        if(ImGui.SmallButton("RenoDX 经典")){
+            var model=new FileInfo(Path.Combine(NrRoot,NrInstaller.Model));
+            bool native=model.Exists && model.Length==NrInstaller.Native.Size;
+            var classic=NrPreset.Classic(native);
+            if(classic.Keys.Any(key=>!NrPreset.Routing(key)&&!nrSettings.Exists(x=>x.Key==key)))
+                nrMessage="请更新 SodiumNR 运行库";
+            else StageNrPreset(classic,true);
+        }
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("模拟 RenoDX 3.0.8 · 重置画质和权重 · 超分后 100% 推理");
+        ImGui.SameLine();
+        if(ImGui.SmallButton("导出配置##nr")){
+            try{
+                var c=DisplayRoute;
+                var fields=nrSettings.Select(x=>(x.Key,x.Edit))
+                    .Append(("NRHookPoint",(float)c.Before)).Append(("NRFollowInputRes",(float)c.Follow))
+                    .Append(("NRResolutionScale",c.Scale));
+                ImGui.SetClipboardText(NrPreset.Export(fields));
+                nrMessage="NR 配置已复制";
+            }catch(Exception){nrMessage="剪贴板不可用";}
+        }
+        ImGui.SameLine();
+        if(ImGui.SmallButton("导入配置##nr")){
+            try{
+                var allowed=nrSettings.Select(x=>(x.Key,x.Low,x.High,x.Kind!=0))
+                    .Append(("NRHookPoint",0f,extended?2f:1f,true))
+                    .Append(("NRFollowInputRes",0f,1f,true))
+                    .Append(("NRResolutionScale",extended ? .33f : .5f,1f,false));
+                var values=NrPreset.Parse(ImGui.GetClipboardText()??"",allowed);
+                if(values.Count==0)nrMessage="未找到 NR 配置";
+                else StageNrPreset(values,false);
+            }catch(Exception){nrMessage="NR 配置无效，未导入";}
+        }
+    }
+
+    private void StageNrPreset(Dictionary<string,float> values,bool classic)
+    {
+        foreach(var row in nrSettings){
+            if(values.TryGetValue(row.Key,out float v))row.Edit=v;
+            else if(classic && row.Key is not ("NRCostMeter" or "NRGpuTimers" or "NRModelArchetype"))
+                row.Edit=row.Stock;
+        }
+        if(values.TryGetValue("NRHookPoint",out float order)){
+            var c=pendingNr??snapshot.Desired;
+            c.Before=(uint)order;
+            c.Follow=(uint)values["NRFollowInputRes"];
+            c.Scale=values["NRResolutionScale"];
+            nrRouteDraft=c;
+            editingScale=false;
+        }
+        nrMessage=classic?"RenoDX 经典 · 等待应用":"NR 配置已读取";
+    }
+
     private void DrawStandalone(FrameGeneration gen,StandaloneBridge bridge)
     {
         DrawStandaloneSwitch();
@@ -167,7 +225,7 @@ public sealed partial class Plugin
         else if(snapshot.Running==0)ImGui.TextColored(Subtle,"等待游戏 DLSS 输入");
         else
         {
-            var c=pendingNr??snapshot.Desired;
+            var c=DisplayRoute;
             bool changed=false;
             int order=(int)c.Before;
             bool extended=(snapshot.Capabilities&32)!=0;
@@ -194,7 +252,10 @@ public sealed partial class Plugin
                 ImGui.TextUnformatted($"{workScale:F1}%");
             }
             else editingScale=false;
-            if(changed){pendingNr=c;nextNrRead=0;}
+            if(changed){
+                if(nrRouteDraft.HasValue)nrRouteDraft=c;
+                else {pendingNr=c;nextNrRead=0;}
+            }
             if(pendingNr.HasValue || snapshot.Requested!=snapshot.Committed)
                 ImGui.TextColored(Subtle,"等待下一帧应用");
             else if(snapshot.Applied.Enabled==0)ImGui.TextColored(Subtle,"神经渲染已关闭");
@@ -213,18 +274,7 @@ public sealed partial class Plugin
             // response and gain controls by their localized labels.
             nrDisplay=nrSettings.OrderBy(x=>x.Model?x.Label.Order+1:0).ToArray();
         }
-        if(ImGui.SmallButton("复制画质参数")){
-            ImGui.SetClipboardText("[RenoDX.DLSS5]\n"+string.Join("\n",nrSettings.Select(x=>FormattableString.Invariant($"{x.Key}={x.Edit:R}"))));
-            nrMessage="画质参数已复制";
-        }
-        ImGui.SameLine();
-        if(ImGui.SmallButton("粘贴画质参数")){
-            try{
-                var values=NrPreset.Parse(ImGui.GetClipboardText()??"",nrSettings.Select(x=>(x.Key,x.Low,x.High,x.Kind!=0)));
-                foreach(var row in nrSettings)if(values.TryGetValue(row.Key,out var v))row.Edit=v;
-                nrMessage=values.Count==0?"未找到匹配参数":$"已读取 {values.Count} 项，等待应用";
-            }catch(Exception e){Write("NR 导入 · "+e.Message);nrMessage="参数无效，未导入";}
-        }
+        DrawNrSharing();
         var modelLow=nrSettings.Find(x=>x.Key=="NRModelSliderMin");
         var modelHigh=nrSettings.Find(x=>x.Key=="NRModelSliderMax");
         string group="";
@@ -239,7 +289,7 @@ public sealed partial class Plugin
                 if(nrFollow[number]?.Edit==1 && key[7..] is not ("Intensity" or "Transfer" or "Color" or "FollowPass1"))continue;
             }
             if(key=="NRChainedHistory" && passes==1)continue;
-            if(key.StartsWith("NRPresent",StringComparison.Ordinal) && (pendingNr??snapshot.Desired).Before!=2)continue;
+            if(key.StartsWith("NRPresent",StringComparison.Ordinal) && DisplayRoute.Before!=2)continue;
             var next=x.Key switch {
                 "NRDepthMode" or "NRMVecScaleX" or "NRMVecScaleY"=>"深度与运动矢量",
                 "NRFeedMode" or "NRNormGovernor" or "NRNormCutAware" or "NRNormAttackStops" or

@@ -73,7 +73,7 @@ def limit_read(m):
     matched.add(key)
     return 'sodiumBudget.'+rules[key]
 
-integration=['Panel.cs','LightBudget.cs','Performance.cs','RestoringHook.cs']
+integration=['Panel.cs','LightBudget.cs','Performance.cs','RestoringHook.cs','Clipboard.cs']
 for p in src.glob('*.cs'):
     if p.name in integration:continue
     s=p.read_text(encoding='utf-8-sig')
@@ -148,7 +148,21 @@ for p in src.glob('*.cs'):
         s=s.replace('private void Open() => window.IsOpen = true;', 'private void Open() => PanelRequest?.Invoke();')
         s=s.replace('loaded = false;\n        try { hexPicker.Dispose();', 'loaded = false;\n        UnloadStep("UI", RestoreUi);\n        try { hexPicker.Dispose();')
         s=s.replace('ImGui.BeginTabBar("LightwardenTabs")','ImGui.BeginTabBar("LightwardenTabs", ImGuiTabBarFlags.FittingPolicyScroll)')
+    if p.name=='PresetCore.cs':
+        # Optional metadata, ignored by unmodified LWPRESET1 readers.
+        s=s.replace('public JObject? Zones;', 'public bool FromClipboard;\n    public JObject? SodiumPerformance;\n    public JObject? Zones;')
+        s=s.replace('if (p.Zones != null) o["zoneEdits"]', 'if (p.SodiumPerformance != null) o["sodiumPerformance"] = p.SodiumPerformance;\n        if (p.Zones != null) o["zoneEdits"]')
+        s=s.replace('p.Zones = Obj(o, "zoneEdits", false);','p.SodiumPerformance = Obj(o, "sodiumPerformance", false);\n        p.Zones = Obj(o, "zoneEdits", false);')
     if p.name=='PresetPlugin.cs':
+        for anchor, replacement in [
+            ('        if (p.presetMsg.Length > 0)', '        p.DrawClipboard();\n        if (p.presetMsg.Length > 0)'),
+            ('        var fxAll = PresetFxCapture(false);\n        if (fxAll != null) o["reshade"]',
+             '        if (presetPlan?.Preset is { FromClipboard:true, SodiumPerformance:not null }) o["sodiumPerformance"] = BudgetSnapshot();\n        var fxAll = PresetFxCapture(false);\n        if (fxAll != null) o["reshade"]'),
+            ('                var q = plan.Preset;', '                var q = plan.Preset;\n                DrawClipboardBudget(q);'),
+            ('            presetHash = "";\n            presetHasUndoTick', '            CommitClipboard(p);\n            presetHash = "";\n            presetHasUndoTick')
+        ]:
+            if s.count(anchor)!=1:raise RuntimeError('Lightwarden preset integration changed: '+anchor)
+            s=s.replace(anchor,replacement)
         s=re.sub(r'^        (?:var desc = p\.PresetFind|if \(desc\.Length > 0\) \{ ImGui\.PushTextWrapPos).*\n','',s,flags=re.M)
         s=s.replace('PluginInterface.GetPluginConfigDirectory()', 'PanelDirectory')
         s=s.replace('"Loaded: none."','"未载入预设"').replace('"Loaded: "', '"当前预设 · "')

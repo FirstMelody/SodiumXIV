@@ -10,6 +10,24 @@ static void Check(bool ok,string reason)
     (string,float,float,bool)[] keys=[("NRSkinStructure",-1,2,false),("NRMVecScaleX",-2,2,false),("NRDepthMode",0,2,true)];
     var sample=NrPreset.Parse("[RenoDX.DLSS5]\nNRSkinStructure=1.04\nNRMVecScaleX=0.746\nNRRuntimePath=bad.dll\n[Other]\nNRMVecScaleX=0",keys);
     Check(sample.Count==2 && sample["NRSkinStructure"]==1.04f && sample["NRMVecScaleX"]==.746f,"NR imports");
+    (string,float,float,bool)[] bounds=[("NRPreset",0,3,true),("NRStyle",0,2,true),("NRCodecMode",0,5,true),
+        ("NRSourceEncoding",0,5,true),("NRLinearUnitNits",0,10000,false),("NRPaperWhiteScale",.005f,16,false),
+        ("NRNeuralFloorGuard",0,1,true),("NRDisplayPedestal",0,3,true),("NRHookPoint",0,2,true),
+        ("NRFollowInputRes",0,1,true),("NRResolutionScale",.33f,1,false)];
+    foreach(bool native in new[]{true,false}){
+        var preset=NrPreset.Classic(native);
+        var values=NrPreset.Parse(NrPreset.Export(preset.Select(x=>(x.Key,x.Value))),bounds);
+        Check(values.Count==bounds.Length && values["NRPreset"]==(native?0:1) && values["NRStyle"]==0 &&
+            values["NRCodecMode"]==0 && values["NRSourceEncoding"]==2 && values["NRLinearUnitNits"]==80 &&
+            values["NRPaperWhiteScale"]==1 && values["NRNeuralFloorGuard"]==0 && values["NRDisplayPedestal"]==3 &&
+            values["NRHookPoint"]==0 && values["NRFollowInputRes"]==0 && values["NRResolutionScale"]==1,"classic");
+    }
+    Check(NrPreset.Parse("LWPRESET1:abc",bounds).Count==0,"reject LW in NR");
+    Check(NrPreset.Parse("[RenoDX.DLSS5]\nNRHookPoint=2\nNRStyle=1",bounds).Count==1,"foreign route");
+    foreach(var bad in new[]{"NRHookPoint=1","NRStyle=1\nNRStyle=2","NRHookPoint=3\nNRFollowInputRes=0\nNRResolutionScale=1"}){
+        try{NrPreset.Parse("[SodiumNR]\n"+bad,bounds);throw new Exception("invalid routing accepted");}
+        catch(InvalidDataException){}
+    }
     foreach(var bad in new[]{"NRDepthMode=1.2","NRMVecScaleX=NaN","NRSkinStructure=3"}){
         try {NrPreset.Parse("[SodiumNR]\nNRDepthMode=1\n"+bad,keys);throw new Exception("NR invalid preset accepted");}
         catch(InvalidDataException){}

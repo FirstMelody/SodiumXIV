@@ -51,6 +51,32 @@ if(args.Length==3)HookCheck.Run(assembly,lib,args[2]);
 var panel=assembly.GetType("Lightwarden.Plugin",true)!;
 var zh=assembly.GetType("Lightwarden.Zh",true)!;
 const BindingFlags flags=BindingFlags.Static|BindingFlags.NonPublic;
+{
+    var readClip=panel.GetMethod("ReadClipboardPreset",flags)!;
+    var core=assembly.GetType("Lightwarden.PresetCore",true)!;
+    var encode=core.GetMethod("ToText")!;
+    var json=core.GetMethod("ToJson")!;
+    const string sample="""
+    {"lightwardenPreset":1,"settings":{},"performance":true,
+     "thisMachine":{"CharaBudget":4,"GameOwnKey":118,"RecordingPath":"test"},
+     "sodiumPerformance":{"mode":3,"target":55},"reshade":{"machine":{"test":1},"techniques":{}}}
+    """;
+    var parsed=readClip.Invoke(null,[sample])!;
+    string share=(string)encode.Invoke(null,[parsed])!;
+    Check(share.StartsWith("LWPRESET1:"),"native LW format");
+    var restored=readClip.Invoke(null,[share])!;
+    string saved=(string)json.Invoke(null,[restored,false])!;
+    using var document=JsonDocument.Parse(saved);
+    var data=document.RootElement;
+    Check(!saved.Contains("GameOwnKey")&&!saved.Contains("RecordingPath")&&!saved.Contains("machine")&&
+        data.GetProperty("thisMachine").GetProperty("CharaBudget").GetInt32()==4&&
+        data.GetProperty("sodiumPerformance").GetProperty("target").GetInt32()==55,"LW shared fields");
+    foreach(var bad in new[]{"[SodiumNR]\nNRStyle=1","LWPRESET1:!!!",sample.Replace("55","999"),sample.Replace("\"mode\":3","\"mode\":4")}){
+        try{readClip.Invoke(null,[bad]);throw new Exception("invalid LW accepted");}
+        catch(TargetInvocationException e) when(e.InnerException is InvalidDataException || e.InnerException?.GetType().Name=="PresetException"){}
+    }
+    Console.WriteLine("PASS LW clipboard roundtrip, performance, privacy, invalid and foreign data");
+}
 var label=zh.GetMethod("Label",flags)!.CreateDelegate<Func<string,string>>();
 if(!label("Enable Lightwarden##on").StartsWith("启用光照与后期###")||label("##hidden")!="##hidden")throw new Exception("labels");
 var root=Directory.CreateTempSubdirectory();

@@ -363,7 +363,7 @@ public sealed partial class Plugin
 
     private void DrawNrFooter(){
         ImGui.Separator();
-        bool dirty=nrSettings.Exists(x=>x.Dirty)||NrDlssDirty;
+        bool dirty=nrSettings.Exists(x=>x.Dirty)||NrDlssDirty||nrRouteDraft.HasValue;
         if(Primary("应用修改",6)&&dirty){
             try{
                 if(nrSettings.Any(x=>x.Dirty&&!x.Valid))throw new IOException("请先修正无效数值");
@@ -377,6 +377,12 @@ public sealed partial class Plugin
                 bool restart=nrSettings.Any(x=>x.Dirty&&!x.Live);
                 if(standalone!=null && nrSettings.Exists(x=>x.Dirty) && !standalone.Settings(nrSettings,true))
                     throw new IOException("NR 正忙，请再次应用");
+                if(standalone!=null && nrRouteDraft is {} route){
+                    route.Enabled=(pendingNr??snapshot.Desired).Enabled;
+                    pendingNr=route;
+                    nrRouteDraft=null;
+                    nextNrRead=0;
+                }
                 if(standalone==null)foreach(var x in nrSettings.Where(x=>x.Dirty))
                     if(!fg!.NrApply(nrReadProvider,nrHost,x))throw new IOException(x.Label.Name+" 写入失败，请重新读取");
                 if(NrDlssDirty){applyQuality=applyNrDlss=true;qualityInfo="";}
@@ -385,6 +391,8 @@ public sealed partial class Plugin
         }
         ImGui.SameLine();
         if(ImGui.Button("撤销编辑")){
+            nrRouteDraft=null;
+            editingScale=false;
             foreach(var x in nrSettings)x.Edit=x.Saved;
             if(nrRouted){
                 mode=Math.Max(0,Array.IndexOf(Modes,quality.Mode));
@@ -396,7 +404,15 @@ public sealed partial class Plugin
         }
         ImGui.SameLine();
         if(standalone!=null){
-            if(ImGui.Button("恢复 NR 默认"))foreach(var x in nrSettings)x.Edit=x.Stock;
+            if(ImGui.Button("恢复 NR 默认")){
+                foreach(var x in nrSettings)x.Edit=x.Stock;
+                var c=pendingNr??snapshot.Desired;
+                c.Before=c.Follow=1;
+                c.Scale=1;
+                nrRouteDraft=c;
+                editingScale=false;
+                nrMessage="";
+            }
             ImGui.SameLine();
             if(ImGui.Button("重置历史"))dlss?.RequestHistoryReset("SodiumNR");
             ImGui.TextColored(dirty?Warn:Subtle,dirty?"有修改待应用  "+nrMessage:nrMessage);
