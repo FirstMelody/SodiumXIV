@@ -278,6 +278,7 @@ public sealed partial class Plugin
     private void DisposeQuality()
     {
         var cleanup=new Teardown(log.Warn);
+        if(fg!=null)fg.NrPresent=null;
         cleanup.Release(standalone);
         standalone=null;
         nrRouted=false;

@@ -15,7 +15,8 @@ internal sealed class NrSetting(string key,float value,float low,float high,uint
     internal bool Dirty=>Edit!=Saved;
     internal bool Valid=>float.IsFinite(Edit)&&Edit>=Low&&Edit<=High&&(Kind is 0 or 3 or 4||Edit==MathF.Truncate(Edit));
     internal readonly (string Group,string Name,int Order) Label=NrLabels.All.GetValueOrDefault(key,("其他参数","未识别参数",int.MaxValue));
-    internal bool Model=>Live && Key.StartsWith("NRModel",StringComparison.Ordinal);
+    internal bool Model=>Live && Key.StartsWith("NRModel",StringComparison.Ordinal)
+        && Key is not ("NRModelSliderMin" or "NRModelSliderMax" or "NRModelArchetype");
     internal string Effect=>Kind==3?"只读":Model?"重载":Live?"即时":"重启";
     internal static bool StageOrder(NrSetting order,NrSetting ratio,NrSetting follow,int next){
         if(next is <0 or >2||order.Kind==3||next<order.Low||next>order.High)return false;
@@ -28,7 +29,7 @@ internal sealed class NrSetting(string key,float value,float low,float high,uint
     }
     internal static NrSetting Startup(string k,float v){
         (float min,float max,uint kind)=k switch {
-            "NRResolutionScale"=>(.5f,1f,0u),
+            "NRResolutionScale"=>(.33f,1f,0u),
             "NRPasses"=>(1,4,1u),
             "NRHookPoint"=>(0,2,1u),
             "NRToggleKey" or "NRScreenshotKey" or "NRShotKey"=>(0,255,1u),
@@ -41,7 +42,8 @@ internal sealed class NrSetting(string key,float value,float low,float high,uint
             "NRPresentNonBlocking" or "NRPresentSdrBlackCorrection" or "NRPresentUICorrection" or
             "NRNeuralFloorGuard" or "NRSkinIndependent" or "NRStyleHighlightGuard" or "NRUICorrection"=>(0,1,2u),
             _ when k.StartsWith("NRPass") && (k.EndsWith("AutoMask")||k.EndsWith("FollowPass1")||k.EndsWith("UICorrection"))=>(0,1,2u),
-            _ when k.StartsWith("NRPass") && k.EndsWith("Skin")=>(-1,1,0u),
+            "NRSkinStructure"=>(-1,2,0u),
+            _ when k.StartsWith("NRPass") && k.EndsWith("Skin")=>(-1,2,0u),
             _ when k.StartsWith("NRPass") && !k.EndsWith("Style")=>(0,1,0u),
             // No published slider bounds. Keep unknown keys and lifetime controls read-only.
             "NRCodecMode" or "NRDepthMode" or "NRFeedMode" or "NRNormGovernor" or
@@ -325,7 +327,7 @@ public sealed partial class Plugin
         return changed;
     }
 
-    private static void DrawNrRow(NrSetting x){
+    private static void DrawNrRow(NrSetting x,float? low=null,float? high=null){
         ImGui.PushID(x.Key);
         try{
             ImGui.AlignTextToFramePadding();
@@ -350,7 +352,7 @@ public sealed partial class Plugin
                 if(x.Key=="NRResolutionScale"){
                     float percent=x.Edit*100;
                     if(ValueSlider("##value",ref percent,x.Low*100,x.High*100,$"{percent:F1}%",width))x.Edit=percent/100;
-                }else ValueSlider("##value",ref x.Edit,x.Low,x.High,$"{x.Edit:F3}",width);
+                }else ValueSlider("##value",ref x.Edit,low??x.Low,high??x.High,$"{x.Edit:F3}",width);
             }else if(x.Kind>=4)ImGui.InputFloat("##raw",ref x.Edit,0,0,"%.5g");
             else ImGui.TextUnformatted(x.Saved.ToString("G"));
             ImGui.SameLine(right);

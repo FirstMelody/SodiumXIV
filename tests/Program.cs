@@ -6,6 +6,17 @@ static void Check(bool ok,string reason)
     if(!ok)throw new InvalidOperationException(reason);
 }
 
+{
+    (string,float,float,bool)[] keys=[("NRSkinStructure",-1,2,false),("NRMVecScaleX",-2,2,false),("NRDepthMode",0,2,true)];
+    var sample=NrPreset.Parse("[RenoDX.DLSS5]\nNRSkinStructure=1.04\nNRMVecScaleX=0.746\nNRRuntimePath=bad.dll\n[Other]\nNRMVecScaleX=0",keys);
+    Check(sample.Count==2 && sample["NRSkinStructure"]==1.04f && sample["NRMVecScaleX"]==.746f,"NR imports");
+    foreach(var bad in new[]{"NRDepthMode=1.2","NRMVecScaleX=NaN","NRSkinStructure=3"}){
+        try {NrPreset.Parse("[SodiumNR]\nNRDepthMode=1\n"+bad,keys);throw new Exception("NR invalid preset accepted");}
+        catch(InvalidDataException){}
+    }
+    Console.WriteLine("PASS NR preset ranges and section isolation");
+}
+
 for(int reload=0;reload<32;reload++){
     var nrRecovery=new NrCreateRecovery();
     nrRecovery.Created(10);

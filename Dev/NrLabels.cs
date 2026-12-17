@@ -154,6 +154,31 @@ internal static class NrLabels
         Add("NROfflinePasses","离线推理遍数");
         Add("NRShutdownQuiesce","退出时等待任务结束");
         Add("NRWorksetFreePolicy","工作集释放策略");
+        group="调色图层";
+        Add("NRLayerExposure","曝光（档）");
+        Add("NRLayerExposureStage","曝光（档）位置");
+        Add("NRLayerTemperature","色温");
+        Add("NRLayerTemperatureStage","色温位置");
+        Add("NRLayerTint","色调");
+        Add("NRLayerTintStage","色调位置");
+        Add("NRLayerContrast","对比度");
+        Add("NRLayerContrastStage","对比度位置");
+        Add("NRLayerHighlights","高光");
+        Add("NRLayerHighlightsStage","高光位置");
+        Add("NRLayerShadows","阴影");
+        Add("NRLayerShadowsStage","阴影位置");
+        Add("NRLayerWhites","白色");
+        Add("NRLayerWhitesStage","白色位置");
+        Add("NRLayerBlacks","黑色");
+        Add("NRLayerBlacksStage","黑色位置");
+        Add("NRLayerVibrance","自然饱和度");
+        Add("NRLayerVibranceStage","自然饱和度位置");
+        Add("NRLayerSaturation","饱和度");
+        Add("NRLayerSaturationStage","饱和度位置");
+        group="模型预设";
+        Add("NRModelSliderMin","滑块下限");
+        Add("NRModelSliderMax","滑块上限");
+        Add("NRModelArchetype","权重槽位");
         return labels;
     }
 }

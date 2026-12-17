@@ -8,6 +8,7 @@ namespace FramePerfect;
 internal sealed unsafe class SodiumNRHost
 {
     private nint module;
+    private readonly delegate* unmanaged<nint,nint,int> presentGame;
     private readonly delegate* unmanaged<int> frame,beginEvaluation,modelState;
     private readonly SodiumNR.Api* control;
     private readonly delegate* unmanaged<nint,nint,nint,nint,nint,uint> evaluate;
@@ -39,6 +40,8 @@ internal sealed unsafe class SodiumNRHost
                 ?(delegate* unmanaged<int>)check:frame;
             if(NativeLibrary.TryGetExport(module,"SodiumNR_ModelState",out var read))
                 modelState=(delegate* unmanaged<int>)read;
+            if(NativeLibrary.TryGetExport(module,"SodiumNR_PresentGame",out var present))
+                presentGame=(delegate* unmanaged<nint,nint,int>)present;
             control=SodiumNR.Bind(Export("GetApi"));
             evaluate=(delegate* unmanaged<nint,nint,nint,nint,nint,uint>)Export("Evaluate");
             foreach (var name in new[]{"Start","Stop","Probe","Created","Releasing",
@@ -96,7 +99,7 @@ internal sealed unsafe class SodiumNRHost
             if(!started || !NativeLibrary.TryGetExport(module,"SodiumNR_SettingsV1",out var ptr))return false;
             var api=(delegate* unmanaged<Row*,uint,uint,int>)ptr;
             int count=api(null,0,0);
-            if(count is <1 or >128 || (write && items.Count!=count))return false;
+            if(count is <1 or >192 || (write && items.Count!=count))return false;
             Row* rows=stackalloc Row[count];
             if(api(rows,(uint)count,0)!=count)return false;
             for(int i=0;i<count;i++)
@@ -143,6 +146,12 @@ internal sealed unsafe class SodiumNRHost
     {
         lock(gate) return started && forwarding==0 ?
             ((delegate* unmanaged<uint,uint,uint>)Export("BackgroundDelay"))(studio?1u:0u,fg?1u:0u):0;
+    }
+    internal void PresentGame(nint swap)
+    {
+        if(presentGame==null || !Monitor.TryEnter(gate))return;
+        try { if(started && forwarding==0)presentGame(swap,0); }
+        finally {Monitor.Exit(gate);}
     }
     internal bool Present(Surface frame)
     {

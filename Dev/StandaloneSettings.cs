@@ -23,6 +23,7 @@ public sealed partial class Plugin
             srWait="";
             if(standalone!=null)
             {
+                if(fg!=null)fg.NrPresent=null;
                 standalone.Dispose();
                 standalone=null;
                 nrProvider=0;
@@ -103,6 +104,7 @@ public sealed partial class Plugin
         }
         if(pendingNr!=null)dlss?.RequestHistoryReset("SodiumNR settings");
         snapshot=updated;
+        if(fg!=null)fg.NrPresent=snapshot.Desired is {Enabled:1,Before:2} ? bridge : null;
         if(visible && page==0 && snapshot.Desired.Enabled!=0){
             int state=bridge.ModelState();
             if(state!=-2)nrModelState=state;
@@ -125,6 +127,35 @@ public sealed partial class Plugin
         if(standalone!.Failure.Length!=0)ImGui.TextColored(Warn,standalone.Failure);
     }
 
+    private void DrawModelSlot(NrSetting slot)
+    {
+        int index=(int)slot.Edit-1;
+        Choice("权重槽位",["1","2","3","4","5","6","7","8"],ref index);
+        slot.Edit=index+1;
+        var save=ImGui.Button("保存权重");
+        ImGui.SameLine();
+        var load=ImGui.Button("读取权重");
+        if(!save && !load)return;
+        try{
+            var path=Path.Combine(qualityDir,"SodiumNR",$"Model-{index+1}.json");
+            var axes=nrSettings.Where(x=>x.Model).ToArray();
+            if(axes.Length!=31)throw new InvalidDataException("权重参数不完整");
+            if(save){
+                if(axes.Any(x=>!x.Valid))throw new InvalidDataException("权重数值无效");
+                File.WriteAllText(path+".tmp",System.Text.Json.JsonSerializer.Serialize(axes.ToDictionary(x=>x.Key,x=>x.Edit)));
+                File.Move(path+".tmp",path,true);
+                nrMessage="权重已保存";
+            }else{
+                if(!File.Exists(path)){nrMessage="空槽位";return;}
+                var values=System.Text.Json.JsonSerializer.Deserialize<Dictionary<string,float>>(File.ReadAllText(path));
+                if(values?.Count!=axes.Length || axes.Any(x=>!values.TryGetValue(x.Key,out float v) ||
+                    !float.IsFinite(v) || v<x.Low || v>x.High))throw new InvalidDataException("权重文件无效");
+                foreach(var axis in axes)axis.Edit=values[axis.Key];
+                nrMessage="已读取权重，等待应用";
+            }
+        }catch(Exception e){Write("NR 权重槽位 · "+e.Message);nrMessage="权重槽位读写失败";}
+    }
+
     private void DrawStandalone(FrameGeneration gen,StandaloneBridge bridge)
     {
         DrawStandaloneSwitch();
@@ -139,7 +170,8 @@ public sealed partial class Plugin
             var c=pendingNr??snapshot.Desired;
             bool changed=false;
             int order=(int)c.Before;
-            Choice("处理顺序",["先超分，再 NR","先 NR，再超分"],ref order);
+            bool extended=(snapshot.Capabilities&32)!=0;
+            Choice("处理顺序",extended?["先超分，再 NR","先 NR，再超分","最终呈现（含 UI）"]:["先超分，再 NR","先 NR，再超分"],ref order);
             int follow=(int)c.Follow;
             Choice("推理尺寸",["固定比例","跟随游戏输入"],ref follow);
             changed|=order!=c.Before || follow!=c.Follow;
@@ -150,12 +182,12 @@ public sealed partial class Plugin
                 if(!editingScale)workScale=c.Scale*100;
                 Row("推理比例");
                 ImGui.SetNextItemWidth(Space-Em*4.75f);
-                if(ImGui.SliderFloat("##nrScale",ref workScale,50,100,"",ImGuiSliderFlags.AlwaysClamp))
+                if(ImGui.SliderFloat("##nrScale",ref workScale,extended?33:50,100,"",ImGuiSliderFlags.AlwaysClamp))
                     editingScale=true;
                 if(ImGui.IsItemDeactivatedAfterEdit())
                 {
                     editingScale=false;
-                    c.Scale=Math.Clamp(workScale/100,.5f,1f);
+                    c.Scale=Math.Clamp(workScale/100,extended ? .33f : .5f,1f);
                     changed=true;
                 }
                 ImGui.SameLine(0,.5f*Em);
@@ -181,6 +213,20 @@ public sealed partial class Plugin
             // response and gain controls by their localized labels.
             nrDisplay=nrSettings.OrderBy(x=>x.Model?x.Label.Order+1:0).ToArray();
         }
+        if(ImGui.SmallButton("复制画质参数")){
+            ImGui.SetClipboardText("[RenoDX.DLSS5]\n"+string.Join("\n",nrSettings.Select(x=>FormattableString.Invariant($"{x.Key}={x.Edit:R}"))));
+            nrMessage="画质参数已复制";
+        }
+        ImGui.SameLine();
+        if(ImGui.SmallButton("粘贴画质参数")){
+            try{
+                var values=NrPreset.Parse(ImGui.GetClipboardText()??"",nrSettings.Select(x=>(x.Key,x.Low,x.High,x.Kind!=0)));
+                foreach(var row in nrSettings)if(values.TryGetValue(row.Key,out var v))row.Edit=v;
+                nrMessage=values.Count==0?"未找到匹配参数":$"已读取 {values.Count} 项，等待应用";
+            }catch(Exception e){Write("NR 导入 · "+e.Message);nrMessage="参数无效，未导入";}
+        }
+        var modelLow=nrSettings.Find(x=>x.Key=="NRModelSliderMin");
+        var modelHigh=nrSettings.Find(x=>x.Key=="NRModelSliderMax");
         string group="";
         int passes=(int)(nrPasses?.Edit??1);
         foreach(var x in nrDisplay)
@@ -193,7 +239,11 @@ public sealed partial class Plugin
                 if(nrFollow[number]?.Edit==1 && key[7..] is not ("Intensity" or "Transfer" or "Color" or "FollowPass1"))continue;
             }
             if(key=="NRChainedHistory" && passes==1)continue;
+            if(key.StartsWith("NRPresent",StringComparison.Ordinal) && (pendingNr??snapshot.Desired).Before!=2)continue;
             var next=x.Key switch {
+                "NRDepthMode" or "NRMVecScaleX" or "NRMVecScaleY"=>"深度与运动矢量",
+                "NRFeedMode" or "NRNormGovernor" or "NRNormCutAware" or "NRNormAttackStops" or
+                "NRNormReleaseStops" or "NRNormSlewStops" or "NRProxyAnchor" or "NRLinearUnitNits"=>"亮度与归一化",
                 "NRPasses" or "NRChainedHistory"=>"多遍推理  ·  Multi Pass",
                 "NRIntensity" or "NRPreset" or "NRStyle"=>"模型与强度",
                 "NRTransferMode" or "NRTransferStrength" or "NRColorStrength" or "NRChromaClamp" or
@@ -217,6 +267,10 @@ public sealed partial class Plugin
             try{
                 string[]? choices=x.Key switch {
                     "NRStyle" or "NRPass2Style" or "NRPass3Style" or "NRPass4Style"=>["运行库自动","自然","电影"],
+                    "NRDepthMode"=>["跟随游戏","正向深度","反向深度"],
+                    "NRFeedMode"=>["自动","逐帧测光","游戏曝光"],
+                    "NRNormGovernor"=>["关闭","限速","稳定"],
+                    "NRPresentWhiteSource"=>["自动","Windows","游戏"],
                     "NRPreset"=>["默认","预设 1","预设 2","预设 3"],
                     "NRCodecMode"=>["经典","固定锚点","自动","显示映射","感知色彩（实验）","保留原色（实验 · FP32）"],
                     "NRSourceEncoding"=>["自动","sRGB","线性","PQ","Gamma 2.2","Gamma 2.4"],
@@ -228,7 +282,12 @@ public sealed partial class Plugin
                     "NRTransferMode"=>["限制比例","匹配曲线"],
                     _=>null
                 };
-                if(choices!=null){
+                if(key.StartsWith("NRLayer",StringComparison.Ordinal) && key.EndsWith("Stage",StringComparison.Ordinal)){
+                    int pos=(int)x.Edit;
+                    Choice(x.Label.Name,["NR 前","NR 后"],ref pos);
+                    x.Edit=pos;
+                }
+                else if(choices!=null){
                     int index=Math.Clamp((int)x.Edit,0,choices.Length-1);
                     Choice(x.Label.Name,choices,ref index);
                     x.Edit=index;
@@ -240,8 +299,16 @@ public sealed partial class Plugin
                     if(!auto){
                         Row("皮肤强度");
                         ImGui.SetNextItemWidth(-1);
-                        ValueSlider("##skinStrength",ref x.Edit,0,1,$"{x.Edit:F3}");
+                        ValueSlider("##skinStrength",ref x.Edit,0,x.High,$"{x.Edit:F3}");
                     }
+                }
+                else if(x.Model && modelLow!=null && modelHigh!=null)
+                    DrawNrRow(x,Math.Max(x.Low,modelLow.Edit),Math.Min(x.High,modelHigh.Edit));
+                else if(key=="NRModelArchetype")DrawModelSlot(x);
+                else if(key is "NRModelSliderMin" or "NRModelSliderMax"){
+                    Row(x.Label.Name);
+                    if(ImGui.InputFloat("##bound",ref x.Edit,.1f,1f,"%.3f") && float.IsFinite(x.Edit))
+                        x.Edit=Math.Clamp(x.Edit,x.Low,x.High);
                 }
                 else DrawNrRow(x);
             }finally{ImGui.PopID();}

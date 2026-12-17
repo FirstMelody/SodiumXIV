@@ -153,6 +153,14 @@ internal sealed unsafe class StandaloneBridge : IDisposable
     internal bool Settings(List<NrSetting> items,bool write=false)=>
         !closing && started && Failure.Length==0 && host!.Settings(items,write);
 
+    internal void PresentGame(nint swap)
+    {
+        using var lease=callbacks.Enter();
+        if(!lease.Entered || closing || !started || Failure.Length!=0)return;
+        try {host!.PresentGame(swap);}
+        catch(Exception e){Fail(e.Message);}
+    }
+
     private void StopHost()
     {
         if(host!=null && !host.TryStop() && !host.TryStop())

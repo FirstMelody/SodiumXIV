@@ -197,8 +197,15 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             else if(!Combined&&rc==0&&total==0&&Status=="后台初始化中")Note($"已取得深度和运动矢量 · {w}×{h}");
         }catch(Exception e){Fail(e.Message);}
     }
+    internal volatile StandaloneBridge? NrPresent;
     internal void Present(nint swapChain)
     {
+        // Use the existing game Present boundary, before any extra FG presents.
+        if(!inside && !disposed && swapChain!=0 && NrPresent is { } nr)
+        {
+            var swap=(nint)((SwapChain*)swapChain)->DXGISwapChain;
+            if(swap!=0)nr.PresentGame(swap);
+        }
         // No native state to advance when generation and spatial tracking are idle.
         if(!Enabled&&!Combined&&!UseXe&&!afterEval&&!drawPending&&!candidatePending&&!gotHud &&
            targetCount==0&&!scenePass&&!processed&&(SessionFlip || (engine==0&&session==0)))return;
