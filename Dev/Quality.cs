@@ -1,5 +1,6 @@
 using Dalamud.Bindings.ImGui;
 using Dalamud.IoC;
+using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 namespace FramePerfect;
@@ -87,6 +88,8 @@ public sealed partial class Plugin
         try
         {
             // Earliest framework callback available here, before plugin rendering work.
+            if(Condition[ConditionFlag.BetweenAreas]||Condition[ConditionFlag.BetweenAreas51])
+                Volatile.Write(ref fg.AreaReadyAt,Environment.TickCount64+3000);
             fg.UpdateGameplay(ClientState.IsLoggedIn,PlayerState.IsLoaded,quality.StopSlowGeneration,ClientState.IsGPosing);
             OutputSettings.SampleRefresh();
             fg.ConfigureGeneration(quality);

@@ -104,6 +104,23 @@ int main(int argc,char** argv){
         probe.uiDiffTick(.1f);
         if(probe.uiWanted())return 119;
         probe.hasLayers=false;
+        for(int mode=0;mode<3;++mode){
+            UnifiedRef ref=std::make_shared<UnifiedSession>();
+            auto& d=*ref;
+            d.e->useNv=mode==1; d.e->useIntel=mode==2;
+            d.shown=true;d.e->frame=6;d.e->realCount=5;d.e->displayCount=10;
+            d.e->rendering=true;
+            if(unifiedRecover(&ref)!=1||!d.paused||d.shown||unifiedRecover(&ref))return 171;
+            auto t=d.drainStarted;
+            if(progressStatus(d,info,t+250)!=4||progressStatus(d,info,t+1500)!=-1001)return 172;
+            d.e->realCount=6;d.e->displayCount=12;d.e->rendering=false;
+            if(progressStatus(d,info,t+1510)!=0||d.paused||d.drainStarted)return 173;
+            d.e->displayCount=14;
+            if(progressStatus(d,info,t+1520)!=0)return 174;
+            d.e->realCount=7;d.e->frame=7;
+            if(progressStatus(d,info,t+1530)!=1)return 175;
+        }
+        printf("PASS: drain, timeout and fresh input gate (FSR / NV / Xe)\n");
         UnifiedSession idle;
         idle.e->initialized=true;
         if(progressStatus(idle,info,start+30000)!=0)return 74;

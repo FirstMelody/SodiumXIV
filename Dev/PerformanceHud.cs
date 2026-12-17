@@ -114,7 +114,7 @@ public sealed partial class Plugin
                 ImGui.SameLine();
                 ImGui.TextColored(gpuHint.Length>0?Warn:Subtle,gpuText);
                 if(gpuHint.Length>0)ImGui.TextColored(Warn,gpuHint);
-                if(fg?.Paused==true)ImGui.TextColored(Subtle,"后台暂停");
+                if(fg?.Paused==true)ImGui.TextColored(Subtle,fg.Recovering?"正在恢复补帧":"后台暂停");
                 else if(fg?.WaitingForWorld==true)ImGui.TextColored(Subtle,"进入游戏后补帧");
                 else if(combo){
                     ImGui.SetWindowFontScale(1.2f);

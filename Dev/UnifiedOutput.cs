@@ -9,6 +9,10 @@ internal sealed unsafe partial class FrameGeneration
     private delegate* unmanaged<nint*,nint*,void*,char*,int> unifiedOpen;
     private delegate* unmanaged<nint,void*,int> unifiedSubmit,unifiedPlain;
     private delegate* unmanaged<nint,uint*,int> unifiedPoll;
+    private delegate* unmanaged<nint,int> unifiedRecover;
+    private readonly OutputCongestion congestion=new();
+    internal volatile bool Recovering;
+    internal long AreaReadyAt;
     private delegate* unmanaged<nint,nint> unifiedCloseAsync;
     [DllImport("kernel32.dll")]
     private static extern uint WaitForSingleObject(SafeWaitHandle handle,uint milliseconds);
@@ -416,10 +420,12 @@ internal sealed unsafe partial class FrameGeneration
     internal GpuLoad? GpuMonitor;
     internal float QueueCap=>pressure.Cap;
     internal float GpuCap=>pressure.Gpu.Cap;
-    private float UpdateScheduleStats(int missed,int locked){
+    private float UpdateScheduleStats(int missed,int locked,out double presentMs,out double workerMs){
+        presentMs=0;
         uint peak;
         ulong packed=readCadence(engine,&peak);
         ulong count=packed&0xfffff;
+        workerMs=count==0?0:(packed>>20)/(1000.0*count);
         string latency=count==0?"采样中":$"{(packed>>20)/(1000.0*count):F2} ms";
         int missing=Math.Max(0,missed-locked-busySkips);
         string pending=IntelActive?"":$" · 估计待提交峰值 {peak} 帧";
@@ -430,6 +436,7 @@ internal sealed unsafe partial class FrameGeneration
             StreamlineLimit=(int)data[4];
             if(data[0]>0){
                 double scale=0.001/data[0];
+                presentMs=data[1]*scale;
                 string ready="";
                 if(nvReadyTiming!=null){
                     static string Mean(ulong packed)=>(packed&0xfffff)==0?"--":$"{(packed>>20)/(1000.0*(packed&0xfffff)):F3}";
@@ -554,6 +561,7 @@ internal sealed unsafe partial class FrameGeneration
         intelSubmit=(delegate* unmanaged<nint,void*,float*,int>)NativeLibrary.GetExport(module,"intelSubmit");
         unifiedSubmit=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"unifiedSubmit");
         unifiedPlain=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"unifiedPlain");
+        unifiedRecover=NativeLibrary.TryGetExport(module,"unifiedRecover",out var recover)?(delegate* unmanaged<nint,int>)recover:null;
         unifiedPoll=(delegate* unmanaged<nint,uint*,int>)NativeLibrary.GetExport(module,"unifiedPoll");
         unifiedCloseAsync=(delegate* unmanaged<nint,nint>)NativeLibrary.GetExport(module,"unifiedCloseAsync");
         if(NativeLibrary.TryGetExport(module,"uiSetMode",out var mode))uiSetMode=(delegate* unmanaged<int,void>)mode;
@@ -625,15 +633,16 @@ internal sealed unsafe partial class FrameGeneration
         ComboNote(plain?"保留交换链，切至原始帧":"保留交换链，恢复补帧");
         return true;
     }
-    private bool FallBackToFlip(){
+    private bool FallBackToFlip(string reason="连续两秒提交帧数低于游戏输入"){
         if(trialRequested||pendingMode.HasValue||!Combined||session==0||engine==0)return false;
         pendingTrial=false;
         if(!TryKeepSwapChain(OutputMode.Flip))return false;
         LastRequest=OutputMode.Flip;
-        FlipNote("连续两秒提交帧数低于游戏输入，已停用补帧并保留 Flip");
+        FlipNote(reason+"，已停用补帧并保留 Flip");
         return true;
     }
     private void CloseCombined(){
+        Recovering=false;
         if(session!=0){
             cancelledBeforeChain=DlssActive&&engine!=0&&nvStartup!=null&&nvStartup(engine,null)!=0;
             retiringStreamline=DlssActive;retiringIntel=IntelActive||DlssActive;
@@ -684,7 +693,8 @@ internal sealed unsafe partial class FrameGeneration
         Limiter.ResetSample();
         slowSamples=0;
         requestedAt=now;
-        ComboNote(background?"后台暂停，保留输出会话":"已回到前台，等待新画面");
+        ComboNote(Recovering?(background?"输出拥堵，正在排空队列":"队列已排空，等待新画面"):
+            background?"后台暂停，保留输出会话":"已回到前台，等待新画面");
     }
     private long resizeAfter,stallSince;
     private int stallRestarts;
@@ -779,11 +789,20 @@ internal sealed unsafe partial class FrameGeneration
             uint* info=stackalloc uint[4]{0,0,0,0};
             int rc=unifiedPoll(session,info);
             if(rc==-1005){RestartWindowOutput(now);return;}
+            if(rc==4)return; // Still draining. Do not feed the native worker.
             if(rc==2){
+                Recovering=false;
                 SetComboPaused(true,now);
                 return;
             }
+            if(Recovering&&rc==-1001){
+                Recovering=false;
+                congestion.Rebuilt(now);
+                if(RestartStalledOutput(now))return;
+                ComboFail("队列排空超时");CloseCombined();return;
+            }
             if(Paused)SetComboPaused(false,now);
+            Recovering=false;
             if(rc==3){
                 // The native side hid its window until frames arrive again.
                 showing=false;requestedAt=now;slowSamples=0;
@@ -835,6 +854,7 @@ internal sealed unsafe partial class FrameGeneration
             if(!showing){
                 if(rc==0)return;
                 showing=true;
+                congestion.Start(now);
                 if(trialRequested&&combinedDeadline==0)combinedDeadline=now+15000;
                 combinedSample=now;lastReal=info[0];lastGenerated=info[1];lastDisplay=info[2];
                 if(nvStarted!=0&&nvStartup!=null){
@@ -867,7 +887,9 @@ internal sealed unsafe partial class FrameGeneration
                 }
                 ReportHud(IntelActive,now);
                 pressure.Observe(balanceFsrQueue&&lastDisplay!=0,completed,busySkips,now-combinedSample);
-                float service=UpdateScheduleStats(missed,locked);
+                int busy=busySkips;
+                int offered=submittedInputs+missed;
+                float service=UpdateScheduleStats(missed,locked,out double presentMs,out double workerMs);
                 if(frameCount!=0)ScheduleStats+=$" · Reflex 帧首 {earlyCount}/{frameCount}";
                 earlyCount=frameCount=0;
                 bool protect=balanceFsrQueue&&lastDisplay!=0&&InWorld&&!Paused&&submissions>completed;
@@ -910,6 +932,26 @@ internal sealed unsafe partial class FrameGeneration
                 if(SlowGeneration(lastDisplay!=0&&submissions<completed+missed)){
                     if(!FallBackToFlip()){
                         ComboFail("连续两秒提交帧数低于游戏输入");CloseCombined();
+                    }
+                    return;
+                }
+                var recovery=congestion.Observe(now,now-combinedSample,
+                    !stopSlow&&!trialRequested&&lastDisplay!=0&&InWorld&&now>=Volatile.Read(ref AreaReadyAt)&&!Paused&&
+                    !pendingMode.HasValue&&GameForeground(),offered,submissions,busy,missed,presentMs,workerMs,DlssActive&&nvTiming!=null);
+                if(recovery!=CongestionAction.None){
+                    log($"持续拥堵 · {recovery} · 输入 {offered} · 提交 {submissions} · 忙 {busy} · Present {presentMs:F2} ms · 队列 {workerMs:F2} ms");
+                    if(recovery==CongestionAction.Drain&&unifiedRecover!=null&&unifiedRecover(session)==1){
+                        Recovering=true;
+                        SetComboPaused(true,now);
+                        ResetUiSession();
+                        return;
+                    }
+                    if(recovery!=CongestionAction.Original&&RestartStalledOutput(now)){
+                        congestion.Rebuilt(now);
+                        return;
+                    }
+                    if(!FallBackToFlip("输出持续拥堵")){
+                        ComboFail("输出持续拥堵");CloseCombined();
                     }
                     return;
                 }
