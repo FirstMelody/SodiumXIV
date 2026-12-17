@@ -13,7 +13,7 @@ public sealed partial class Plugin
     private volatile bool userOnly;
     private bool previousGpose,previousCutscene,previousHidden;
     public static IDisposable CreatePanel(IDalamudPluginInterface pi, Action request, out Action<bool> draw, out Func<bool> enabled,
-        Func<(float Ms,int Load)> sample, bool shared, out Action<bool> setUserOnly)
+        Func<(float Ms,int Load)> sample, bool shared, out Action<bool> setUserOnly, Action<string> report)
     {
         ExternalReShade=shared;
         var plugin=pi.Create<Plugin>() ?? throw new InvalidOperationException("无法初始化光照控制器");
@@ -30,7 +30,7 @@ public sealed partial class Plugin
         plugin.previousCutscene=pi.UiBuilder.DisableCutsceneUiHide;
         plugin.previousHidden=pi.UiBuilder.DisableUserUiHide;
         plugin.PanelRequest=request;
-        plugin.InitPerformance(sample);
+        plugin.InitPerformance(sample,report);
         draw=plugin.RenderPanel;
         enabled=()=>plugin.LwOn;
         return plugin;
@@ -40,6 +40,7 @@ public sealed partial class Plugin
         if(PanelRequest==null)return;
         PanelRequest=null;
         readPerformance=null;
+        reportPerformance=null;
         var ui=PluginInterface.UiBuilder;
         ui.DisableGposeUiHide=previousGpose;
         ui.DisableCutsceneUiHide=previousCutscene;

@@ -20,16 +20,25 @@ public sealed partial class Plugin
     private static string PerformanceFile=>Path.Combine(PanelDirectory,"performance.json");
     private sealed record Options(int Mode,int Target);
 
-    private void InitPerformance(Func<(float Ms,int Load)> read){
+    private Action<string>? reportPerformance;
+    private void ReportPerformance(){
+        var b=sodiumBudget;
+        var target=b.Mode==LightBudget.Adaptive?$" · 目标 {b.Target} FPS":"";
+        var timing=b.Sampling?$" · 切换时 {b.FrameMs:F1} ms · GPU {b.Load}%":"";
+        reportPerformance?.Invoke($"性能模式 {PerformanceModes[b.Mode]}{target} · 档位 {BudgetNames[b.Level]}{timing}");
+    }
+    private void InitPerformance(Func<(float Ms,int Load)> read,Action<string> report){
         readPerformance=read;
+        reportPerformance=report;
         try{
-            if(!File.Exists(PerformanceFile))return;
-            var prefs=JsonConvert.DeserializeObject<Options>(File.ReadAllText(PerformanceFile));
+            var prefs=File.Exists(PerformanceFile)?JsonConvert.DeserializeObject<Options>(File.ReadAllText(PerformanceFile)):null;
             if(prefs!=null)sodiumBudget.Configure(prefs.Mode,prefs.Target,Environment.TickCount64);
         }catch(Exception ex){performanceError="性能设置读取失败，已使用原生模式 · "+ex.Message;}
+        ReportPerformance();
     }
     private void SetPerformance(int mode,int target){
         sodiumBudget.Configure(mode,target,Environment.TickCount64);
+        ReportPerformance();
         try{
             Directory.CreateDirectory(PanelDirectory);
             var path=PerformanceFile;
@@ -46,8 +55,7 @@ public sealed partial class Plugin
         var previous=sodiumBudget.Level;
         sodiumBudget.Update(Environment.TickCount64,LwOn&&state=="Gameplay"&&!fadeHeld&&!SweepRunning,
             window.IsOpen,readPerformance);
-        if(sodiumBudget.Level!=previous)
-            Log.Information($"SodiumLight · 自适应 {BudgetNames[previous]} → {BudgetNames[sodiumBudget.Level]} · {sodiumBudget.FrameMs:F1} ms · GPU {sodiumBudget.Load}%");
+        if(sodiumBudget.Level!=previous)ReportPerformance();
     }
 
     private void DrawPerformance(){

@@ -942,7 +942,6 @@ internal sealed unsafe partial class FrameGeneration
                 }
                 ReportHud(IntelActive,now);
                 bool guarded=SeparateHud&&ReportUiStatus();
-                pressure.Observe(balanceFsrQueue&&lastDisplay!=0,completed,busySkips,now-combinedSample,guarded);
                 int busy=busySkips;
                 int offered=submittedInputs+missed;
                 float service=UpdateScheduleStats(missed,locked,out double? presentMs,out double workerMs);
@@ -952,6 +951,8 @@ internal sealed unsafe partial class FrameGeneration
                 var sample=protect?GpuMonitor?.Read(AdapterLuid):null;
                 int gpu=sample?.Percent??-1;
                 float previousCap=GpuCap;
+                pressure.Observe(balanceFsrQueue&&lastDisplay!=0,completed,busy,now-combinedSample,guarded,
+                    gpu,service,missed);
                 if(!guarded||pressure.Cap>0)pressure.Gpu.Observe(protect&&pressure.Cap==0,completed,now-combinedSample,gpu,service);
                 if(gpu>=0)ScheduleStats+=$" · GPU {gpu}% {(sample!.Board?"NVML":"PDH")}";
                 if(GpuCap>0)ScheduleStats+=$" · GPU 保护 {GpuCap:F1} FPS";

@@ -6,6 +6,7 @@ internal static class CongestionTests
         ReplayFsr();
         CheckOriginalThroughput();
         CheckFocusAndUi();
+        CheckQueueRecovery();
         CheckVideoBudget();
         // Relative log times, offered frames, rounded submits/s, skips, busy skips, mean Present ms.
         // Two separate slow intervals, then the first samples after returning to the foreground.
@@ -67,6 +68,52 @@ internal static class CongestionTests
         for(int i=0;i<70;i++)if(Sample(submits:38)!=0)throw new Exception("stable session");
         if(Sample()!=0||Sample()!=0||Sample()!=CongestionAction.Drain)throw new Exception("recovery cooldown");
         Console.WriteLine("PASS congestion exclusions, worker latency fallback and rearm");
+    }
+
+    static void CheckQueueRecovery(){
+        static QueuePressure Congested(){
+            var q=new QueuePressure();
+            q.Observe(true,14,10,1000,false,99,86,10);
+            q.Observe(true,14,10,1000,false,100,90,10);
+            if(q.Cap!=24)throw new Exception("missing queue floor");
+            return q;
+        }
+        var q=Congested();
+        // CUDA XeFG x2, 01:48:53 and 01:48:54. Only the first two
+        // observations precede the new policy's first rate change.
+        q.Observe(true,24,0,999,false,36,1.19f);
+        if(q.Cap!=24)throw new Exception("single idle sample");
+        q.Observe(true,24,0,1001,false,37,1.26f);
+        if(Math.Abs(q.Cap-28.8f)>.01f||q.Limit(25)!=25)throw new Exception("headroom or manual limit");
+        // Closed loop simulation: original completion follows each new cap.
+        for(int i=2;i<12;i++)q.Observe(true,(int)Math.Round(q.Cap),0,1000,false,40,1.2f);
+        if(q.Cap is <60 or >72)throw new Exception("prolonged pacing floor");
+        q=Congested();
+        for(int i=0;i<10;i++)q.Observe(true,24,0,1000,false,99,40);
+        if(q.Cap!=24)throw new Exception("saturated worker");
+        q.Observe(true,24,0,1000,false,36,1);
+        q.Observe(true,24,0,1000,true,36,1);
+        q.Observe(true,24,0,1000,false,36,1);
+        q.ChangeFocus(true,10000,true,0);
+        q.ChangeFocus(false,11000,true,0);
+        q.Observe(true,24,0,1000,false,36,1);
+        q.Observe(true,24,0,1000,false,36,1,1);
+        if(q.Cap!=24)throw new Exception("guard, resume or missed input counted as spare");
+        q.Observe(true,24,0,1000,false,74,2);
+        q.Observe(true,24,0,1000,false,74,2);
+        if(Math.Abs(q.Cap-26.4f)>.01f)throw new Exception("moderate load probe");
+        q.Observe(true,16,10,1000,false,99,50,10);
+        q.Observe(true,16,10,1000,false,99,50,10);
+        for(int i=0;i<3;i++)q.Observe(true,24,0,1000,false,40,1);
+        if(q.Cap!=24)throw new Exception("repeated failed queue probe");
+        for(int i=0;i<9;i++)q.Observe(true,(int)Math.Round(q.Cap),0,1000,false,40,1);
+        if(q.Cap<30)throw new Exception("queue probe not rearmed");
+        q=Congested();
+        for(int i=0;i<2;i++)q.Observe(true,24,0,1000,false,75,2);
+        for(int i=0;i<10;i++)q.Observe(true,14,10,1000,false,99,90,10);
+        for(int i=0;i<2;i++)q.Observe(true,24,0,1000,false,36,1);
+        if(q.Cap<28)throw new Exception("probe cooldown frozen while busy");
+        Console.WriteLine("PASS queue headroom, saturation, cooldown, focus, UI and manual caps");
     }
 
     static void CheckVideoBudget(){

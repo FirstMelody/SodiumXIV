@@ -14,15 +14,19 @@ internal sealed class LightBudget
     internal bool Sampling { get; private set; }
     private long nextSample,settleUntil,lastSample;
     private int slow,spare;
+    private readonly long[] retryAt=new long[5];
+    private long raisedUntil;
 
     internal void Configure(int mode,int target,long now){
         Mode=mode is >=0 and <=Adaptive?mode:Original;
         Target=Math.Clamp(target,30,90);
         Level=Mode switch{Fast=>3,Original=>0,_=>1};
+        Array.Clear(retryAt);
         Reset(now);
     }
     private void Reset(long now){
         slow=spare=0;
+        raisedUntil=0;
         FrameMs=0;
         Load=-1;
         Sampling=false;
@@ -50,12 +54,17 @@ internal sealed class LightBudget
         // A frame cap or a CPU bottleneck alone is never a reason to reduce quality.
         float budget=1000f/Target;
         slow=load>=94&&FrameMs>budget*1.08f?Math.Min(4,slow+1):0;
-        spare=FrameMs<budget*.83f||(load<78&&FrameMs<=budget*1.04f)?Math.Min(12,spare+1):0;
+        bool headroom=(load<90&&FrameMs<budget*.83f)||(load<78&&FrameMs<=budget*1.04f);
+        spare=headroom&&now>=retryAt[Level]?Math.Min(12,spare+1):0;
         int change=slow>=4&&Level<4?1:spare>=12&&Level>1?-1:0;
         if(change==0)return;
         Level+=change;
+        // When a quality increase immediately overloads the GPU, hold off
+        // only on repeating that step. Deeper reductions remain available.
+        if(change>0&&now<raisedUntil)retryAt[Level]=now+30000;
+        raisedUntil=change<0?now+15000:0;
         slow=spare=0;
-        settleUntil=now+(change>0?3000:6000);
+        settleUntil=now+(change>0?3000:2000);
     }
 
     // Keep shadow texture allocation stable between all automated levels.

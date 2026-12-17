@@ -19,6 +19,11 @@ public sealed partial class Plugin
     private string panelFailure="";
     private Assembly? panelAssembly;
     private long lastLightSequence;
+    private volatile string lightBudget="";
+    private void ReportLightBudget(string status){
+        lightBudget=status;
+        Write("Lightwarden · "+status);
+    }
     private (float Ms,int Load) LightPerformanceSample(){
         if(fg is not {AdapterReady:true,InWorld:true} gen||pacing?.History is not {} history||
            !FrameGeneration.GameForeground())return (0,-1);
@@ -46,6 +51,7 @@ public sealed partial class Plugin
         panelDraw?.Invoke(false);
     }
     private void ReleaseLightingPanel(bool keepControl=false){
+        lightBudget="";
         var instance=fullPanel;
         panelEnabled=null;
         setUserOnly=null;
@@ -97,7 +103,7 @@ public sealed partial class Plugin
                 panelAssembly=AssemblyLoadContext.GetLoadContext(host)!.LoadFromStream(stream);
             }
             var create=panelAssembly.GetType("Lightwarden.Plugin",true)!.GetMethod("CreatePanel",BindingFlags.Static|BindingFlags.Public)!;
-            object?[] args=[pi,(Action)OpenLighting,null,null,(Func<(float,int)>)LightPerformanceSample,shared,null];
+            object?[] args=[pi,(Action)OpenLighting,null,null,(Func<(float,int)>)LightPerformanceSample,shared,null,(Action<string>)ReportLightBudget];
             fullPanel=(IDisposable)create.Invoke(null,args)!;
             panelDraw=(Action<bool>)args[2]!;
             panelEnabled=(Func<bool>)args[3]!;

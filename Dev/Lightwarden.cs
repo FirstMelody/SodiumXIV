@@ -41,7 +41,7 @@ public sealed partial class Plugin
         return "";
     }
     private long lwNext;
-    private string LwReport()=>$"Lightwarden · 内置总开关 {LightEnabled} · 面板 {fullPanel!=null} · 兼容控制 {lightLink!=null} · {lwStatus} · {lightMessage} · 卫月端 {lwVersion??"未检测到"} · {LwBlock} {lwStatus?.AddonHint} {lwStatus?.Warning} {lwError} {lwLive} {lwConflict} {lwResult} · ReShade 帧中特效底图刷新 {fg?.MidframeCopies??0}";
+    private string LwReport()=>$"Lightwarden · 内置总开关 {LightEnabled} · 面板 {fullPanel!=null} · 兼容控制 {lightLink!=null} · {lwStatus} · {lightMessage} · 卫月端 {lwVersion??"未检测到"} · {LwBlock} {lwStatus?.AddonHint} {lwStatus?.Warning} {lwError} {lwLive} {lwConflict} {lwResult} · ReShade 帧中特效底图刷新 {fg?.MidframeCopies??0} {lightBudget}";
 
     private void ScanLightwarden(){
         try{
