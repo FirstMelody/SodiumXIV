@@ -9,13 +9,15 @@ public sealed partial class Plugin
     private static string PanelDirectory => Path.Combine(PluginInterface.GetPluginConfigDirectory(),"Lightwarden");
     private Action? PanelRequest;
     private bool previousGpose,previousCutscene,previousHidden;
-    public static IDisposable CreatePanel(IDalamudPluginInterface pi, Action request, out Action<bool> draw, out Func<bool> enabled)
+    public static IDisposable CreatePanel(IDalamudPluginInterface pi, Action request, out Action<bool> draw, out Func<bool> enabled,
+        Func<(float Ms,int Load)> sample)
     {
         var plugin=pi.Create<Plugin>() ?? throw new InvalidOperationException("无法初始化光照控制器");
         plugin.previousGpose=pi.UiBuilder.DisableGposeUiHide;
         plugin.previousCutscene=pi.UiBuilder.DisableCutsceneUiHide;
         plugin.previousHidden=pi.UiBuilder.DisableUserUiHide;
         plugin.PanelRequest=request;
+        plugin.InitPerformance(sample);
         draw=plugin.RenderPanel;
         enabled=()=>plugin.LwOn;
         return plugin;
@@ -24,6 +26,7 @@ public sealed partial class Plugin
     {
         if(PanelRequest==null)return;
         PanelRequest=null;
+        readPerformance=null;
         var ui=PluginInterface.UiBuilder;
         ui.DisableGposeUiHide=previousGpose;
         ui.DisableCutsceneUiHide=previousCutscene;
@@ -34,7 +37,10 @@ public sealed partial class Plugin
         if(!loaded)return;
         if(!visible && window.IsOpen)window.OnClose();
         window.IsOpen=visible;
-        if(visible)window.Draw();
+        if(visible){
+            DrawPerformance();
+            window.Draw();
+        }
     }
     private static Configuration? PanelRead()
     {

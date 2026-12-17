@@ -46,14 +46,47 @@ def translate(s):
             edits.append((a,b,'Zh.'+func+'('+val+')'))
     for a,b,v in sorted(edits,reverse=True): s=s[:a]+v+s[b:]
     return s
+
+# Only rewrite reads through the plugin's live config. Upstream UI and preset
+# serialization work with their original fields (c.*), including custom values.
+caps={
+    'ReflQuality':(2,1,0,0), 'GiQuality':(1,1,0,0),
+    'LampShadowCount':(10,8,5,3),
+    'GiLampsCharaMapLamps':(1,1,1,1), 'CloudsSteps':(56,48,32,32),
+    'FogQuality':(2,1,1,0), 'AoQuality':(2,1,1,0),
+    'SkinQuality':(2,2,1,1), 'SkinTransmissionLightsMax':(4,3,2,1),
+}
+disable_at={
+    'PlanarFull':1, 'Planar':2, 'CloudsEvery':1, 'SoftShadowRays':1, 'LampGameMaps':1,
+    'FogFine':1, 'FogFluid':2, 'GiLampsChara':2, 'CloudsLightInside':2,
+    'GiThisFrame':3, 'ReflGear':3, 'FogLampShadows':3,
+    'SkinTransmissionLights':3, 'GiLamps':4, 'Refl':4,
+}
+rules={k:f'Limit(config.{k},{",".join(map(str,v))})' for k,v in caps.items()}
+rules.update({k:f'Below(config.{k},{v})' for k,v in disable_at.items()})
+rules.update(ShadowMapSun='Shadow(config.ShadowMapSun)',ShadowMapLamps='Shadow(config.ShadowMapLamps)',
+             CharaBudget='Characters(config.CharaBudget)',CharaBudgetThick='Characters(config.CharaBudgetThick)',
+             SoftShadowQuality='ShadowSamples(config.SoftShadowQuality)',GiEffectsHalfRate='HalfRate(config.GiEffectsHalfRate)')
+matched=set()
+def limit_read(m):
+    key=m[1]
+    matched.add(key)
+    return 'sodiumBudget.'+rules[key]
+
 for p in src.glob('*.cs'):
+    if p.name in ('Panel.cs','LightBudget.cs','Performance.cs'):continue
     s=p.read_text(encoding='utf-8-sig')
+    if p.name in ('Plugin.cs','FogFluid.cs','CloudsHn.cs','CharaBudgetPlugin.cs'):
+        s=re.sub(r'\bconfig\.('+'|'.join(rules)+r')\b',limit_read,s)
     s=s.replace('ReShadePreset.ini','SodiumLightPreset.ini').replace('ReShade.ini','SodiumLight.ini')
     s=s.replace(' frames a second now',' 帧/秒').replace(' ms a frame',' 毫秒/帧')
     s=re.sub(r'ImGui\.TableSetupColumn\(("[^"\n]+")',r'ImGui.TableSetupColumn(Zh.Label(\1)',s)
     s=s.replace('Show experimental options ({ExpHidden} hidden on this page)','显示实验选项（本页隐藏 {ExpHidden} 项）')
     s=s.replace('"  (shipped)"','"（内置）"').replace('" (shipped)"','"（内置）"').replace('"  (picture style)"','"（画面风格）"')
     if p.name=='Plugin.cs':
+        assert s.count('        GameOwnUpdate();')==1 and s.count('profFlags: (config.GpuMeter ?')==1
+        s=s.replace('        GameOwnUpdate();','        GameOwnUpdate();\n        UpdatePerformance();')
+        s=s.replace('profFlags: (config.GpuMeter ?', 'profFlags: ((config.GpuMeter || PanelTiming) ?')
         s=s.replace('PluginInterface.GetPluginConfig() as Configuration ?? MigrateFromDofBridge()','PanelRead()')
         s=s.replace('PluginInterface.SavePluginConfig(', 'PanelSave(')
         s=s.replace('public Plugin()\n    {','public Plugin()\n    {\n        try {')
@@ -92,7 +125,8 @@ for p in src.glob('*.cs'):
         s=s.replace('var name = h.Shown.ToLowerInvariant();','var name = (h.Shown + " " + h.Label + " " + Zh.Text(h.Top) + " " + Zh.Text(h.Sub)).ToLowerInvariant();')
     if 'ImGui.' in s:s=translate(s)
     p.write_text(s,encoding='utf8')
-for name in ['Panel.cs','zh.tsv','manual.tsv']:
+if rules.keys()-matched:raise RuntimeError(f'Missing render controls: {rules.keys()-matched}')
+for name in ['Panel.cs','LightBudget.cs','Performance.cs','zh.tsv','manual.tsv']:
     shutil.copyfile(here/name,src/name)
 project=src/'Lightwarden.csproj'
 s=project.read_text().replace('<AssemblyName>Lightwarden','<AssemblyName>SodiumLightPanel')

@@ -15,6 +15,18 @@ public sealed partial class Plugin
     private bool panelDrawn,panelVisible;
     private string panelFailure="";
     private Assembly? panelAssembly;
+    private long lastLightSequence;
+    private (float Ms,int Load) LightPerformanceSample(){
+        if(fg is not {AdapterReady:true,InWorld:true} gen||pacing?.History is not {} history||
+           !FrameGeneration.GameForeground())return (0,-1);
+        var sequence=history.Sequence;
+        var load=gpuLoad.Read(gen.AdapterLuid);
+        if(sequence==lastLightSequence||load==null)return (0,-1);
+        lastLightSequence=sequence;
+        Span<float> samples=stackalloc float[256];
+        int count=history.Read(samples,out var mean,out _);
+        return count>=6?(mean,load.Percent):(0,-1);
+    }
     private bool LightInstalled=>lwSetup.BuiltIn&&lwStatus is {Installed:true};
     private const string PanelResource="SodiumLightPanel.dll";
     private static readonly bool HavePanel=typeof(Plugin).Assembly.GetManifestResourceInfo(PanelResource)!=null;
@@ -67,7 +79,7 @@ public sealed partial class Plugin
             if(master.ReadUInt32(0)!=0x584C5753||master.ReadInt32(52)!=1)
                 throw new InvalidDataException("请更新 SodiumLight 控制组件并重启游戏");
             master.Write(32,lightWindow);
-            object?[] args=[pi,(Action)OpenLighting,null,null];
+            object?[] args=[pi,(Action)OpenLighting,null,null,(Func<(float,int)>)LightPerformanceSample];
             fullPanel=(IDisposable)create.Invoke(null,args)!;
             panelDraw=(Action<bool>)args[2]!;
             panelEnabled=(Func<bool>)args[3]!;

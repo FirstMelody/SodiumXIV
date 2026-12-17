@@ -1,6 +1,44 @@
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Text.Json;
+using Lightwarden;
+var budget=new LightBudget();
+var now=0L;
+float ms=39;
+int gpu=99;
+Func<(float,int)> readTiming=()=>(ms,gpu);
+void Tick(int count,bool active=true){
+    for(int i=0;i<count;i++)budget.Update(now+=500,active,false,readTiming);
+}
+void Check(bool ok,string name){if(!ok)throw new Exception(name);}
+Check(budget.Shadow(4096)==4096&&budget.Characters(0)==0&&!budget.HalfRate(false),"native pass through");
+budget.Configure(LightBudget.Balanced,50,now);
+Check(budget.Shadow(4096)==2048&&budget.Characters(0)==6&&budget.Characters(2)==2&&
+    budget.ShadowSamples(4)==4&&budget.ShadowSamples(3)==2&&budget.HalfRate(false),"quality ceilings");
+budget.Configure(LightBudget.Fast,50,now);
+Check(budget.Level==3&&budget.Characters(12)==3&&!budget.Below(true,2),"fast");
+budget.Configure(LightBudget.Adaptive,50,now);
+Tick(30,false);
+Check(budget.Level==1&&!budget.Sampling,"background");
+gpu=66;Tick(25);
+Check(budget.Level==1,"CPU bottleneck");
+gpu=99;Tick(3);
+Check(budget.Level==1,"short spike");
+Tick(1);
+Check(budget.Level==2,"sustained overload");
+Tick(5);
+Check(budget.Level==2,"cooldown");
+Tick(30);
+Check(budget.Level==4&&budget.ShadowSamples(3)==4,"adaptive minimum");
+ms=13;Tick(9);
+Check(budget.Level==4,"do not immediately restore");
+Tick(80);
+Check(budget.Level==1,"recovery");
+ms=float.NaN;Tick(5);
+Check(!budget.Sampling&&budget.Level==1,"stale timing");
+budget.Configure(0,50,now);
+Check(budget.Level==0&&budget.ShadowSamples(3)==3&&budget.Shadow(4096)==4096&&budget.Below(true,2),"restore native");
+Console.WriteLine("PASS native, balanced, performance, pressure, hysteresis, inactive game and restoration");
 var lib=Environment.GetEnvironmentVariable("DALAMUD_HOME")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"XIVLauncherCN","addon","Hooks","dev");
 AssemblyLoadContext.Default.Resolving+=(alc,id)=>{
     var file=Path.GetFullPath(Path.Combine(lib,id.Name+".dll"));
