@@ -191,7 +191,7 @@ public sealed partial class Plugin : IDalamudPlugin
         fg?.Drawn();
         fg?.QueueOutput();
         PollLibraries();
-        if (GameUiHidden() && !(visible&&page==3&&fullPanel!=null)) { HideLightingTab(); return; }
+        if (HidePluginUi()) { HideLightingTab(); return; }
         if (visible && page==2 && Environment.TickCount64 >= nextChainRead && !presentation.Busy)
         {
             nextChainRead = Environment.TickCount64 + 5000;
@@ -247,9 +247,15 @@ public sealed partial class Plugin : IDalamudPlugin
         offerRuntimes=offerNr||offerLight||offerStreamline||offerDlss||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
         if(promptKey=="")quality.RuntimePromptKey="";
     }
-    private static bool GameUiHidden() => GameGui.GameUiHidden || ClientState.IsGPosing ||
-        Condition[ConditionFlag.OccupiedInCutSceneEvent] || Condition[ConditionFlag.WatchingCutscene] ||
-        Condition[ConditionFlag.WatchingCutscene78];
+    private bool HidePluginUi()
+    {
+        // A collapsed window still has visible=true. Manual hide always wins,
+        // including when the lighting editor can stay open in GPose/cutscenes.
+        if (GameGui.GameUiHidden) return true;
+        if (visible && page==3 && fullPanel!=null) return false;
+        return ClientState.IsGPosing || Condition[ConditionFlag.OccupiedInCutSceneEvent] ||
+            Condition[ConditionFlag.WatchingCutscene] || Condition[ConditionFlag.WatchingCutscene78];
+    }
     private bool openDiagnostics;
     private void DrawDiagnostics()
     {

@@ -15,6 +15,14 @@ unsafe {
     ImDrawCallback callback=(_,_)=>{};
     var marker=Marshal.GetFunctionPointerForDelegate(callback);
     using var tail=new UiTail(callback,Console.WriteLine);
+    // With all UI hidden the output callback may be the only draw command.
+    ImGui.NewFrame();
+    tail.Queue();
+    ImGui.Render();
+    var empty=ImGui.GetDrawData().Handle;
+    if(empty->TotalVtxCount!=0||empty->CmdListsCount!=1||
+       (nint)empty->CmdLists[0]->CmdBuffer[0].UserCallback!=marker)
+        throw new Exception("Hidden UI lost the output marker or drew visible geometry");
     var samples=new float[240];
     var points=new Vector2[240];
     Array.Fill(samples,4f);

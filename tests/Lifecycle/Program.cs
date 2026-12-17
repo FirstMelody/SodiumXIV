@@ -15,10 +15,13 @@ class Program
     static readonly Dictionary<string,object> Registrations=new();
     static string dll="",root="";
     static bool fail,decline,wrongRemoval;
+    static bool gameUiHidden,gposing;
     static object? Handle(MethodInfo method,object?[] args){
         var name=method.Name;
         var result=method.ReturnType;
         switch(name){
+            case "get_GameUiHidden":return gameUiHidden;
+            case "get_IsGPosing":return gposing;
             case "GetPluginConfigDirectory":return root;
             case "get_AssemblyLocation":return new FileInfo(dll);
             case "get_UiBuilder":return Ui??=Proxy(result);
@@ -71,6 +74,31 @@ class Program
             // Exercise wraparound, expiry and invariant CSV with no live hooks.
             var type=plugin.GetType();
             const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
+            // Collapsed ImGui windows keep the open flag and the last selected tab.
+            foreach(var name in new[]{"GameGui","ClientState","Condition"}){
+                var prop=type.GetProperty(name,BindingFlags.Static|BindingFlags.NonPublic)!;
+                prop.SetValue(null,Proxy(prop.PropertyType));
+            }
+            var hidden=type.GetMethod("HidePluginUi",fields)!.CreateDelegate<Func<bool>>(plugin);
+            var page=type.GetField("page",fields)!;
+            var visible=type.GetField("visible",fields)!;
+            var panel=type.GetField("fullPanel",fields)!;
+            visible.SetValue(plugin,true);
+            panel.SetValue(plugin,Stream.Null);
+            for(int tab=0;tab<=3;tab++){
+                page.SetValue(plugin,tab);
+                foreach(bool pose in new[]{false,true}){
+                    gposing=pose;
+                    gameUiHidden=true;
+                    if(!hidden())throw new Exception($"UI leaked on tab {tab}");
+                    gameUiHidden=false;
+                    if(hidden()!=(pose&&tab!=3))throw new Exception($"UI did not restore on tab {tab}");
+                }
+            }
+            gposing=false;
+            panel.SetValue(plugin,null);
+            page.SetValue(plugin,0);
+            visible.SetValue(plugin,false);
             var history=(Array)type.GetField("timeline",fields)!.GetValue(plugin)!;
             var sample=history.GetType().GetElementType()!.GetConstructors().Single();
             var mode=asm.GetType("FramePerfect.OutputMode",true)!;

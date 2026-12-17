@@ -84,6 +84,13 @@ for p in src.glob('*.cs'):
     s=s.replace('Show experimental options ({ExpHidden} hidden on this page)','显示实验选项（本页隐藏 {ExpHidden} 项）')
     s=s.replace('"  (shipped)"','"（内置）"').replace('" (shipped)"','"（内置）"').replace('"  (picture style)"','"（画面风格）"')
     if p.name=='Plugin.cs':
+        # These overlays subscribe directly to UiBuilder.Draw, outside the host window.
+        overlays=re.findall(r'PluginInterface\.UiBuilder\.Draw \+= (\w+);',s)
+        assert len(overlays)==5
+        for overlay in overlays:
+            start=f'private void {overlay}()\n    {{'
+            assert s.count(start)==1,overlay
+            s=s.replace(start,start+'\n        if (GameGui.GameUiHidden) return;')
         assert s.count('        GameOwnUpdate();')==1 and s.count('profFlags: (config.GpuMeter ?')==1
         s=s.replace('        GameOwnUpdate();','        GameOwnUpdate();\n        UpdatePerformance();')
         s=s.replace('profFlags: (config.GpuMeter ?', 'profFlags: ((config.GpuMeter || PanelTiming) ?')

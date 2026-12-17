@@ -920,6 +920,7 @@ internal sealed unsafe partial class FrameGeneration
     private delegate* unmanaged<nint,int,void> traceFrameOrder;
     private long traceUntil;
     private bool traceApplied;
+    private bool FrameTraceVisible => traceUntil>Environment.TickCount64 && !Plugin.GameGui.GameUiHidden;
     internal void ToggleFrameTrace(){
         long now=Environment.TickCount64;
         traceUntil=traceUntil>now?0:now+60000;
@@ -940,7 +941,7 @@ internal sealed unsafe partial class FrameGeneration
     private void QueueCombined(){
         if(Paused||(!Combined&&!SessionFlip)||session==0||disposed)return;
         try{
-            if(traceUntil>Environment.TickCount64)DrawFrameTrace();
+            if(FrameTraceVisible)DrawFrameTrace();
             uiTail??=new UiTail(SubmitCombined,log);
             uiTail.Queue();
         }catch(Exception ex){ComboFail(ex.Message);}
@@ -959,7 +960,7 @@ internal sealed unsafe partial class FrameGeneration
             if(disposed||Paused||(!Combined&&!SessionFlip)||session==0||engine==0)return;
             var dev=Device.Instance();
             if(dev==null||dev->SwapChain==null||(nint)dev->SwapChain->DXGISwapChain!=sessionSource)return;
-            bool trace=traceUntil>Environment.TickCount64;
+            bool trace=FrameTraceVisible;
             if(traceFrameOrder!=null&&(trace||traceApplied)){
                 traceFrameOrder(engine,trace?1:0);
                 traceApplied=trace;
