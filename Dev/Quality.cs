@@ -248,8 +248,7 @@ public sealed partial class Plugin
                 Switch("DLSS NR",ref unavailable);
                 ImGui.EndDisabled();
                 if(standaloneError.Length!=0)ImGui.TextWrapped(standaloneError+"。请重启游戏后再试。");
-                else ImGui.TextColored(Subtle,File.Exists(Path.Combine(qualityDir,"SodiumNR","standalone.enabled"))
-                    ?"等待游戏加载 DLSS，请确认游戏内已启用 DLSS":"未检测到 NR 运行库");
+                else DrawNrDownload(gen);
             }
         }
     }

@@ -6,6 +6,7 @@ static void Check(bool ok,string reason)
     if(!ok)throw new InvalidOperationException(reason);
 }
 
+NrInstallerTests.Run().GetAwaiter().GetResult();
 var nrSample=new NrResolution();
 void NrLine(string text)=>nrSample.Observe("21:30:00:000 [1] | INFO | DLSS5 Generic: "+text);
 NrLine("frame contract path=inline in=1533x806 out=1920x1009 hdr=1");

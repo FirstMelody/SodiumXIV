@@ -1,0 +1,67 @@
+namespace FramePerfect;
+
+internal static class NrInstallerTests
+{
+    sealed class Fixture(string? folder):HttpMessageHandler
+    {
+        internal List<string> Requests=[];
+        internal bool Truncate;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct){
+            var uri=request.RequestUri!;
+            if(!uri.AbsoluteUri.StartsWith("https://github.com/FirstMelody/SodiumXIV/releases/download/v0.16.2/"))
+                throw new Exception("unexpected NR endpoint");
+            string file=uri.Segments.Last();
+            Requests.Add(file);
+            HttpContent content=Truncate?new ByteArrayContent([1,2,3]):new StreamContent(File.OpenRead(Path.Combine(folder!,file)));
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=content});
+        }
+    }
+    internal static async Task Run(){
+        foreach(string card in new[]{"NVIDIA GeForce RTX 2080 Ti","GeForce RTX 3070 Laptop GPU","NVIDIA GeForce RTX 4090"})
+            if(NrInstaller.Select(card)!=NrInstaller.Variant.Fp16)throw new Exception(card);
+        if(NrInstaller.Select("NVIDIA GeForce RTX 5060 Ti")!=NrInstaller.Variant.Native||
+            NrInstaller.Select("AMD Radeon RX 7800 XT")!=NrInstaller.Variant.Unknown||
+            NrInstaller.Select("NVIDIA RTX 5000 Ada Generation")!=NrInstaller.Variant.Unknown)
+            throw new Exception("wrong NR selection");
+        var folder=Environment.GetEnvironmentVariable("NR_FIXTURES");
+        var handler=new Fixture(folder){Truncate=true};
+        using var client=new HttpClient(handler);
+        var temp=Directory.CreateTempSubdirectory();
+        var root=Path.Combine(temp.FullName,"SodiumNR");
+        string model=Path.Combine(root,NrInstaller.Model),ini=Path.Combine(root,"SodiumNR.ini");
+        int verify=0;
+        Task Install(NrInstaller.Variant variant,bool accept=false,CancellationToken ct=default)=>
+            NrInstaller.Install(client,root,temp.FullName,variant,accept,_=>{},file=>{
+                if(!File.Exists(file))throw new Exception("missing staged model");
+                verify++;
+            },ct);
+        try{
+            try{await Install(NrInstaller.Variant.Fp16);throw new Exception("consent skipped");}catch(InvalidOperationException){}
+            try{await Install(NrInstaller.Variant.Native,false,new CancellationToken(true));throw new Exception("cancel ignored");}catch(OperationCanceledException){}
+            if(handler.Requests.Count!=0)throw new Exception("download before confirmation");
+            try{await Install(NrInstaller.Variant.Native);throw new Exception("truncation accepted");}catch(InvalidDataException){}
+            if(Directory.EnumerateFileSystemEntries(root).Any())throw new Exception("partial install");
+            Console.WriteLine("PASS NR GPU selection, consent, cancellation and truncated response cleanup");
+            if(string.IsNullOrEmpty(folder))return;
+            handler.Truncate=false;
+            handler.Requests.Clear();
+            await Install(NrInstaller.Variant.Native);
+            if(!NrInstaller.Installed(root)||verify!=1||!File.ReadAllText(ini).Contains("NeuralUplift=0")||
+                !handler.Requests.SequenceEqual(new[]{NrInstaller.Host,NrInstaller.Native.Name,"SodiumNR-Notices.txt"}))
+                throw new Exception("native install");
+            File.WriteAllText(ini,"[SodiumNR]\nNeuralUplift=1");
+            handler.Requests.Clear();
+            await Install(NrInstaller.Variant.Native);
+            try{await Install(NrInstaller.Variant.Fp16,true);throw new Exception("model overwritten");}catch(IOException){}
+            if(handler.Requests.Count!=0||!File.ReadAllText(ini).EndsWith("=1"))throw new Exception("existing profile");
+            File.Delete(model);
+            if(NrInstaller.Installed(root))throw new Exception("missing model reported installed");
+            await Install(NrInstaller.Variant.Fp16,true);
+            if(!handler.Requests.SequenceEqual(new[]{NrInstaller.Fp16.Name})||!NrInstaller.Installed(root))throw new Exception("FP16 repair");
+            File.Move(model,Path.Combine(temp.FullName,NrInstaller.Model));
+            await Install(NrInstaller.Variant.Fp16,true);
+            if(handler.Requests.Count!=1||!File.Exists(model))throw new Exception("local reuse");
+            Console.WriteLine("PASS NR native and FP16 release assets, missing model repair, existing settings and local reuse");
+        }finally{temp.Delete(true);}
+    }
+}

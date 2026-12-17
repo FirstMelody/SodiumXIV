@@ -31,11 +31,10 @@ public sealed partial class Plugin
             }
             return;
         }
-        if(standalone!=null || dlss?.HooksOk!=true || fg is not {Rtx:true} ||
+        if(standalone!=null || nrInstalling || dlss?.HooksOk!=true || fg is not {Rtx:true} ||
             NrModule("nvngx_dlss.dll")==0)return;
         var directory=Path.Combine(qualityDir,"SodiumNR");
-        if(!File.Exists(Path.Combine(directory,"standalone.enabled")) ||
-            !File.Exists(Path.Combine(directory,"SodiumNR.dll")))return;
+        if(!NrInstaller.Installed(directory))return;
         try
         {
             if(NrModule("nvngx_dlssnr.dll")!=0)throw new InvalidOperationException("已有 NR 推理库驻留，跳过独立版");

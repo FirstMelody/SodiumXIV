@@ -236,7 +236,9 @@ public sealed partial class Plugin : IDalamudPlugin
         wantStreamline=offerStreamline&&!sl.Compatible;
         // A dismissal on an older GPU must not suppress a new dependency.
         promptKey=wantFsr||wantIntel||wantXeFg?$"{fg.AdapterName}|{wantFsr}|{wantIntel}|{wantXeFg}":"";
-        offerRuntimes=offerStreamline||offerDlss||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
+        offerNr=fg.Rtx&&!quality.NrPromptSeen&&NrInstaller.Select(fg.AdapterName)!=NrInstaller.Variant.Unknown&&
+            !NrInstaller.Installed(NrRoot)&&!HasExternalNr;
+        offerRuntimes=offerNr||offerStreamline||offerDlss||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
         if(promptKey=="")quality.RuntimePromptKey="";
     }
     private static bool GameUiHidden() => GameGui.GameUiHidden || ClientState.IsGPosing ||
@@ -330,11 +332,18 @@ public sealed partial class Plugin : IDalamudPlugin
                     if(sl.Compatible)ImGui.TextWrapped(ThirdPartyWarning);
                     if(wantStreamline)ImGui.TextWrapped("仅安装到插件配置目录。完成后请完全重启游戏。");
                 }
+                if(offerNr){
+                    var variant=NrInstaller.Select(fg.AdapterName);
+                    Switch("可选 · "+NrDescription(variant),ref wantNr);
+                    if(wantNr&&variant==NrInstaller.Variant.Fp16)DrawNrWarning();
+                }
                 ImGui.Separator();
                 bool installAmd=wantFsr&&!amd.Installed,installIntel=wantIntel&&!intel.Installed;
                 bool installFg=wantXeFg&&!fg.Rtx&&!xeFg.Installed;
-                if((wantDlss||installAmd||installIntel||installFg||wantStreamline)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy&&!xeFg.Busy&&!sl.Busy){
+                if((wantNr||wantDlss||installAmd||installIntel||installFg||wantStreamline)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy&&!xeFg.Busy&&!sl.Busy){
+                    ImGui.BeginDisabled(wantNr&&!acceptNr&&NrInstaller.Select(fg.AdapterName)==NrInstaller.Variant.Fp16);
                     if(Primary("下载并安装")){
+                        if(wantNr)StartNrInstall(fg);
                         if(wantDlss)Install(null,DllUpdater.Compatible);
                         if(installAmd)amd.InstallCompatible();
                         if(installIntel)intel.InstallCompatible();
@@ -345,6 +354,7 @@ public sealed partial class Plugin : IDalamudPlugin
                         visible=true;page=2;Refresh();
                         open=false;
                     }
+                    ImGui.EndDisabled();
                     ImGui.SameLine();
                 }
                 if(ImGui.Button("稍后再说"))open=false;
@@ -354,6 +364,7 @@ public sealed partial class Plugin : IDalamudPlugin
         if(!open){
             offerRuntimes=false;
             quality.RuntimePromptKey=promptKey;
+            if(offerNr){quality.NrPromptSeen=true;acceptNr=false;}
             if(offerDlss)quality.DlssPromptSeen=true;
             if(offerStreamline)quality.StreamlinePromptSeen=promptFamily;
             quality.Save();
@@ -393,6 +404,10 @@ public sealed partial class Plugin : IDalamudPlugin
             }
         }
         if((fg?.Rtx==true||saved!="")&&ImGui.CollapsingHeader("DLSS 下载、安装与恢复"))DrawDlssLibrary();
+        if(fg is {AdapterReady:true,Rtx:true} gen){
+            if(expandNr){ImGui.SetNextItemOpen(true);expandNr=false;}
+            if(ImGui.CollapsingHeader("DLSS NR · 神经渲染"))DrawNrDownload(gen);
+        }
         if(error.Length>0)ImGui.TextWrapped(error);
         if(log.Failure is {} failure)ImGui.TextWrapped("日志写入失败 · "+failure);
         DrawRuntimeStatus();
@@ -564,6 +579,8 @@ public sealed partial class Plugin : IDalamudPlugin
         if(mainCommand)cleanup.Run(()=>commands.RemoveHandler("/sodium"));
         if(legacyCommand)cleanup.Run(()=>commands.RemoveHandler("/fpcn"));
         if(initialized)cleanup.Run(RestoreOrHandOff);
+        nrCancel?.Cancel();
+        nrCancel?.Dispose();
         reportCancel.Cancel();
         reportCancel.Dispose();
         cleanup.Run(DisposeQuality);
