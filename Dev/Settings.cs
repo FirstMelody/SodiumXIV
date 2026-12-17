@@ -150,7 +150,7 @@ public sealed partial class Plugin
     private void DrawSettings()
     {
         bool nr=nrRouted&&fg is {Rtx:true};
-        var tabs=LightInstalled?(nr?NrLightPages:LightPages):(nr?NrPages:Pages);
+        var tabs=(LightInstalled||lwStatus?.NeedsHost==true)?(nr?NrLightPages:LightPages):(nr?NrPages:Pages);
         if(page>=tabs.Length)page=2;
         if(Segments("tabs",tabs,ref page,true)&&page>=2)Refresh();
         bool nrPage=page==0&&nr;

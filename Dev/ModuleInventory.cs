@@ -50,12 +50,12 @@ internal static class ModuleInventory
         try{
             game=Path.GetDirectoryName(process.MainModule?.FileName)??"";
             status.AppendLine($"进程运行 {(DateTime.Now-process.StartTime).TotalMinutes:F1} 分钟 · 私有内存 {process.PrivateMemorySize64/1048576} MiB · 工作集 {process.WorkingSet64/1048576} MiB · 句柄 {process.HandleCount} · 线程 {process.Threads.Count}");
-            if(game.Length>0)status.AppendLine($"游戏目录中存在 ReShade.ini · {File.Exists(Path.Combine(game,"ReShade.ini"))}");
         }catch(Exception e){status.AppendLine($"进程信息不完整 · {e.GetType().Name}");}
         try{status.AppendLine("特效宿主 · "+LightwardenHost.Capture().Description);}
         catch(Exception e){status.AppendLine("无法读取特效宿主 · "+e.GetType().Name);}
         status.AppendLine("图形相关模块候选（版本信息来自磁盘）");
         int errors=0;
+        bool incomplete=false;
         try{
             foreach(ProcessModule module in process.Modules){
                 token.ThrowIfCancellationRequested();
@@ -70,9 +70,16 @@ internal static class ModuleInventory
                     string row=$"{Cell(name)}\t{origin}\t{label}\t{Cell(info?.FileVersion)}\t{original}\t{Cell(info?.ProductName)}\t{Cell(info?.CompanyName)}";
                     rows.Add(row);
                     if(label!="-")status.AppendLine(row);
-                }catch(Exception){errors++;}
+                }catch(Exception){errors++;incomplete=true;}
             }
-        }catch(Exception e) when(e is not OperationCanceledException){status.AppendLine($"模块枚举不完整 · {e.GetType().Name}");errors++;}
+        }catch(Exception e) when(e is not OperationCanceledException){status.AppendLine($"模块枚举不完整 · {e.GetType().Name}");errors++;incomplete=true;}
+        foreach(var name in new[]{"Lightwarden.addon64",LightwardenSetup.Controller}){
+            var target=Path.Combine(game,name);
+            var state=loaded.Contains(target)?"已加载":loaded.Any(p=>name.Equals(Path.GetFileName(p),StringComparison.OrdinalIgnoreCase))
+                ?"已加载（其他目录）":incomplete?"未知（模块枚举不完整）":"未加载";
+            var disk=game==""?"未知":File.Exists(target)?"存在":"未找到";
+            status.AppendLine($"{name} · 游戏目录 {disk} · {state}");
+        }
         foreach(string folder in new[]{"FSR","Streamline","XeSS"}){
             token.ThrowIfCancellationRequested();
             try{status.AppendLine($"{folder} 桥接 · {CheckBridge(Path.Combine(root,folder),loaded)}");}

@@ -113,14 +113,17 @@ internal sealed partial class LightwardenSetup(string game,string sodium,bool us
                 conflict="SodiumLight 为旧版或接口库缺失，请退出游戏后更新专用宿主";
             return Host.SodiumLight;
         }
-        if(!Bundled||File.Exists(Path.Combine(game,"ReShade.ini")))return Host.ReShade;
-        if(CanRestoreHostFile("dxgi.dll")&&!OtherHosts.Any(name=>Path.Exists(Path.Combine(game,name)))&&!ActiveInjector()&&
-            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RESHADE_BASE_PATH_OVERRIDE")))return Host.SodiumLight;
+        if(!Bundled)return Host.ReShade;
+        bool external=live.Route!=-1||!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RESHADE_BASE_PATH_OVERRIDE"))||ActiveInjector();
         // The host rewrites its INIs and log. A previous uninstall may have
         // deliberately left these files in place to preserve player settings.
         var existing=Proxies.FirstOrDefault(name=>Path.Exists(Path.Combine(game,name))&&!KeepHostConfig(name));
+        // ReShade.ini survives removal of the proxy. Offer an explicit private
+        // host install only when nothing could already be hosting the effects.
+        if(File.Exists(Path.Combine(game,"ReShade.ini"))&&(!BuiltIn||external||existing!=null))return Host.ReShade;
+        if(!external&&CanRestoreHostFile("dxgi.dll")&&!OtherHosts.Any(name=>Path.Exists(Path.Combine(game,name))))return Host.SodiumLight;
         if(existing!=null)conflict="保留已有 "+existing+"，不会安装第二个宿主";
-        else if(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RESHADE_BASE_PATH_OVERRIDE"))||ActiveInjector())
+        else if(external)
             conflict="检测到外部 ReShade 环境，已阻止重复安装";
         else return Host.OfferSodiumLight;
         return Host.ReShade;
@@ -179,17 +182,21 @@ internal sealed partial class LightwardenSetup(string game,string sodium,bool us
         internal bool InstalledThisSession {get;init;}
         internal bool CanAddControls=>Invalid==""&&MissingControls&&Files==Resources.Length&&Standard&&Mode!=Host.OfferSodiumLight;
         internal bool Installed=>!IncompleteHost&&Invalid==""&&!MissingControls&&Files==Resources.Length&&Standard&&Mode!=Host.OfferSodiumLight;
+        internal bool NeedsHost=>Mode==Host.OfferSodiumLight&&Files==Resources.Length&&Invalid==""&&Block=="";
         internal bool CanRepairAddons=>Installed&&AddonHint!=""&&Block=="";
         internal bool Complete=>Installed&&Configured&&Block==""&&Warning=="";
         internal string Guidance(bool pending,bool unloaded){
             if(Block!="")return Block;
             if(CanAddControls&&(Configured||pending))return "请先补齐控制组件";
             if(pending)return "请完整退出游戏后重启";
+            if(NeedsHost)return "未检测到特效宿主 · 可补装 SodiumLight";
             if(AddonHint!="")return AddonHint;
             if(!Complete)return "请安装或修复组件";
             if(!unloaded)return "";
             if(InstalledThisSession)return "请完整退出游戏后重启";
-            return Mode==Host.SodiumLight?"未加载 · 查看 SodiumLight.log":"未加载 · 查看 ReShade.log";
+            if(Mode==Host.ReShade&&Live.External=="")return "ReShade 未加载 · 请检查宿主安装";
+            if(Mode==Host.SodiumLight&&Live.Route!=1)return "SodiumLight 未加载 · 请重启游戏";
+            return "光照组件未加载 · 请运行 /sodium report";
         }
         public override string ToString()=>$"{Live.Description} · {(Mode==Host.ReShade?"ReShade 配置":Mode==Host.SodiumLight?"SodiumLight 配置":"可安装 SodiumLight")} · 资源 {Files}/{Resources.Length} · ReShade.fxh {(Standard?"已安装":"缺失")} · 深度与路径 {(Configured?"已配置":"待配置")}";
     }
@@ -232,7 +239,8 @@ internal sealed partial class LightwardenSetup(string game,string sodium,bool us
             Invalid=invalid,
             OldController=(controlHash==LegacyControl||mode==Host.ReShade&&controlHash==GroupsControl)&&
                 controlHash!=EmbeddedHashes.Value[Controller],
-            InstalledThisSession=BuiltIn&&(File.GetCreationTimeUtc(controller)>=Started||
+            InstalledThisSession=BuiltIn&&(mode==Host.SodiumLight&&File.GetCreationTimeUtc(Path.Combine(game,"dxgi.dll"))>=Started||
+                File.GetCreationTimeUtc(controller)>=Started||
                 File.GetCreationTimeUtc(Path.Combine(game,"Lightwarden.addon64"))>=Started)
         };
     }

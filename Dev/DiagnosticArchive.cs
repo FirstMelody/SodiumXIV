@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 
 namespace FramePerfect;
 
-// The game thread supplies a snapshot. Only read the plugin's own named logs.
+// The game thread supplies a snapshot. Only read explicitly named files.
 // Never recurse into a player's configuration folder or include Dalamud chat.
 internal static class DiagnosticArchive
 {
@@ -18,15 +18,18 @@ internal static class DiagnosticArchive
     private static readonly Regex HostEvent=new(
         @"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)? (?:[+-]\d\d:\d\d )?\[(?:INF|WRN|ERR|FTL)\] (?:\[LocalPlugin\] [^\r\n]*\bSodiumXIV\b|\[SodiumXIV\] |(?:\[[\w.]+\] )?SodiumXIV is leaking \d+ hooks!)",
         RegexOptions.NonBacktracking|RegexOptions.CultureInvariant);
-    internal static string Redact(string text)
+    internal static string Redact(string text,bool addonConfig=false)
     {
-        text=Email.Replace(Sensitive.Replace(text,"[已隐藏]"),"[邮箱]");
+        text=Sensitive.Replace(text,"[已隐藏]");
+        // ReShade uses Name@File.addon64 for disabled add-ons.
+        text=addonConfig?Email.Replace(text,m=>m.Value.EndsWith(".addon64",StringComparison.OrdinalIgnoreCase)||
+            m.Value.EndsWith(".addon",StringComparison.OrdinalIgnoreCase)?m.Value:"[邮箱]"):Email.Replace(text,"[邮箱]");
         foreach(var name in new[]{Environment.UserName,Environment.MachineName})
             if(name.Length>=3)text=text.Replace(name,"[本机]",StringComparison.OrdinalIgnoreCase);
         return text;
     }
 
-    internal static string Create(string root,string report,string settings,string plugins,float[] times,string timeline,CancellationToken token)
+    internal static string Create(string root,string report,string settings,string plugins,float[] times,string timeline,CancellationToken token,string? game=null)
     {
         var folder=Path.Combine(root,"Diagnostics");
         Directory.CreateDirectory(folder);
@@ -37,7 +40,7 @@ internal static class DiagnosticArchive
                 void Add(string file,string text){
                     token.ThrowIfCancellationRequested();
                     using var writer=new StreamWriter(zip.CreateEntry(file,CompressionLevel.Fastest).Open(),new UTF8Encoding(false));
-                    writer.Write(Redact(text));
+                    writer.Write(Redact(text,file.EndsWith(".addons.ini",StringComparison.Ordinal)));
                 }
                 var status=new StringBuilder(report);
                 Add("settings.txt",settings);
@@ -90,6 +93,7 @@ internal static class DiagnosticArchive
                     Tail("../../dalamud.log","dalamud-sodium.log",2*1024*1024,true);
                 Tail("SodiumNR/SodiumNR.log","SodiumNR.log",256*1024);
                 Tail("DLSSG/SodiumDlssg.log","SodiumDlssg.log",256*1024);
+                if(!string.IsNullOrEmpty(game))LightDiagnostics.Collect(game,status,Add,token);
                 ModuleInventory.SystemInfo(status);
                 using var process=Process.GetCurrentProcess();
                 Add("modules.txt",ModuleInventory.Read(process,root,status,token));

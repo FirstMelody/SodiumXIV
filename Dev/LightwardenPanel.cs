@@ -138,6 +138,13 @@ public sealed partial class Plugin
         }
     }
     private void DrawLightingTab(){
+        if(lwStatus is {NeedsHost:true} missing){
+            ImGui.TextWrapped(missing.Guidance(lwResult=="等待退出",true));
+            if(!lwRunning&&lwResult!="等待退出"&&ImGui.Button("补装 SodiumLight")){
+                page=2;lwExpand=true;lwConfirm=missing.Mode;Refresh();
+            }
+            return;
+        }
         if(lwStatus is {AddonHint.Length:>0}&&LwBlock==""){
             DrawAddonRepair();
             if(lwProgress.StartsWith("未完成"))ImGui.TextWrapped(lwProgress);

@@ -432,6 +432,36 @@ try{
         throw new Exception("cancelled report exported");
     }catch(OperationCanceledException){}
     Check(Directory.GetFiles(Path.GetDirectoryName(archive)!).Length==1,"unfinished diagnostic file");
+    var gameDir=directory.CreateSubdirectory("game-logs").FullName;
+    string GameFile(string name)=>Path.Combine(gameDir,name);
+    File.WriteAllText(GameFile("ReShade.ini"),"[GENERAL]\nPresetPath=PRIVATE_PRESET\n[ADDON]\nAddonPath=..\\PRIVATE_DIR\n"+
+        "DisabledAddons=Lightwarden@Lightwarden.addon64,Generic Depth,SodiumXIV Light Controls@SodiumLightControl.addon64\n"+
+        "Other=PRIVATE_VALUE\n[USER]\nDisabledAddons=PRIVATE_OTHER\n");
+    File.WriteAllText(GameFile("ReShade.log"),"Loading add-on from 'D:\\PRIVATE_PATH\\Lightwarden.addon64' failed 126\n"+
+        new string('x',300000)+"PRIVATE_MIDDLE"+new string('y',300000)+"\nEnd of log\npassword=PRIVATE_PASSWORD\n");
+    File.WriteAllText(GameFile("SodiumLight.ini"),"[ADDON]\nDisabledAddons=KeepUI\n");
+    File.WriteAllText(GameFile("SodiumLight.log"),"SodiumLight: DX11 effects active\nprivate@example.com");
+    File.WriteAllText(GameFile("SodiumLightPreset.ini"),"PRIVATE_LOOK");
+    string ExportLight()=>DiagnosticArchive.Create(root,"","","",[],"",default,gameDir);
+    using(var zip=ZipFile.OpenRead(ExportLight())){
+        string Read(string name){using var r=new StreamReader(zip.GetEntry(name)!.Open());return r.ReadToEnd();}
+        string cfg=Read("ReShade.addons.ini"),log=Read("ReShade.log"),summary=Read("report.txt");
+        Check(cfg.Contains("Lightwarden@Lightwarden.addon64")&&cfg.Contains("Controls@SodiumLightControl.addon64")&&
+            Read("SodiumLight.addons.ini").Contains("KeepUI")&&Read("SodiumLight.log").Contains("effects active"),"add-on names or logs lost");
+        Check(log.Contains("Lightwarden.addon64' failed 126")&&log.Contains("End of log")&&summary.Contains("首尾")&&
+            summary.Contains("Lightwarden.addon64 · 游戏目录")&&summary.Contains("SodiumLightControl.addon64 · 游戏目录"),"incomplete LW diagnostics");
+        var all=string.Join("\n",zip.Entries.Select(e=>Read(e.FullName)));
+        Check(!all.Contains("PRIVATE_")&&!all.Contains("private@example"),"host diagnostic privacy");
+    }
+    File.Delete(GameFile("ReShade.log"));
+    using(var locked=File.Open(GameFile("SodiumLight.log"),FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+    using(var zip=ZipFile.OpenRead(ExportLight())){
+        using var r=new StreamReader(zip.GetEntry("report.txt")!.Open());
+        string summary=r.ReadToEnd();
+        Check(summary.Contains("ReShade.log · 未找到")&&summary.Contains("SodiumLight.log · 无法读取")&&
+            zip.GetEntry("ReShade.log")==null&&zip.GetEntry("ReShade.addons.ini")!=null,"missing/locked host diagnostics");
+    }
+    Console.WriteLine("PASS host logs, split windows, redacted add-on keys, missing and locked files");
     Console.WriteLine("PASS ZIP contents, locked log tail, host filtering, redaction and cancellation");
 }finally{directory.Delete(true);}
 

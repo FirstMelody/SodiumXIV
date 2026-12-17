@@ -154,7 +154,8 @@ internal static class LightwardenTests
             !(waiting with { MissingControls=true }).Guidance(true,true).Contains("先补齐")||
             !waiting.Guidance(false,true).Contains("安装或修复")||
             !(ready with { InstalledThisSession=true }).Guidance(false,true).Contains("完整退出游戏")||
-            !ready.Guidance(false,true).Contains("ReShade.log")||
+            !ready.Guidance(false,true).Contains("ReShade 未加载")||
+            !(ready with {Live=new(-1,"dxgi.dll")}).Guidance(false,true).Contains("/sodium report")||
             ready.Guidance(false,false)!=""||(waiting with { Block="冲突" }).Guidance(true,true)!="冲突")
             throw new Exception("Lightwarden installation guidance");
         Console.WriteLine("PASS Lightwarden installation and restart guidance");
@@ -255,6 +256,7 @@ internal static class LightwardenTests
             var ext=Directory.CreateDirectory(Path.Combine(integrated,"game")).FullName;
             File.WriteAllText(Path.Combine(ext,"ffxiv_dx11.exe"),"");
             File.WriteAllText(Path.Combine(ext,"ReShade.ini"),output);
+            File.WriteAllText(Path.Combine(ext,"d3d11.dll"),"external proxy");
             var own=new LightwardenSetup(ext,ownDir);
             own.Install(http,false,()=>false,_=>{},ReShadeSettings.Apply,CancellationToken.None).GetAwaiter().GetResult();
             var controller=Path.Combine(ext,LightwardenSetup.Controller);
@@ -265,6 +267,26 @@ internal static class LightwardenTests
             if(!own.Inspect().Complete)throw new Exception("offline upgrade");
             try{own.AddControls();throw new Exception("overwrote existing controller");}catch(IOException){}
             Console.WriteLine("PASS independent Lightwarden controls with external ReShade and offline upgrade");
+            // Report 90c64d3f: all resources present, only the system DXGI/D3D11 loaded.
+            var orphan=root.CreateSubdirectory("orphan").FullName;
+            var orphanSetup=new LightwardenSetup(orphan,Directory.CreateDirectory(Path.Combine(root.FullName,"orphan-config","SodiumXIV")).FullName);
+            foreach(var name in LightInventory.Resources.Concat(new[]{LightInventory.Header,LightInventory.Control,"ffxiv_dx11.exe","ReShade.ini"})){
+                var dest=Path.Combine(orphan,name);
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                File.Copy(Path.Combine(ext,name),dest);
+            }
+            if(!orphanSetup.Inspect().NeedsHost||orphanSetup.Inspect(new(-1,"other.dll")).NeedsHost)
+                throw new Exception("stale ReShade.ini or external host detection");
+            var proxy=Path.Combine(orphan,"d3d11.dll");
+            File.WriteAllText(proxy,"user proxy");
+            if(orphanSetup.Inspect().NeedsHost)throw new Exception("ignored proxy on disk");
+            File.Delete(proxy);
+            handler.Requests=0;
+            orphanSetup.Install(http,true,()=>false,_=>{},(_,_)=>throw new Exception("edited external host"),CancellationToken.None,
+                LightwardenSetup.Host.OfferSodiumLight).GetAwaiter().GetResult();
+            if(handler.Requests!=0||orphanSetup.Inspect() is not {Mode:LightwardenSetup.Host.SodiumLight,Complete:true}||
+                File.ReadAllText(Path.Combine(orphan,"ReShade.ini"))!=output)throw new Exception("missing host repair");
+            Console.WriteLine("PASS orphan ReShade.ini, external host precedence, offline SodiumLight install with original INI preserved");
             var old=root.CreateSubdirectory("old").FullName;
             var oldGame=Directory.CreateDirectory(Path.Combine(old,"game")).FullName;
             var oldDir=Directory.CreateDirectory(Path.Combine(old,"pluginConfigs","SodiumXIV")).FullName;
@@ -277,6 +299,7 @@ internal static class LightwardenTests
             var legacyRenderer=Path.Combine(oldGame,"Lightwarden.addon64");
             var legacyFx=Path.Combine(oldGame,LightInventory.Resources.Last());
             var oldIni=Path.Combine(oldGame,"ReShade.ini");
+            File.WriteAllText(Path.Combine(oldGame,"d3d11.dll"),"external proxy");
             var oldControl=Path.Combine(oldGame,LightInventory.Control);
             File.WriteAllText(oldIni,input);
             File.WriteAllText(legacyRenderer,"legacy renderer");
@@ -310,6 +333,7 @@ internal static class LightwardenTests
                 File.Exists(oldControl)||File.ReadAllText(oldIni)!=input)throw new Exception("migration not reversible");
             Console.WriteLine("PASS borrowed LW upgrade, cached archive reuse, corruption, stale consent, controls and revert");
             File.Delete(oldIni);
+            File.Delete(Path.Combine(oldGame,"d3d11.dll"));
             preview=oldSetup.Inspect();
             if(preview.Mode!=LightwardenSetup.Host.OfferSodiumLight||preview.Upgrade?.Additions.Contains("dxgi.dll")!=true)
                 throw new Exception("host installation missing from upgrade consent");

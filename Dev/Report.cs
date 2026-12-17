@@ -65,7 +65,7 @@ public sealed partial class Plugin
         ImGui.SameLine();
         if(Volatile.Read(ref exporting)==0){
             if(ImGui.Button("导出诊断包"))StartReport();
-            if(ImGui.IsItemHovered())ImGui.SetTooltip("包含已加载插件和进程模块清单、设备与画面设置、近 30 秒性能摘要及插件日志。导出后打开文件位置，不会自动上传。");
+            if(ImGui.IsItemHovered())ImGui.SetTooltip("包含插件、模块、设置、性能与日志，包括 ReShade 和 SodiumLight 的日志及附加组件配置。\n仅保存到本机，不会自动上传。");
             if(reportPath.Length>0){
                 ImGui.SameLine();
                 if(ImGui.SmallButton("打开位置"))RevealReport(reportPath);
@@ -163,7 +163,7 @@ public sealed partial class Plugin
                     report.AppendLine(OutputSupport.Read(game.MainWindowHandle,renderLuid));
                 }catch(Exception e){report.AppendLine($"显示器信息读取失败 · {e.GetType().Name}");}
             }
-            return DiagnosticArchive.Create(root,report.ToString(),settings.ToString(),plugins,times,recent,token);
+            return DiagnosticArchive.Create(root,report.ToString(),settings.ToString(),plugins,times,recent,token,AppContextGameDir());
         },token);
     }
 

@@ -58,7 +58,8 @@ public sealed partial class Plugin
     private string LightwardenLive(){
         lwConflict="";
         bool own=lwStatus?.Mode==LightwardenSetup.Host.SodiumLight;
-        if(own&&NrModule("Lightwarden.addon64")==0)return "未加载渲染组件，请重启游戏并检查 SodiumLight.log";
+        if(lwStatus?.NeedsHost==true)return "未检测到特效宿主 · 可补装 SodiumLight";
+        if(own&&NrModule("Lightwarden.addon64")==0)return "SodiumLight 渲染组件未加载";
         if(!lwLoaded&&lwSetup.BuiltIn){
             if(lightLink!=null){lwConflict=LiveOwnership();return "内置光照";}
             if(NrModule("Lightwarden.addon64")==0)return "等待原版渲染组件加载";
@@ -258,7 +259,8 @@ public sealed partial class Plugin
 
     private void DrawLightwarden(){
         if(lwExpand)ImGui.SetNextItemOpen(true);
-        if(!ImGui.CollapsingHeader(LightInstalled?"Lightwarden · 已安装 1.208.4###lwSetup":"光照组件 · Lightwarden / ReShade / RenoDX###lwSetup")){lwAction=null;lwConfirm=null;return;}
+        if(!ImGui.CollapsingHeader(lwStatus?.NeedsHost==true?"Lightwarden · 缺少特效宿主###lwSetup":
+            LightInstalled?"Lightwarden · 已安装 1.208.4###lwSetup":"光照组件 · Lightwarden / ReShade / RenoDX###lwSetup")){lwAction=null;lwConfirm=null;return;}
         if(lwExpand){lwExpand=false;ImGui.SetScrollHereY(0);}
         if(Environment.TickCount64>=lwNext){
             lwNext=Environment.TickCount64+1000;
@@ -322,11 +324,11 @@ public sealed partial class Plugin
                 (!status.OldController||!status.Complete)&&LwBlock==""&&lwError==""&&(!lwLoaded||status.Warning=="")&&lwResult!="等待退出"){
                 bool offer=status.Mode==LightwardenSetup.Host.OfferSodiumLight;
                 if(lwConfirm!=status.Mode){
-                    if(Primary(lwSetup.BuiltIn?(offer?"安装内置光照和 SodiumLight":"安装或修复光照"):offer?"安装 SodiumLight 和原版 Lightwarden":$"安装或修复兼容配置 · {LightwardenSetup.Version}",20))lwConfirm=status.Mode;
+                    if(Primary(status.NeedsHost?"补装 SodiumLight":lwSetup.BuiltIn?(offer?"安装内置光照和 SodiumLight":"安装或修复光照"):offer?"安装 SodiumLight 和原版 Lightwarden":$"安装或修复兼容配置 · {LightwardenSetup.Version}",20))lwConfirm=status.Mode;
                 }else{
                     ImGui.TextDisabled(offer?"新增 dxgi.dll · 需重启游戏":dedicated?"需重启游戏":"退出游戏后备份并配置 ReShade");
                     if(!lwSetup.BuiltIn)ImGui.TextDisabled("安装原版插件 · 关闭其超分和 HDR");
-                    if(Primary("确认下载并配置"))StartLightwarden();
+                    if(Primary(status.NeedsHost?"确认补装":"确认下载并配置"))StartLightwarden();
                     ImGui.SameLine();
                     if(ImGui.Button("取消##lw"))lwConfirm=null;
                 }
