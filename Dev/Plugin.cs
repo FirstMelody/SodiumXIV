@@ -75,6 +75,8 @@ public sealed partial class Plugin : IDalamudPlugin
         this.pi = pi;
         this.commands = commands;
         var dir = pi.GetPluginConfigDirectory();
+        lwSetup=new(AppContextGameDir(),dir);
+        InitLightLook(dir);
         cache = new(Path.Combine(dir, "DLSS"));
         Directory.CreateDirectory(cache.Root);
         log = new FileLog(dir);
@@ -114,9 +116,10 @@ public sealed partial class Plugin : IDalamudPlugin
             if(dlss?.HooksOk==true)ResumeNrRoute(nrHandoff);
             Refresh();
             mainCommand=commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
-                HelpMessage="打开设置。xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留常驻 Flip，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗，report 导出诊断包。"
+                HelpMessage="打开设置。xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留常驻 Flip，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗，lw 光照兼容，report 导出诊断包。"
             });
             legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
+            InitOutputRateFont();
             pi.UiBuilder.OpenMainUi += Toggle;
             pi.UiBuilder.OpenConfigUi += Toggle;
             // Frames reach the output from Draw, so it must keep running in GPose,
@@ -167,27 +170,29 @@ public sealed partial class Plugin : IDalamudPlugin
                 error="";
             }else error=done.Exception?.GetBaseException().Message??"刷新失败";
         }
-        if(scan!=null||busy||presentation.Busy||(!scanRequested&&(!visible||page!=2)))return;
+        if(scan!=null||busy||presentation.Busy||(!scanRequested&&(!visible||page<2)))return;
         long now=Environment.TickCount64;
         if(!scanRequested&&now<nextScan)return;
         scanRequested=false;
+        ReadLightwardenPlugin();
         nextScan=now+15000;
         scan=Task.Run(()=>{
             var local=Directory.GetDirectories(cache.Root).Select(p=>Path.GetFileName(p)!)
                 .Where(v=>Version.TryParse(v,out var n)&&n.ToString()==v&&File.Exists(cache.PathFor(v)))
                 .OrderByDescending(v=>Version.Parse(v)).ToArray();
+            ScanLightwarden();
             return new LibrarySnapshot(runtime.Version,runtime.Saved,local,changed?null:Snapshot());
         });
     }
 
-    private void Toggle() { visible = !visible; confirmRestore=false; if (visible&&page==2) Refresh(); }
-    private void UpdateTrial(Dalamud.Plugin.Services.IFramework _) { trial.Tick(); UpdateQuality(); }
+    private void Toggle() { visible = !visible; confirmRestore=false; lwConfirm=null; if (visible&&page==2) Refresh(); }
+    private void UpdateTrial(Dalamud.Plugin.Services.IFramework _) { trial.Tick(); UpdateQuality(); UpdateLightLook(); }
     private void Draw()
     {
         fg?.Drawn();
         fg?.QueueOutput();
         PollLibraries();
-        if (GameUiHidden()) return;
+        if (HidePluginUi()) { HideLightingTab(); return; }
         if (visible && page==2 && Environment.TickCount64 >= nextChainRead && !presentation.Busy)
         {
             nextChainRead = Environment.TickCount64 + 5000;
@@ -212,8 +217,9 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         if(restartNotice)DrawRestartNotice();
         if(offerRuntimes&&fg!=null)DrawRuntimePrompt(fg.Runtimes);
-        if (!visible) return;
-        DrawWindow();
+        panelDrawn=false;
+        if (visible)DrawWindow();
+        if(!panelDrawn)HideLightingTab();
     }
     private Task? runtimeAudit;
     private string promptKey="";
@@ -236,17 +242,35 @@ public sealed partial class Plugin : IDalamudPlugin
         wantStreamline=offerStreamline&&!sl.Compatible;
         // A dismissal on an older GPU must not suppress a new dependency.
         promptKey=wantFsr||wantIntel||wantXeFg?$"{fg.AdapterName}|{wantFsr}|{wantIntel}|{wantXeFg}":"";
+        offerLight=lwSetup.BuiltIn&&lwStatus!=null&&!LightInstalled&&quality.LightPromptVersion!=BuildVersion;
         offerNr=fg.Rtx&&!quality.NrPromptSeen&&NrInstaller.Select(fg.AdapterName)!=NrInstaller.Variant.Unknown&&
             !NrInstaller.Installed(NrRoot)&&!HasExternalNr;
-        offerRuntimes=offerNr||offerStreamline||offerDlss||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
+        offerRuntimes=offerNr||offerLight||offerStreamline||offerDlss||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
         if(promptKey=="")quality.RuntimePromptKey="";
     }
-    private static bool GameUiHidden() => GameGui.GameUiHidden || ClientState.IsGPosing ||
-        Condition[ConditionFlag.OccupiedInCutSceneEvent] || Condition[ConditionFlag.WatchingCutscene] ||
-        Condition[ConditionFlag.WatchingCutscene78];
+    private bool HidePluginUi()
+    {
+        // A collapsed window still has visible=true. Manual hide always wins,
+        // including when the lighting editor can stay open in GPose/cutscenes.
+        if (GameGui.GameUiHidden) return true;
+        if (visible && page==3 && fullPanel!=null) return false;
+        return ClientState.IsGPosing || Condition[ConditionFlag.OccupiedInCutSceneEvent] ||
+            Condition[ConditionFlag.WatchingCutscene] || Condition[ConditionFlag.WatchingCutscene78];
+    }
     private bool openDiagnostics;
     private void DrawDiagnostics()
     {
+        if(fg is {Paused:false} state){
+            void Detail(string line){
+                foreach(var part in line.Split('·',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries))
+                    ImGui.TextWrapped(part);
+            }
+            if(state.Combined||state.Enabled){
+                Detail(state.ScheduleStats);
+                if(state.SeparateHud){Detail(state.HudReport);Detail(state.UiSampleText);}
+            }
+            if(state.LayerStatus is {Length:>0} layers)Detail(layers);
+        }
         if(fg is {} gen){
             bool keep=quality.PreferFlip;
             if(Switch("常驻 Flip",ref keep)){
@@ -293,17 +317,17 @@ public sealed partial class Plugin : IDalamudPlugin
             ImGuiWindowFlags.AlwaysAutoResize|ImGuiWindowFlags.NoCollapse);
         try{
             if(draw){
-                ImGui.TextWrapped("DLSS 文件已更换。请完全退出《最终幻想 XIV》并重新启动游戏，新的版本才会生效。仅重载插件无效。");
+                ImGui.TextWrapped("DLSS 已更新，请重启游戏。");
                 if(Primary("我知道了"))open=false;
             }
         }finally{ImGui.End();}
         if(!open)restartNotice=false;
     }
 
-    private bool offerRuntimes,checkedLibraries,librariesScanned,promptChecked,offerDlss;
+    private bool offerRuntimes,checkedLibraries,librariesScanned,promptChecked,offerDlss,offerLight,wantLight;
     private int promptFamily;
     private bool wantDlss,wantFsr,wantIntel,wantXeFg,offerStreamline,wantStreamline,promptCuda;
-    private const string ThirdPartyWarning="第三方兼容后端会改变 NVAPI 行为，上游仅建议离线使用。";
+    private const string ThirdPartyWarning="第三方 NVAPI 适配 · 仅建议离线使用";
     private void DrawRuntimePrompt(RuntimeManager manager){
         ImGui.SetNextWindowSize(new System.Numerics.Vector2(30*Em,0),ImGuiCond.Always);
         bool open=true;
@@ -312,7 +336,6 @@ public sealed partial class Plugin : IDalamudPlugin
         try{
             if(draw){
                 ImGui.TextWrapped($"当前显卡 · {fg!.AdapterName}");
-                ImGui.TextWrapped("已按显卡和当前设置推荐组件。优先复用本地文件，只下载缺失或校验失败的部分。");
                 if(offerDlss){
                     Switch($"可选更新 DLSS · {original} → {DllUpdater.Compatible}（约 56 MB）",ref wantDlss);
                     if(wantDlss){
@@ -330,17 +353,21 @@ public sealed partial class Plugin : IDalamudPlugin
                 if(offerStreamline){
                     Switch(promptCuda?sl.CudaDescription:sl.Description,ref wantStreamline);
                     if(sl.Compatible)ImGui.TextWrapped(ThirdPartyWarning);
-                    if(wantStreamline)ImGui.TextWrapped("仅安装到插件配置目录。完成后请完全重启游戏。");
+                    if(wantStreamline)ImGui.TextWrapped("安装后需重启游戏");
                 }
                 if(offerNr){
                     var variant=NrInstaller.Select(fg.AdapterName);
                     Switch("可选 · "+NrDescription(variant),ref wantNr);
                     if(wantNr&&variant==NrInstaller.Variant.Fp16)DrawNrWarning();
                 }
+                if(offerLight){
+                    Switch("可选 · Lightwarden 光照与后期",ref wantLight);
+                    if(wantLight)ImGui.TextWrapped("约 44 MB · 需重启游戏");
+                }
                 ImGui.Separator();
                 bool installAmd=wantFsr&&!amd.Installed,installIntel=wantIntel&&!intel.Installed;
                 bool installFg=wantXeFg&&!fg.Rtx&&!xeFg.Installed;
-                if((wantNr||wantDlss||installAmd||installIntel||installFg||wantStreamline)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy&&!xeFg.Busy&&!sl.Busy){
+                if((wantNr||wantLight||wantDlss||installAmd||installIntel||installFg||wantStreamline)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy&&!xeFg.Busy&&!sl.Busy){
                     ImGui.BeginDisabled(wantNr&&!acceptNr&&NrInstaller.Select(fg.AdapterName)==NrInstaller.Variant.Fp16);
                     if(Primary("下载并安装")){
                         if(wantNr)StartNrInstall(fg);
@@ -352,19 +379,20 @@ public sealed partial class Plugin : IDalamudPlugin
                             if(promptCuda)sl.InstallCuda();else sl.Install();
                         }
                         visible=true;page=2;Refresh();
+                        if(wantLight){lwExpand=true;lwConfirm=lwStatus?.Mode;}
                         open=false;
                     }
                     ImGui.EndDisabled();
                     ImGui.SameLine();
                 }
                 if(ImGui.Button("稍后再说"))open=false;
-                ImGui.TextWrapped("稍后可在「运行库与状态」中安装或更新。");
             }
         }finally{ImGui.End();}
         if(!open){
             offerRuntimes=false;
             quality.RuntimePromptKey=promptKey;
             if(offerNr){quality.NrPromptSeen=true;acceptNr=false;}
+            if(offerLight)quality.LightPromptVersion=BuildVersion;
             if(offerDlss)quality.DlssPromptSeen=true;
             if(offerStreamline)quality.StreamlinePromptSeen=promptFamily;
             quality.Save();
@@ -410,6 +438,7 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         if(error.Length>0)ImGui.TextWrapped(error);
         if(log.Failure is {} failure)ImGui.TextWrapped("日志写入失败 · "+failure);
+        DrawLightwarden();
         DrawRuntimeStatus();
     }
     private void CheckLibraries(bool all=true)
@@ -459,7 +488,7 @@ public sealed partial class Plugin : IDalamudPlugin
                         return;
                     }
                     if(bundle.Available){
-                        ImGui.TextWrapped("官方新版尚未完成本插件的兼容性测试。安装后需重启游戏。");
+                        ImGui.TextWrapped("新版未验证 · 需重启游戏");
                         if(ImGui.Button("下载并安装新版"))bundle.Install();
                     }
                     if(bundle.Current!=bundle.Default){
@@ -467,7 +496,6 @@ public sealed partial class Plugin : IDalamudPlugin
                     }else ImGui.TextColored(Subtle,"当前使用兼容版");
                     if(!bundle.IsIntel&&bundle.Current!=bundle.Previous&&Directory.Exists(bundle.Previous)&&ImGui.Button("回退至 4.0.1.2740"))
                         bundle.Select(bundle.Previous);
-                    if(labels.Length>1)ImGui.TextWrapped("XeFG 与 XeLL 配套更新。");
                 }finally{ImGui.TreePop();}
             }
         }finally{ImGui.PopID();}
@@ -515,6 +543,7 @@ public sealed partial class Plugin : IDalamudPlugin
     }
     private void DrawRuntimeStatus()
     {
+        UpdateHud();
         Section($"工作状态    ·    v{BuildVersion}");
         if(fg==null)ImGui.TextWrapped("画面模块不可用  "+qualityInfo);
         else
@@ -527,11 +556,8 @@ public sealed partial class Plugin : IDalamudPlugin
             Row("输出");
             ImGui.TextUnformatted(fg.WaitingForWorld?(fg.Combined?"Flip · 进入游戏后补帧":"原始帧 · 进入游戏后补帧"):fg.Combined?(fg.DlssActive?(fg.DlssXefg?"XeFG + Flip":"DLSSG + Flip"):fg.IntelActive?$"XeFG ×{fg.ActiveXe} + Flip":"FSR FG ×2 + Flip"):
                 fg.Flip?"Flip":fg.Enabled?"FSR FG ×2":"游戏原生");
-            if(fg.WaitingForWorld)ImGui.TextWrapped("标题和角色选择界面仅显示原始帧。");
-            else if(fg.Combined)ImGui.TextWrapped(fg.ComboHud.Length>0?fg.ComboHud:fg.ComboStatus);
-            else if(fg.Enabled)ImGui.TextWrapped(fg.Rate.Length>0?fg.Rate:"等待补帧输入");
-            if((fg.Combined||fg.Enabled)&&!fg.Paused&&fg.ScheduleStats.Length>0)
-                ImGui.TextWrapped(fg.ScheduleStats);
+            if(!fg.WaitingForWorld&&fg.Combined)ImGui.TextWrapped(fg.ComboHud.Length>0?fg.ComboHud:fg.ComboStatus);
+            else if(!fg.WaitingForWorld&&fg.Enabled)ImGui.TextWrapped(fg.Rate.Length>0?fg.Rate:"等待补帧输入");
             if(pacing?.HookOk!=true&&graphCount==0)ImGui.TextColored(Warn,"未接入游戏 Present");
             if(fg.CaptureConflict)ImGui.TextWrapped(FrameGeneration.CaptureWarning);
             else if(cleanWindow?.Attached==true)ImGui.TextColored(Mint,"CleanWindow · 仅捕获游戏主画面");
@@ -542,10 +568,7 @@ public sealed partial class Plugin : IDalamudPlugin
             HudSettings();
         }
         DrawReportActions();
-        if(fg is {SeparateHud:true,Paused:false} && (fg.Enabled||fg.Combined)&&fg.HudReport.Length>0)ImGui.TextWrapped(fg.HudReport);
-        if(fg is {SeparateHud:true,Paused:false}&&(fg.Enabled||fg.Combined)&&fg.UiSampleText.Length>0)ImGui.TextWrapped(fg.UiSampleText);
         if(fg?.XeLLDiagnostic is {Length:>0} ll)ImGui.TextWrapped("上次异常 · "+ll);
-        if(fg?.LayerStatus is {Length:>0} layers)ImGui.TextWrapped(layers);
         if(openDiagnostics){ImGui.SetNextItemOpen(true);openDiagnostics=false;}
         if(ImGui.CollapsingHeader("详细诊断与呈现测试"))DrawDiagnostics();
     }
@@ -583,7 +606,9 @@ public sealed partial class Plugin : IDalamudPlugin
         nrCancel?.Dispose();
         reportCancel.Cancel();
         reportCancel.Dispose();
+        cleanup.Run(DisposeLightLook);
         cleanup.Run(DisposeQuality);
+        cleanup.Release(outputRateFont);
         cleanup.Release(gpuLoad);
         cleanup.Release(presentation);
         cleanup.Release(log);

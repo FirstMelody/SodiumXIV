@@ -14,7 +14,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -56,9 +56,12 @@ jobs:
       - name: Build plugin package
         shell: pwsh
         run: |
-          $options = @{}
+          $options = @{ WithSodiumLight = $true }
           if ($env:GITHUB_REF_TYPE -eq 'tag') { $options.ReleaseTag = $env:GITHUB_REF_NAME }
           ./Dev/Pack.ps1 @options
+          $env:DALAMUD_HOME = $env:DALAMUD_LIB_PATH
+          dotnet run --project tests/LightPanel -c Release -- Dev/bin/Release/SodiumXIV.dll
+          if ($LASTEXITCODE) { throw "Embedded Lightwarden panel verification failed" }
 
       - name: Check plugin routing, output transitions and frame limiter
         shell: pwsh

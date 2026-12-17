@@ -109,3 +109,36 @@ internal sealed class GpuReserve
         else Cap=baseline*.98f;
     }
 }
+
+// The native watchdog detects no progress. A compositor can also advance at
+// a trickle while almost every source frame is rejected by the worker.
+internal enum CongestionAction { None, Drain, Rebuild, Original }
+internal sealed class OutputCongestion
+{
+    int consecutive,attempts;
+    long eligibleAt,lastAttempt,previous;
+    internal void Start(long now){
+        consecutive=0;
+        previous=0;
+        eligibleAt=Math.Max(now+2500,lastAttempt+7000);
+    }
+    internal CongestionAction Observe(long now,long ms,bool eligible,long inputs,long outputs,
+        int busy,int missed,double presentMs,double workerMs,bool hasPresent){
+        if(previous!=0&&now-previous is <800 or >1600)consecutive=0;
+        previous=now;
+        bool stalled=eligible&&now>=eligibleAt&&ms is >=800 and <=1600&&inputs*1000>=10*ms&&
+            outputs>=0&&outputs*100<=inputs*85&&busy>=5&&busy*5L>=inputs*2&&busy*5L>=missed*4L&&
+            (hasPresent?presentMs>=55:workerMs>=100);
+        if(!stalled){consecutive=0;return CongestionAction.None;}
+        if(++consecutive<3)return CongestionAction.None;
+        consecutive=0;
+        if(now-lastAttempt>60000)attempts=0;
+        lastAttempt=now;
+        eligibleAt=now+7000;
+        return ++attempts switch {1=>CongestionAction.Drain,2=>CongestionAction.Rebuild,_=>CongestionAction.Original};
+    }
+    internal void Rebuilt(long now){
+        attempts=Math.Max(attempts,2);
+        lastAttempt=now;
+    }
+}

@@ -1,0 +1,135 @@
+// SodiumXIV integration for Lightwarden 1.208.4. AGPL-3.0-or-later.
+using Dalamud.Plugin;
+using Newtonsoft.Json;
+
+namespace Lightwarden;
+
+public sealed partial class Plugin
+{
+    private static string PanelDirectory => Path.Combine(PluginInterface.GetPluginConfigDirectory(),"Lightwarden");
+    private Action? PanelRequest;
+    internal static bool ExternalReShade { get; private set; }
+    internal static string HostIni => ExternalReShade ? "ReShade.ini" : "SodiumLight.ini";
+    private volatile bool userOnly;
+    private bool previousGpose,previousCutscene,previousHidden;
+    public static IDisposable CreatePanel(IDalamudPluginInterface pi, Action request, out Action<bool> draw, out Func<bool> enabled,
+        Func<(float Ms,int Load)> sample, bool shared, out Action<bool> setUserOnly)
+    {
+        ExternalReShade=shared;
+        var plugin=pi.Create<Plugin>() ?? throw new InvalidOperationException("无法初始化光照控制器");
+        setUserOnly=value=>{
+            plugin.userOnly=value;
+            if(value)return;
+            plugin.gameOwnToggled=false;
+            if(!plugin.config.Enabled){
+                plugin.config.Enabled=true;
+                plugin.MarkConfigChanged();
+            }
+        };
+        plugin.previousGpose=pi.UiBuilder.DisableGposeUiHide;
+        plugin.previousCutscene=pi.UiBuilder.DisableCutsceneUiHide;
+        plugin.previousHidden=pi.UiBuilder.DisableUserUiHide;
+        plugin.PanelRequest=request;
+        plugin.InitPerformance(sample);
+        draw=plugin.RenderPanel;
+        enabled=()=>plugin.LwOn;
+        return plugin;
+    }
+    private void RestoreUi()
+    {
+        if(PanelRequest==null)return;
+        PanelRequest=null;
+        readPerformance=null;
+        var ui=PluginInterface.UiBuilder;
+        ui.DisableGposeUiHide=previousGpose;
+        ui.DisableCutsceneUiHide=previousCutscene;
+        ui.DisableUserUiHide=previousHidden;
+    }
+    private void RenderPanel(bool visible)
+    {
+        if(!loaded)return;
+        if(!visible && window.IsOpen)window.OnClose();
+        window.IsOpen=visible;
+        if(visible){
+            DrawPerformance();
+            window.Draw();
+        }
+    }
+    private static Configuration? PanelRead()
+    {
+        return ReadProfile(PanelDirectory,Directory.GetParent(PluginInterface.GetPluginConfigDirectory())!.FullName);
+    }
+    private static Configuration? ReadProfile(string directory,string root)
+    {
+        var path=Path.Combine(directory,"settings.json");
+        bool import=!File.Exists(path);
+        if(import)path=Path.Combine(root,"Lightwarden.json");
+        if(!File.Exists(path))return null;
+        var settings=JsonConvert.DeserializeObject<Configuration>(File.ReadAllText(path),new JsonSerializerSettings{TypeNameHandling=TypeNameHandling.None})
+            ?? throw new InvalidDataException("光照配置为空");
+        if(import){
+            settings.HdrOwn=settings.HdrOutput=settings.DlssControls=settings.FsrOn=false;
+            var presets=Path.Combine(Path.GetDirectoryName(path)!,"Lightwarden","presets");
+            if(Directory.Exists(presets)){
+                var target=Directory.CreateDirectory(Path.Combine(directory,"presets"));
+                foreach(var file in Directory.EnumerateFiles(presets,"*"+PresetCore.Extension)){
+                    var dest=Path.Combine(target.FullName,Path.GetFileName(file));
+                    if(!File.Exists(dest))File.Copy(file,dest);
+                }
+            }
+            WriteProfile(directory,settings);
+        }
+        return settings;
+    }
+    private static void PanelSave(Configuration value)=>WriteProfile(PanelDirectory,value);
+    private static void WriteProfile(string directory,Configuration value)
+    {
+        var path=Path.Combine(Directory.CreateDirectory(directory).FullName,"settings.json");
+        var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            File.WriteAllText(temp,JsonConvert.SerializeObject(value,Formatting.Indented));
+            File.Move(temp,path,true);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
+    }
+}
+
+internal static class Zh
+{
+    private static readonly Dictionary<string,string> words=Load();
+    private static Dictionary<string,string> Load()
+    {
+        var result=new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach(var name in new[]{"zh.tsv","manual.tsv"}){
+            using var reader=new StreamReader(typeof(Zh).Assembly.GetManifestResourceStream("Lightwarden."+name)!);
+            while(reader.ReadLine() is {} line){
+                int tab=line.IndexOf('\t');
+                if(tab>0)result[line[..tab].Replace("\\n","\n")]=line[(tab+1)..];
+            }
+        }
+        return result;
+    }
+    internal static string Text(string s)
+    {
+        if(string.IsNullOrEmpty(s))return s;
+        if(words.TryGetValue(s.Trim(),out var zh))return zh;
+        if(s.StartsWith("The author's own look,",StringComparison.Ordinal))return "作者默认预设";
+        if(s.StartsWith("Keeps Lightwarden's effects on while",StringComparison.Ordinal))return "加载画面淡入淡出时仍保留效果，避免短暂闪回原画。";
+        if(s.StartsWith("Sets every row below at once.",StringComparison.Ordinal))return "同时调整下方所有画质选项。极高保留全部细节，降低档位可以提高帧率。各项档位不一致时显示自定义。";
+        if(s.StartsWith("Custom: a row's settings",StringComparison.Ordinal))return "自定义表示此项参数与内置档位不一致。";
+        if(s.StartsWith("Type part of a setting's name",StringComparison.Ordinal))return "输入中英文设置名，例如薄雾或阴影，点击结果跳转。";
+        if(s.StartsWith("The key for \"The game's own picture\"",StringComparison.Ordinal))return "设置原画对比快捷键。关闭面板后仍有效，建议搭配组合键避免输入时误触。";
+        if(s.StartsWith("Options marked \"(experimental)\"",StringComparison.Ordinal))return "显示所有页面中尚未启用的实验选项。";
+        if(s.StartsWith("On: every setting, in tabs",StringComparison.Ordinal))return "打开后显示全部分类，关闭后只显示常用设置。";
+        return s;
+    }
+    internal static string Label(string s)
+    {
+        if(string.IsNullOrEmpty(s)||s.StartsWith("##",StringComparison.Ordinal))return s;
+        int at=s.IndexOf("##",StringComparison.Ordinal);
+        var name=at<0?s:s[..at].TrimEnd();
+        var zh=Text(name);
+        return zh==name?s:zh+"###"+s;
+    }
+    internal static string[] Options(string[] a)=>Array.ConvertAll(a,Text);
+    internal static string Options(string s)=>string.Join('\0',Options(s.Split('\0')));
+}

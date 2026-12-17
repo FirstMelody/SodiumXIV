@@ -349,9 +349,9 @@ foreach($backend in 'FsrFlip','IntelFlip','DlssFlip','CudaFlip'){
     }
     $fallback=$type.GetMethod('FallBackToFlip',$flags)
     $type.GetField('trialRequested',$flags).SetValue($probe,$true)
-    if($fallback.Invoke($probe,@())){throw 'Trial unexpectedly became persistent'}
+    if($fallback.Invoke($probe,@([Type]::Missing))){throw 'Trial unexpectedly became persistent'}
     $type.GetField('trialRequested',$flags).SetValue($probe,$false)
-    if(!$fallback.Invoke($probe,@()) -or !$type.GetProperty('SessionFlip',$flags).GetValue($probe)){
+    if(!$fallback.Invoke($probe,@([Type]::Missing)) -or !$type.GetProperty('SessionFlip',$flags).GetValue($probe)){
         throw 'Slow generation disabled Flip'
     }
     $type.GetField('engine',$flags).SetValue($probe,[IntPtr]::Zero)

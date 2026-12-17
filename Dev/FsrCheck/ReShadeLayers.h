@@ -13,9 +13,11 @@ struct Frame {
     }
 };
 inline thread_local Frame current;
+inline void (*earlyEffects)(void* runtime)=nullptr;
 inline void beginEffects(void* runtime,void* cmd,UINT64,UINT64){
     auto& s=current;
-    if(!s.back||s.runtime)return;
+    if(!s.back){if(earlyEffects)earlyEffects(runtime);return;}
+    if(s.runtime)return;
     s.runtime=runtime;s.commands=cmd;
     if(s.before)s.context->CopyResource(s.before.Get(),s.back.Get());
 }
@@ -100,7 +102,7 @@ inline bool connect(IDXGISwapChain* source){
         if(source)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             reinterpret_cast<LPCWSTR>((*reinterpret_cast<void***>(source))[0]),&owner);
         if(attach(owner))return true;
-        for(auto name:{L"dxgi.dll",L"ReShade64.dll",L"d3d11.dll"}){
+        for(auto name:{L"SodiumLightApi.dll",L"dxgi.dll",L"ReShade64.dll",L"d3d11.dll"}){
             auto mod=GetModuleHandleW(name);
             if(mod!=owner&&attach(mod))return true;
         }

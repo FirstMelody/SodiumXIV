@@ -11,7 +11,7 @@ struct UnifiedSession {
     bool shown{},paused{};
     UINT resumeCount{},resumeFrame{};
     bool resuming{};
-    ULONGLONG resumeUntil{};
+    ULONGLONG resumeUntil{},drainStarted{};
     ULONGLONG progress=GetTickCount64();
     UINT lastCount{};
     ULONGLONG inputAt=GetTickCount64();
@@ -208,10 +208,26 @@ static void pauseUnified(UnifiedSession& s){
     s.e->ready=false;
     s.e->skipped=true;
 }
+// Called by the owner under the same gate as unifiedPoll. Keep the worker
+// running to retire queued GPU work, without blocking the game or changing focus.
+API int unifiedRecover(UnifiedRef* ref){
+    if(!ref||!*ref)return 0;
+    auto& s=**ref;
+    if(!s.shown||s.paused||s.drainStarted||s.e->fault)return 0;
+    pauseUnified(s);
+    s.drainStarted=GetTickCount64();
+    return 1;
+}
 static int progressStatus(UnifiedSession& s,UINT* info,ULONGLONG now){
     auto& e=*s.e;
     info[0]=e.realCount;info[1]=e.generatedCount;info[2]=e.displayCount;info[3]=e.phase;
     if(int rc=e.fault.load())return rc;
+    if(s.drainStarted){
+        const auto elapsed=now-s.drainStarted;
+        if(e.busy||e.rendering||info[0]!=UINT(e.frame))return elapsed>=1500?-1001:4;
+        if(elapsed<200)return 4;
+        s.drainStarted=0;
+    }
     if(s.paused){
         s.paused=false;
         s.resumeUntil=now+2500;
@@ -272,12 +288,13 @@ API int unifiedPoll(UnifiedRef* ref,UINT* info){
     if(!IsWindow(s.owner)||!IsWindow(s.popup))return -1002;
     RECT r{};
     if(!Borderless::active(s.owner,r)){
+        s.drainStarted=0;
         pauseUnified(s);
         return 2;
     }
     if(int change=trackWindow(s,r))return change;
     auto rc=progressStatus(s,info,GetTickCount64());
-    if(rc<0)return rc;
+    if(rc<0||rc==4)return rc;
     if(rc==3){
         ShowWindow(s.popup,SW_HIDE);
         s.shown=false;

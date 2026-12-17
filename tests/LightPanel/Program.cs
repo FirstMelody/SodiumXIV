@@ -1,0 +1,83 @@
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Text.Json;
+using Lightwarden;
+var budget=new LightBudget();
+var now=0L;
+float ms=39;
+int gpu=99;
+Func<(float,int)> readTiming=()=>(ms,gpu);
+void Tick(int count,bool active=true){
+    for(int i=0;i<count;i++)budget.Update(now+=500,active,false,readTiming);
+}
+void Check(bool ok,string name){if(!ok)throw new Exception(name);}
+Check(budget.Shadow(4096)==4096&&budget.Characters(0)==0&&!budget.HalfRate(false),"native pass through");
+budget.Configure(LightBudget.Balanced,50,now);
+Check(budget.Shadow(4096)==2048&&budget.Characters(0)==6&&budget.Characters(2)==2&&
+    budget.ShadowSamples(4)==4&&budget.ShadowSamples(3)==2&&budget.HalfRate(false),"quality ceilings");
+budget.Configure(LightBudget.Fast,50,now);
+Check(budget.Level==3&&budget.Characters(12)==3&&!budget.Below(true,2),"fast");
+budget.Configure(LightBudget.Adaptive,50,now);
+Tick(30,false);
+Check(budget.Level==1&&!budget.Sampling,"background");
+gpu=66;Tick(25);
+Check(budget.Level==1,"CPU bottleneck");
+gpu=99;Tick(3);
+Check(budget.Level==1,"short spike");
+Tick(1);
+Check(budget.Level==2,"sustained overload");
+Tick(5);
+Check(budget.Level==2,"cooldown");
+Tick(30);
+Check(budget.Level==4&&budget.ShadowSamples(3)==4,"adaptive minimum");
+ms=13;Tick(9);
+Check(budget.Level==4,"do not immediately restore");
+Tick(80);
+Check(budget.Level==1,"recovery");
+ms=float.NaN;Tick(5);
+Check(!budget.Sampling&&budget.Level==1,"stale timing");
+budget.Configure(0,50,now);
+Check(budget.Level==0&&budget.ShadowSamples(3)==3&&budget.Shadow(4096)==4096&&budget.Below(true,2),"restore native");
+Console.WriteLine("PASS native, balanced, performance, pressure, hysteresis, inactive game and restoration");
+var lib=Environment.GetEnvironmentVariable("DALAMUD_HOME")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"XIVLauncherCN","addon","Hooks","dev");
+AssemblyLoadContext.Default.Resolving+=(alc,id)=>{
+    var file=Path.GetFullPath(Path.Combine(lib,id.Name+".dll"));
+    return File.Exists(file)?alc.LoadFromAssemblyPath(file):null;
+};
+var host=Assembly.Load(File.ReadAllBytes(args[0]));
+using var stream=host.GetManifestResourceStream("SodiumLightPanel.dll")!;
+var assembly=AssemblyLoadContext.Default.LoadFromStream(stream);
+if(args.Length==3)HookCheck.Run(assembly,lib,args[2]);
+var panel=assembly.GetType("Lightwarden.Plugin",true)!;
+var zh=assembly.GetType("Lightwarden.Zh",true)!;
+const BindingFlags flags=BindingFlags.Static|BindingFlags.NonPublic;
+var label=zh.GetMethod("Label",flags)!.CreateDelegate<Func<string,string>>();
+if(!label("Enable Lightwarden##on").StartsWith("启用光照与后期###")||label("##hidden")!="##hidden")throw new Exception("labels");
+var root=Directory.CreateTempSubdirectory();
+try{
+    var dir=Path.Combine(root.FullName,"SodiumXIV","Lightwarden");
+    var original=Path.Combine(root.FullName,"Lightwarden.json");
+    if(args.Length>1)File.Copy(args[1],original);
+    else File.WriteAllText(original,"""{"Enabled":true,"PresetLoaded":"Default","PresetLoadedShipped":true,"FirstLook":0,"GameOwnKey":113}""");
+    var before=File.ReadAllBytes(original);
+    var presets=root.CreateSubdirectory("Lightwarden/presets");
+    File.WriteAllText(Path.Combine(presets.FullName,"test.lwpreset"),"original");
+    var read=panel.GetMethod("ReadProfile",flags)!;
+    var one=read.Invoke(null,[dir,root.FullName])!;
+    var two=read.Invoke(null,[dir,root.FullName])!;
+    if(!before.SequenceEqual(File.ReadAllBytes(original))||File.ReadAllText(Path.Combine(dir,"presets","test.lwpreset"))!="original")
+        throw new Exception("source profile changed");
+    foreach(var field in new[]{"Enabled","PresetLoaded","PresetLoadedShipped","GameOwnKey","FirstLook"}){
+        var f=one.GetType().GetField(field)!;
+        if(!Equals(f.GetValue(one),f.GetValue(two)))throw new Exception(field);
+        Console.WriteLine($"{field} {f.GetValue(two)}");
+    }
+    var window=panel.GetNestedType("BridgeWindow",BindingFlags.NonPublic)!;
+    var pages=(Array)window.GetField("Pages",flags)!.GetValue(null)!;
+    var tabs=(string[])window.GetField("TopTabs",flags)!.GetValue(null)!;
+    foreach(var page in pages)foreach(var name in new[]{"Top","Sub"}){
+        var key=(string)page!.GetType().GetProperty(name)!.GetValue(page)!;
+        if(key!="ReShade"&&key!=""&&label(key)==key)throw new Exception("missing translation "+key);
+    }
+    Console.WriteLine($"PASS {tabs.Length} tabs, {pages.Length} pages, preset import, persistence and identifiers");
+}finally{root.Delete(true);}

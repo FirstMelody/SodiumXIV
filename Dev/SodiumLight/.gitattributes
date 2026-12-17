@@ -1,0 +1,2 @@
+# The native and managed control protocol uses the SHA-256 of the raw bytes.
+Controls.txt text eol=crlf

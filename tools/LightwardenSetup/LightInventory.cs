@@ -1,0 +1,175 @@
+﻿#nullable disable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace FramePerfect;
+
+// Shared by the plugin and the .NET Framework exit helper. No paths from the
+// inventory are used as destinations without resolving them against this list.
+internal sealed class LightInventory
+{
+    internal static readonly string[] Reno={"renodx-dlss5.addon64","dlss5-dx11-bridge.addon64","dlss5-bridge.addon64"};
+    internal const string Disabled=".sodium-disabled";
+    internal const string Control="SodiumLightControl.addon64";
+    internal const string Profile="@profile";
+    internal const string Plugin="@plugin/";
+    internal const string Ini="ReShade.ini";
+    internal static readonly string[] Host={"SodiumLight.ini","SodiumLightPreset.ini","SodiumLight-Notices.txt","SodiumLightApi.dll","dxgi.dll"};
+    internal static readonly string[] Addon={"Lightwarden.dll","Lightwarden.deps.json","Lightwarden.json","LICENSE.txt","NOTICE.txt"};
+    internal static readonly string[] Shaders={"Bloom","Diffusion","DoF","Finish","Grade","Halation","Lens","LensFlare","Light","MotionBlur","Tonemap"};
+    internal static readonly string[] Resources=new[]{"Lightwarden.addon64","reshade-shaders/Textures/Lightwarden_LUT.png","reshade-shaders/Textures/Lightwarden_LensDirt.png"}
+        .Concat(Shaders.Select(x=>"reshade-shaders/Shaders/Lightwarden_"+x+".fx")).ToArray();
+    const string Header="reshade-shaders/Shaders/ReShade.fxh";
+    readonly Dictionary<string,(string path,string hash,string mode,string original)> entries=new();
+    readonly Dictionary<string,string> paths=new();
+    readonly string file;
+    internal bool Exists=>File.Exists(file);
+    internal bool Paused=>entries.Values.Any(x=>x.mode=="paused");
+    internal bool Owns(string name)=>entries.TryGetValue(name,out var item)&&item.mode=="created";
+    internal string Expected(string name)=>entries.TryGetValue(name,out var item)?item.hash:"";
+    internal int Created=>entries.Values.Count(x=>x.mode=="created");
+    internal int Borrowed=>entries.Values.Count(x=>x.mode=="existing");
+    internal LightInventory(string game,string backups){
+        game=Path.GetFullPath(game).TrimEnd('\\','/');
+        string sodium=Directory.GetParent(backups).FullName;
+        string configs=Directory.GetParent(sodium).FullName;
+        string installed=Path.Combine(Directory.GetParent(configs).FullName,"installedPlugins","Lightwarden","1.208.4");
+        file=Path.Combine(sodium,"Lightwarden-"+Digest(Encoding.UTF8.GetBytes(game.ToUpperInvariant())).Substring(0,20)+".manifest");
+        foreach(var name in Resources.Concat(Host).Concat(Reno).Concat(new[]{Header,Control,Ini,"d3d11.dll","ReShade64.dll"}))
+            paths.Add(name,Path.Combine(game,name.Replace('/',Path.DirectorySeparatorChar)));
+        paths.Add(Profile,Path.Combine(configs,"Lightwarden.json"));
+        foreach(var name in Addon)paths.Add(Plugin+name,Path.Combine(installed,name));
+        if(!Exists)return;
+        Safe(file);
+        foreach(var line in File.ReadAllLines(file)){
+            var fields=line.Split('|');
+            if(fields.Length!=4||!paths.ContainsKey(fields[0])||fields[1].Length!=64)
+                throw new InvalidDataException("光照清单损坏");
+            var name=fields[0];
+            var mode=fields[2];
+            if(!(mode=="existing" || (mode=="paused"&&Reno.Contains(name)) ||
+                (mode=="changed"&&(name==Ini||name==Profile)) ||
+                (mode=="created"&&(Resources.Contains(name)||Host.Contains(name)||name==Header||name==Control||name.StartsWith(Plugin,StringComparison.Ordinal)))))
+                throw new InvalidDataException("光照清单条目无效");
+            entries.Add(name,(paths[name],fields[1],mode,fields[3]));
+        }
+    }
+    internal static void Safe(string path){
+        for(var current=Path.GetFullPath(path);current!=null;current=Path.GetDirectoryName(current)){
+            if((File.Exists(current)||Directory.Exists(current))&&(File.GetAttributes(current)&FileAttributes.ReparsePoint)!=0)
+                throw new IOException("检测到链接 · "+Path.GetFileName(current));
+        }
+    }
+    static string Digest(byte[] bytes){
+        using var hash=SHA256.Create();
+        return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-","");
+    }
+    internal static string Hash(string path){
+        using var hash=SHA256.Create();
+        using var stream=File.OpenRead(path);
+        return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-","");
+    }
+    internal void Track(string name,bool created=false,string verified=null){
+        var path=paths[name];
+        Safe(path);
+        var hash=Hash(path);
+        if(verified!=null&&hash!=verified)throw new IOException("文件已变化 · "+name);
+        if(!created&&entries.ContainsKey(name))return;
+        entries[name]=(path,hash,created?"created":"existing","");
+    }
+    internal void Changed(string name,byte[] before){
+        var path=paths[name];
+        var original=entries.TryGetValue(name,out var prev)&&prev.mode=="changed"&&prev.hash==Digest(before)
+            ?prev.original:Convert.ToBase64String(before);
+        entries[name]=(path,Hash(path),"changed",original);
+    }
+    internal void Save(){
+        Safe(file);
+        if(entries.Count==0){File.Delete(file);return;}
+        var tmp=file+"."+Guid.NewGuid().ToString("N");
+        try{
+            File.WriteAllLines(tmp,entries.Select(e=>string.Join("|",e.Key,e.Value.hash,e.Value.mode,e.Value.original)));
+            if(Exists)File.Replace(tmp,file,null);else File.Move(tmp,file);
+        }finally{if(File.Exists(tmp))File.Delete(tmp);}
+    }
+    internal void UpdatedControl(string oldHash,string newHash){
+        if(Expected(Control)==oldHash){
+            entries[Control]=(paths[Control],newHash,entries[Control].mode,"");
+            Save();
+        }
+    }
+    internal void ToggleReno(bool pause){
+        var undo=new Stack<Action>();
+        try{
+            foreach(var name in Reno){
+                var path=paths[name];
+                if(!entries.TryGetValue(name,out var item)||item.mode!=(pause?"existing":"paused"))continue;
+                var src=pause?path:path+Disabled;
+                var dest=pause?path+Disabled:path;
+                Safe(src);Safe(dest);
+                if(Hash(src)!=item.hash||File.Exists(dest))throw new IOException("请检查 "+name);
+                File.Move(src,dest);
+                undo.Push(()=>File.Move(dest,src));
+                entries[name]=(path,item.hash,pause?"paused":"existing","");
+            }
+            if(undo.Count==0)throw new IOException("未找到已接管的 RenoDX");
+            Save();
+        }catch{while(undo.Count!=0)undo.Pop()();throw;}
+    }
+    internal string Remove(string backup){
+        if(!Exists)throw new IOException("没有光照清单");
+        var undo=new Stack<Action>();
+        int preserved=0;
+        try{
+            foreach(var pair in entries){
+                var item=pair.Value;
+                var path=item.path;
+                if(item.mode=="existing")continue;
+                Safe(path);
+                if(item.mode=="paused"){
+                    var disabled=path+Disabled;
+                    Safe(disabled);
+                    if(File.Exists(path)||Hash(disabled)!=item.hash)throw new IOException("无法恢复 "+pair.Key);
+                    File.Move(disabled,path);
+                    undo.Push(()=>File.Move(path,disabled));
+                    continue;
+                }
+                if(!File.Exists(path))continue;
+                byte[] restore=null;
+                if(item.mode=="changed")restore=Convert.FromBase64String(item.original);
+                var current=Hash(path);
+                if(current!=item.hash){
+                    if(pair.Key!=Ini||restore==null){preserved++;continue;}
+                    restore=ReShadeSettings.RestoreUnchangedKeys(restore,File.ReadAllBytes(path));
+                    if(restore==null){preserved++;continue;}
+                }
+                string copy=Path.Combine(backup,"saved-"+undo.Count+"-"+Path.GetFileName(path));
+                File.Copy(path,copy);
+                if(Hash(copy)!=current||Hash(path)!=current)throw new IOException("文件刚刚发生变化");
+                if(item.mode=="changed"){
+                    var temp=path+"."+Guid.NewGuid().ToString("N");
+                    try{
+                        File.WriteAllBytes(temp,restore);
+                        File.Replace(temp,path,null);
+                    }finally{if(File.Exists(temp))File.Delete(temp);}
+                    undo.Push(()=>File.Copy(copy,path,true));
+                }else{
+                    File.Delete(path);
+                    undo.Push(()=>File.Copy(copy,path));
+                }
+            }
+            File.Copy(file,Path.Combine(backup,"previous.manifest"));
+            File.Delete(file);
+            return "已解除管理"+(preserved>0?" · 保留已修改文件 "+preserved:"");
+        }catch{
+            var failures=new List<Exception>();
+            while(undo.Count>0)try{undo.Pop()();}catch(Exception ex){failures.Add(ex);}
+            if(failures.Count>0)throw new AggregateException("请检查卸载备份",failures);
+            throw;
+        }
+    }
+}

@@ -1,0 +1,292 @@
+﻿using System.IO.Compression;
+using System.IO.MemoryMappedFiles;
+using System.Net;
+
+namespace FramePerfect;
+
+internal static class LightwardenTests
+{
+    private sealed class Fixture(string dir):HttpMessageHandler
+    {
+        internal bool Corrupt;
+        internal int Requests;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken){
+            Requests++;
+            var uri=request.RequestUri!;
+            if(uri.Scheme!="https"||uri.Host is not ("github.com" or "raw.githubusercontent.com"))throw new Exception("unofficial URL");
+            byte[] data=File.ReadAllBytes(Path.Combine(dir,uri.Segments[^1]));
+            if(Corrupt)data[^1]^=1;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(data)});
+        }
+    }
+
+    static void Controls(){
+        var temp=Directory.CreateTempSubdirectory();
+        try{
+            string path=Path.Combine(temp.FullName,"LightLook.json");
+            var look=LightLook.Load(path);
+            look.Style(2);
+            var bloom=LightLook.All.Single(x=>x.Key=="Bloom.LW_ConvBloom");
+            look.Set(bloom,1);
+            if(look.Current["Bloom.LW_ConvBloom_Light"]!=0)throw new Exception("double bloom");
+            look.Slots[0]=new(look.Current);
+            look.Enabled=true;
+            look.Save(path);
+            var restored=LightLook.Load(path);
+            if(!restored.Enabled||restored.Slots[0]!["DoF.Lightwarden_DoF"]!=1||LightLook.Effects!=51)
+                throw new Exception("look save");
+            using var game=MemoryMappedFile.CreateNew(null,4096);
+            using var control=MemoryMappedFile.CreateNew(null,320);
+            using var b=game.CreateViewAccessor();
+            using var c=control.CreateViewAccessor();
+            c.Write(0,0x584C5753);
+            c.Write(4,LightLook.Layout);
+            b.Write(48,Environment.TickCount64);
+            b.Write(56,3);
+            b.Write(256+3748,0x401);
+            b.Write(40,Environment.TickCount64);
+            try{using var bad=new LightLink(control,game,1);throw new Exception("stole foreign heartbeat");}catch(IOException){}
+            b.Write(40,0L);
+            using(var link=new LightLink(control,game,1)){
+                restored.Current["GI"]=1;
+                link.Tick(restored,true,1.2f,1.6f,.1f,2);
+                var first=c.ReadInt32(8);
+                if(first==0||(first&1)!=0||c.ReadInt32(12)!=51||c.ReadInt64(32)!=1||
+                    b.ReadInt32(12)!=2||b.ReadSingle(64)!=1.2f||b.ReadInt32(56)!=3||
+                    b.ReadInt32(256+152)!=1||b.ReadInt32(256+3744)!=31||link.Post!=0x401)
+                    throw new Exception("bridge publish");
+                link.Tick(restored,false,1.3f,1.6f,.1f,0);
+                if(c.ReadInt32(8)!=first||b.ReadSingle(64)!=1.3f)throw new Exception("unexpected republish");
+                link.Suspend(restored,true);
+                if(b.ReadInt64(40)!=0||b.ReadInt64(304)!=0||c.ReadInt64(16)==0)throw new Exception("suspended heartbeat");
+                for(int i=0;i<LightLook.Effects;i++)
+                    if(LightLook.All[i].Kind=='T'&&c.ReadSingle(64+i*4)!=0)throw new Exception("residual technique");
+                link.Tick(restored,true,1.3f,1.6f,.1f,0);
+                if(b.ReadInt64(40)==0||c.ReadSingle(64+4*Array.IndexOf(LightLook.All,bloom))!=1)throw new Exception("lost preset");
+                b.Write(8,100);
+                b.Write(40,42L);
+                try{link.Tick(restored,true,0,0,0,0);throw new Exception("foreign control ignored");}catch(IOException){}
+            }
+            if(c.ReadInt64(16)!=0||b.ReadInt64(40)!=42)throw new Exception("ownership on detach");
+            b.Write(40,0L);b.Write(256+48,0L);
+            using(var link=new LightLink(control,game,1))link.Tick(look,true,0,0,0,0);
+            if(b.ReadInt64(40)!=0||b.ReadInt64(304)!=0)throw new Exception("unload heartbeat");
+            c.Write(4,123);
+            try{using var bad=new LightLink(control,game,1);throw new Exception("bad ABI");}catch(InvalidDataException){}
+            Console.WriteLine("PASS LightLook presets, scene inputs, protocol, hand-off and disposal");
+        }finally{temp.Delete(true);}
+    }
+
+    internal static void Run(){
+        Controls();
+        var ready=new LightwardenSetup.Status(14,true,true,"","",LightwardenSetup.Host.ReShade,new(),false);
+        var waiting=ready with { Configured=false };
+        if(!waiting.Guidance(true,true).Contains("完整退出游戏")||
+            !(waiting with { MissingControls=true }).Guidance(true,true).Contains("先补齐")||
+            !waiting.Guidance(false,true).Contains("安装或修复")||
+            !(ready with { InstalledThisSession=true }).Guidance(false,true).Contains("完整退出游戏")||
+            !ready.Guidance(false,true).Contains("ReShade.log")||
+            ready.Guidance(false,false)!=""||(waiting with { Block="冲突" }).Guidance(true,true)!="冲突")
+            throw new Exception("Lightwarden installation guidance");
+        Console.WriteLine("PASS Lightwarden installation and restart guidance");
+        const string input="[ADDON]\r\nDisabledAddons=Other\r\n[GENERAL]\r\nEffectSearchPaths=.\\,D:\\MyShaders\r\nPreprocessorDefinitions=X=7,RESHADE_DEPTH_INPUT_IS_REVERSED=0\r\n[Other]\r\nPerformanceMode=1\r\n";
+        var output=ReShadeSettings.ReShade(input);
+        if(!output.Contains("X=7,RESHADE_DEPTH_INPUT_IS_REVERSED=1")||!output.EndsWith("[Other]\r\nPerformanceMode=1\r\n")||
+           !output.Contains(@"D:\MyShaders,.\reshade-shaders\Shaders")||!output.Contains("DisabledAddons=Other")||
+           output!=ReShadeSettings.ReShade(output))throw new Exception("ReShade settings merge");
+        const string config="""{"$type":"Lightwarden.Configuration, Lightwarden","DlssControls":true,"PostBeforeUi":false,"HdrOwn":true,"Keep":42}""";
+        var profile=LightwardenConfig.Profile(config,out var warning);
+        if(!profile.Contains("\"Keep\": 42")||warning.Length==0||profile!=LightwardenConfig.Profile(profile,out var clear)||clear!="")
+            throw new Exception("Lightwarden profile");
+        Console.WriteLine("PASS Lightwarden profile and ReShade idempotent merge");
+        if(Environment.GetEnvironmentVariable("LW_FIXTURES") is not {Length:>0} dir)return;
+        var root=Directory.CreateTempSubdirectory();
+        try{
+            var game=root.CreateSubdirectory("game").FullName;
+            var sodium=root.CreateSubdirectory("pluginConfigs/SodiumXIV").FullName;
+            var plugins=root.CreateSubdirectory("installedPlugins").FullName;
+            var ini=Path.Combine(game,"ReShade.ini");
+            var settings=Path.Combine(root.FullName,"pluginConfigs","Lightwarden.json");
+            File.WriteAllText(Path.Combine(game,"ffxiv_dx11.exe"),"");
+            File.WriteAllText(ini,input);
+            File.WriteAllText(settings,config);
+            var setup=new LightwardenSetup(game,sodium,useControls:false);
+            var handler=new Fixture(dir);
+            using var http=new HttpClient(handler);
+            void Install(bool loaded=false)=>setup.Install(http,false,()=>loaded,_=>{},ReShadeSettings.Apply,CancellationToken.None).GetAwaiter().GetResult();
+            void Unchanged(){
+                if(File.ReadAllText(ini)!=input||File.ReadAllText(settings)!=config||setup.Inspect().Files!=0||Directory.EnumerateDirectories(plugins).Any())
+                    throw new Exception("partial install");
+            }
+            handler.Corrupt=true;
+            try{Install();throw new Exception("accepted corrupt zip");}catch(InvalidDataException){}
+            handler.Corrupt=false;
+            Unchanged();
+            var rest=Path.Combine(game,"ReShadeEffectShaderToggler.addon64");
+            File.WriteAllText(rest,"test");
+            try{Install();throw new Exception("ignored REST");}catch(InvalidOperationException){}
+            File.Delete(rest);
+            try{Install(true);throw new Exception("edited live profile");}catch(IOException){}
+            Unchanged();
+            var conflict=Path.Combine(game,"Lightwarden.addon64");
+            File.WriteAllText(conflict,"local");
+            try{Install();throw new Exception("overwrote local add-on");}catch(IOException){}
+            if(File.ReadAllText(conflict)!="local")throw new Exception("changed add-on");
+            File.Delete(conflict);
+            var blocked=Directory.CreateDirectory(Path.Combine(game,"reshade-shaders","Shaders","Lightwarden_Finish.fx"));
+            try{Install();throw new Exception("accepted directory");}catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){}
+            Unchanged();
+            blocked.Delete();
+            try{
+                setup.Install(http,false,()=>false,_=>{},(_,_)=>throw new IOException("helper unavailable"),CancellationToken.None).GetAwaiter().GetResult();
+                throw new Exception("ignored helper failure");
+            }catch(IOException){}
+            if(File.ReadAllText(ini)!=input||File.ReadAllText(settings)!=config||setup.Inspect().Files!=0||
+               Directory.EnumerateFiles(plugins,"*",SearchOption.AllDirectories).Any())throw new Exception("setup rollback");
+            Install();
+            handler.Requests=0;
+            Install();
+            if(handler.Requests!=0)throw new Exception("redownloaded complete LW");
+            if(!setup.Inspect().Complete||File.ReadAllText(ini)!=output||File.ReadAllText(settings)!=profile||
+               Directory.GetFiles(setup.Backups,"*",SearchOption.AllDirectories).Length!=3)throw new Exception("repair");
+            using var zip=ZipFile.OpenRead(Path.Combine(dir,"latest.zip"));
+            using var expected=zip.GetEntry("Lightwarden.dll")!.Open();
+            using var dll=File.OpenRead(Directory.GetFiles(plugins,"Lightwarden.dll",SearchOption.AllDirectories).Single());
+            if(!System.Security.Cryptography.SHA256.HashData(expected).SequenceEqual(System.Security.Cryptography.SHA256.HashData(dll)))
+                throw new Exception("vendor DLL changed");
+            Console.WriteLine("PASS official Lightwarden install, conflict/corruption, rollback, repair, unchanged DLL");
+            var clean=root.CreateSubdirectory("fresh").FullName;
+            File.WriteAllText(Path.Combine(clean,"ffxiv_dx11.exe"),"");
+            var fresh=new LightwardenSetup(clean,sodium);
+            using var resource=typeof(LightwardenSetup).Assembly.GetManifestResourceStream("SodiumLight.zip");
+            if(resource==null){
+                if(fresh.Inspect().Block=="")throw new Exception("no host in regular build");
+                return;
+            }
+            var integrated=root.CreateSubdirectory("Integrated").FullName;
+            var ownDir=Directory.CreateDirectory(Path.Combine(integrated,"pluginConfigs","SodiumXIV")).FullName;
+            var ext=Directory.CreateDirectory(Path.Combine(integrated,"game")).FullName;
+            File.WriteAllText(Path.Combine(ext,"ffxiv_dx11.exe"),"");
+            File.WriteAllText(Path.Combine(ext,"ReShade.ini"),output);
+            var own=new LightwardenSetup(ext,ownDir);
+            own.Install(http,false,()=>false,_=>{},ReShadeSettings.Apply,CancellationToken.None).GetAwaiter().GetResult();
+            var controller=Path.Combine(ext,LightwardenSetup.Controller);
+            if(!own.Inspect().Complete||!File.Exists(controller)||Directory.Exists(Path.Combine(integrated,"installedPlugins"))||
+               File.Exists(Path.Combine(ext,"dxgi.dll")))throw new Exception("independent installation");
+            File.Delete(controller);
+            own.AddControls();
+            if(!own.Inspect().Complete)throw new Exception("offline upgrade");
+            try{own.AddControls();throw new Exception("overwrote existing controller");}catch(IOException){}
+            Console.WriteLine("PASS independent Lightwarden controls with external ReShade and offline upgrade");
+            const LightwardenSetup.Host offer=LightwardenSetup.Host.OfferSodiumLight;
+            void InstallHost(LightwardenSetup.Host approved)=>fresh.Install(http,true,()=>false,_=>{},
+                (_,_)=>throw new Exception("private install edited ReShade.ini"),CancellationToken.None,approved).GetAwaiter().GetResult();
+            if(fresh.Inspect().Mode!=offer)throw new Exception("missing dedicated host option");
+            try{InstallHost(LightwardenSetup.Host.ReShade);throw new Exception("missing consent");}catch(IOException){}
+            foreach(var name in new[]{"dxgi.dll","d3d11.dll","ReShade64.dll","GShade.ini","SodiumLightPreset.ini","SodiumLightApi.dll"}){
+                var path=Path.Combine(clean,name);
+                File.WriteAllText(path,"mine");
+                try{InstallHost(offer);throw new Exception("ignored existing "+name);}catch(InvalidOperationException){}
+                if(File.ReadAllText(path)!="mine"||fresh.Inspect().Files!=0)throw new Exception("changed "+name);
+                File.Delete(path);
+            }
+            InstallHost(offer);
+            var result=fresh.Inspect();
+            if(result.Mode!=LightwardenSetup.Host.SodiumLight||!result.Complete||File.Exists(Path.Combine(clean,"ReShade.ini")))
+                throw new Exception($"dedicated host install {result} {result.Block}");
+            InstallHost(result.Mode);
+            var foreignIni=Path.Combine(clean,"ReShade.ini");
+            var foreignProxy=Path.Combine(clean,"d3d11.dll");
+            File.WriteAllText(foreignIni,output);
+            File.WriteAllText(foreignProxy,"external");
+            var external=fresh.Inspect(new(2,"d3d11.dll"));
+            if(external.Mode!=LightwardenSetup.Host.ReShade||!external.Complete||
+               !external.ToString().Contains("仅转发 DXGI")||!external.ToString().Contains("d3d11.dll"))
+                throw new Exception("active external host routing");
+            if(!fresh.Inspect(new(2,"d3d11.dll",true)).Block.Contains("Full Add-On Support")||
+               !fresh.Inspect(new(1,"ReShade64.dll",false,true)).Block.Contains("多个")||
+               fresh.Inspect(new(3)).Block==""||fresh.Inspect(new(4)).Block==""||fresh.Inspect(new(5)).Block=="")
+                throw new Exception("invalid host should block configuration");
+            File.Delete(foreignProxy);
+            if(fresh.Inspect(new(1)).Mode!=LightwardenSetup.Host.SodiumLight)
+                throw new Exception("stale ReShade.ini should not override active host");
+            if(fresh.Inspect(new(-2)).Block=="")throw new Exception("legacy host warning");
+            File.Delete(foreignIni);
+            Console.WriteLine("PASS ReShade precedence, limited add-on warning, multiple hosts and missing API");
+            using var hostZip=new ZipArchive(resource);
+            foreach(var entry in hostZip.Entries){
+                using var stream=entry.Open();
+                using var file=File.OpenRead(Path.Combine(clean,entry.Name));
+                if(!System.Security.Cryptography.SHA256.HashData(stream).SequenceEqual(System.Security.Cryptography.SHA256.HashData(file)))
+                    throw new Exception("corrupt payload "+entry.Name);
+            }
+            Console.WriteLine("PASS dedicated host opt-in, proxy conflicts, fresh installation and repair");
+            var fx=Path.Combine(clean,"reshade-shaders","Shaders","Lightwarden_Finish.fx");
+            var api=Path.Combine(clean,"SodiumLightApi.dll");
+            var archive="Lightwarden-1.208.4.zip";
+            File.Copy(Path.Combine(dir,archive),Path.Combine(clean,archive));
+            handler.Requests=0;
+            File.Delete(api);
+            File.Delete(fx);
+            if(fresh.Inspect().Complete)throw new Exception("incomplete host");
+            InstallHost(result.Mode);
+            if(handler.Requests!=0||!fresh.Inspect().Complete)throw new Exception("offline host and archive repair");
+            File.WriteAllText(fx,"personal edit");
+            if(fresh.Inspect().Installed)throw new Exception("corrupt shader not detected");
+            try{InstallHost(result.Mode);throw new Exception("overwrote shader");}catch(IOException){}
+            var broken=fresh.ManagementState().Repairable;
+            fresh.RepairAsset(broken,http,CancellationToken.None).GetAwaiter().GetResult();
+            if(!fresh.Inspect().Complete||handler.Requests!=0||
+                !Directory.GetFiles(fresh.Backups,"Lightwarden_Finish.fx",SearchOption.AllDirectories).Any(path=>File.ReadAllText(path)=="personal edit"))
+                throw new Exception("offline repair backup");
+            File.WriteAllText(fx,"personal edit");
+            var profilePath=Path.Combine(clean,"SodiumLightPreset.ini");
+            File.AppendAllText(profilePath,";my edits");
+            var backup=root.CreateSubdirectory("uninstall").FullName;
+            // Force a late error to verify recovery of files already removed.
+            File.WriteAllText(Path.Combine(backup,"previous.manifest"),"busy");
+            try{fresh.Inventory().Remove(backup);throw new Exception("ignored collision");}catch(IOException){}
+            if(!File.Exists(api)||!fresh.Inventory().Exists)throw new Exception("failed uninstall rollback");
+            backup=root.CreateSubdirectory("uninstall-success").FullName;
+            fresh.Inventory().Remove(backup);
+            if(File.Exists(api)||File.Exists(Path.Combine(clean,"dxgi.dll"))||fresh.Inventory().Exists||
+                File.ReadAllText(fx)!="personal edit"||!File.ReadAllText(profilePath).EndsWith(";my edits"))throw new Exception("lost edits");
+            Console.WriteLine("PASS inventory, integrity checks, local zip reuse, uninstall rollback and modified files");
+            var original=Path.Combine(ext,"Lightwarden.addon64");
+            var externalIni=Path.Combine(ext,"ReShade.ini");
+            // Simulate an installation predating inventory support.
+            File.Delete(Directory.GetFiles(ownDir,"*.manifest").Single());
+            own.Manage("adopt",(_,_,_)=>throw new Exception("adopt must not stage changes"));
+            if(own.Inventory().Created!=0||own.Inventory().Borrowed<15)throw new Exception("existing LW claimed");
+            own.Manage("legacy",(_,_,_)=>throw new Exception("unexpected helper"));
+            if(own.Inventory().Created!=1||!own.Inventory().Owns(LightwardenSetup.Controller))throw new Exception("unsafe legacy migration");
+            File.WriteAllText(externalIni,input);
+            handler.Requests=0;
+            own.Install(http,true,()=>false,_=>{},ReShadeSettings.Apply,CancellationToken.None).GetAwaiter().GetResult();
+            if(handler.Requests!=0||File.ReadAllText(externalIni)!=output)throw new Exception("failed offline adoption");
+            File.AppendAllText(externalIni,"UserEdit=true\r\n");
+            own.Inventory().Remove(root.CreateSubdirectory("external-remove").FullName);
+            if(File.Exists(controller)||!File.Exists(original)||File.ReadAllText(externalIni)!=input+"UserEdit=true\r\n")throw new Exception("borrowed components or ReShade keys");
+            Console.WriteLine("PASS adoption, legacy controls, ReShade rollback without losing unrelated edits");
+            var reno=Path.Combine(clean,LightInventory.Reno[0]);
+            var bridge=Path.Combine(clean,LightInventory.Reno[1]);
+            File.WriteAllText(reno,"addon"); File.WriteAllText(bridge,"bridge");
+            void Execute(string _,string folder,string action){
+                var inv=fresh.Inventory();
+                if(action=="remove")inv.Remove(folder);else inv.ToggleReno(action=="pause");
+            }
+            fresh.Manage("adopt",Execute);
+            File.WriteAllText(bridge+LightInventory.Disabled,"other");
+            try{fresh.Manage("pause",Execute);throw new Exception("overwrote existing disabled bridge");}catch(IOException){}
+            if(!File.Exists(reno)||fresh.Inventory().Paused)throw new Exception("partial RenoDX pause");
+            File.Delete(bridge+LightInventory.Disabled);
+            fresh.Manage("pause",Execute);
+            if(File.Exists(reno)||File.Exists(bridge)||!fresh.Inventory().Paused)throw new Exception("RenoDX pause");
+            fresh.Manage("resume",Execute);
+            fresh.Manage("pause",Execute);
+            fresh.Manage("remove",Execute);
+            if(File.ReadAllText(reno)!="addon"||File.ReadAllText(bridge)!="bridge")throw new Exception("RenoDX restore");
+            Console.WriteLine("PASS managed RenoDX and bridge conflict rollback, pause, resume and detach");
+        }finally{root.Delete(true);}
+    }
+}

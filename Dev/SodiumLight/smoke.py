@@ -1,0 +1,82 @@
+﻿"""Run smoke.cmd [repeat] after building, using the same LW_FIXTURES as CoreTests."""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from hashlib import sha256
+from pathlib import Path
+from zipfile import ZipFile
+
+fixtures = Path(os.environ['LW_FIXTURES'])
+render = fixtures / 'Lightwarden-1.208.4.zip'
+header = fixtures / 'ReShade.fxh'
+for path, digest in [
+    (render, '7f154ac2f76bd31b734d105fcce148c2f17421e0a66caf27ceb811bd0a360635'),
+    (header, '6dabfbbaf968c3871905d2ea17f96572ff7b1cec01310b5d0e5252b66b30174f')
+]:
+    if sha256(path.read_bytes()).hexdigest() != digest:
+        raise ValueError(f'Bad fixture: {path.name}')
+
+with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+    stage = Path(tmp)
+    shutil.copyfile('Smoke.exe', stage / 'Smoke.exe')
+    with ZipFile('SodiumLight.zip') as payload:
+        payload.extractall(stage)
+    with ZipFile(render) as package:
+        for entry in package.infolist():
+            name = entry.filename.removeprefix('Lightwarden-1.208.4/game folder/')
+            if name == entry.filename or entry.is_dir():
+                continue
+            if name == 'Lightwarden.addon64' or name.startswith('reshade-shaders/'):
+                dest = stage / name
+                dest.parent.mkdir(exist_ok=True, parents=True)
+                dest.write_bytes(package.read(entry))
+    shaders = stage / 'reshade-shaders' / 'Shaders'
+    shutil.copyfile(header, shaders / 'ReShade.fxh')
+    if sys.argv[1:] == ['groups']:
+        # Exercise the real external runtime without touching the session-wide
+        # LW scene channel of a running game. Only the stage is modified.
+        (stage / 'Lightwarden.addon64').unlink()
+        shutil.copyfile(os.environ['LW_RESHADE_DLL'], stage / 'd3d11.dll')
+        shutil.copyfile(stage / 'SodiumLight.ini', stage / 'ReShade.ini')
+        (shaders / 'User.fx').write_text('''#include "ReShade.fxh"
+float4 ProbePS(float4 p:SV_Position,float2 uv:TEXCOORD):SV_Target { return tex2D(ReShade::BackBuffer, uv); }
+technique UserBloom { pass { VertexShader = PostProcessVS; PixelShader = ProbePS; } }
+''')
+        preset = stage / 'SodiumLightPreset.ini'
+        preset.write_text('\n'.join(line+',UserBloom@User.fx' if line.startswith(('Techniques=', 'TechniqueSorting='))
+                                    else line for line in preset.read_text(encoding='utf-8-sig').splitlines())+'\n', encoding='utf-8')
+        subprocess.run([stage / 'Smoke.exe','groups'], cwd=stage, timeout=65, check=True)
+        print('Verified external effect groups, overlap detection and per-group DX11 GPU timestamps.')
+        sys.exit(0)
+    (shaders / 'Unrelated.fx').write_text('#error Unrelated shader should never be loaded')
+    child = subprocess.run([stage / 'Smoke.exe', *sys.argv[1:]], cwd=stage, timeout=165)
+    log = (stage / 'SodiumLight.log').read_text(encoding='utf-8', errors='replace')
+    cycles = 3 if len(sys.argv)>1 else 1
+    if child.returncode or 'Unrelated.fx' in log or log.count('found 78 bridge uniform(s) in 11 effect(s)') != cycles:
+        print(log[-2000:])
+        raise RuntimeError(f'Lightwarden smoke test failed, exit {child.returncode}')
+    print('Verified the packaged DX11 host, add-on bindings, overlay, effects and shader isolation.')
+
+    # A partial installation must still let the program create a DXGI factory.
+    api = stage / 'SodiumLightApi.dll'
+    saved = api.with_suffix('.bak')
+    api.rename(saved)
+    subprocess.run([stage / 'Smoke.exe', 'missing'], cwd=stage, timeout=30, check=True)
+    saved.rename(api)
+    print('Verified DXGI forwarding when the optional API DLL is missing.')
+
+    # Optionally exercise the real full add-on build. Only copy it into this
+    # disposable test directory. Never modify the supplied binary or game.
+    if os.environ.get('LW_RESHADE_DLL'):
+        (shaders / 'Unrelated.fx').unlink()
+        shutil.copyfile(os.environ['LW_RESHADE_DLL'], stage / 'd3d11.dll')
+        shutil.copyfile(stage / 'SodiumLight.ini', stage / 'ReShade.ini')
+        subprocess.run([stage / 'Smoke.exe'], cwd=stage, timeout=65, check=True)
+        proxy = (stage / 'SodiumLight.log').read_text(encoding='utf-8', errors='replace')
+        external = (stage / 'ReShade.log').read_text(encoding='utf-8', errors='replace')
+        if ('forwarding DXGI only (route 2)' not in proxy or 'Registering hooks' in proxy or
+                'Loading add-on' in proxy or 'found 78 bridge uniform(s) in 11 effect(s)' not in external):
+            raise RuntimeError('Expected only the external ReShade to own rendering')
+        print('Verified static dual imports, DXGI forwarding and a single external effect runtime.')

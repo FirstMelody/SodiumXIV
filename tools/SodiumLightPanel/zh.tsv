@@ -1,0 +1,165 @@
+A fixed distance	固定距离
+ACES (fitted)	ACES（拟合）
+Active	运行中
+After the grade	调色后
+AgX Punchy	AgX（高反差）
+Aperture	光圈
+Applied	已应用
+Atmosphere	大气
+Automatic	自动
+Back to	返回
+Back to before	恢复到修改前
+Balanced (24 taps)	均衡（24 次采样）
+Before	之前
+Before the grade	调色前
+Blizzards	暴雪
+Bones	骨骼
+Bubble	气泡
+Buffer maps	缓冲区映射
+Buffer unmaps	解除缓冲区映射
+Buffer updates	缓冲区更新
+Capsule shadows	胶囊体阴影
+Characters only	仅角色
+Classic (1.1)	经典（1.1）
+Clear Skies	碧空
+Clear and fair	碧空与晴朗
+Command lists run	命令列表执行
+Contrast-adaptive	对比度自适应
+Customize	自定义
+Cutscene	过场动画
+Depth	深度
+Depth clears	深度清除
+Dispatch	调度
+Draw	绘制
+Draw (indexed)	索引绘制
+Draw (indirect)	间接绘制
+Dust Storms	扬沙
+Enabled	已启用
+Export the preset	导出预设
+Exported to	已导出到
+Extreme (192)	极致（192）
+Eyes: lid shadow	眼睑阴影
+FNumber	光圈值
+Fair Skies	晴朗
+Fast (16 taps)	快速（16 次采样）
+Flags	标志
+Fog x	雾效倍率
+Fog: rolling mist	翻滚薄雾
+Folders on this PC	本机文件夹
+Fringing	色散
+GI and AO	全局光照与遮蔽
+Gales	暴风
+Gameplay	游戏中
+Generic Depth	通用深度
+Glowing parts only	仅发光部件
+Grain on/off	切换颗粒
+Hair edges	发丝边缘
+Hand	手部
+Haze x	薄霾倍率
+Heat	炎热
+Heat Waves	热浪
+High (24)	高（24）
+High (3 x 12)	高（3×12）
+High (32 taps)	高（32 次采样）
+High (40)	高（40）
+High (64)	高（64）
+Histogram	直方图
+Hot Spells	酷热
+Import a preset	导入预设
+Its normals	自身法线
+LUT before/after	对比 LUT 前后
+Lamps on scenery	场景灯光
+Lamps with shadows	带阴影的灯光
+Leave out	排除
+Lens: softer glows	镜头柔化辉光
+Lifted	提亮
+Light (8 taps)	轻量（8 次采样）
+Lightwarden DoF's	Lightwarden 景深
+Lightwarden GI off	停用全局光照
+Lightwarden LUTs	Lightwarden 查找表
+Lightwarden's snow	Lightwarden 积雪
+Loading	加载中
+Low (12 samples)	低（12 次采样）
+Low (8 samples)	低（8 次采样）
+Luma	亮度
+LutA	LUT A
+LutB	LUT B
+Medium (16)	中（16）
+Medium (2 x 8)	中（2×8）
+Medium (48)	中（48）
+Natural	自然
+Needs	需要
+Normal picture	正常画面
+Not applied	未应用
+Not applied yet	尚未应用
+Not drawn (	未绘制（
+Not exported (	未导出（
+Not imported (	未导入（
+Not logged in	尚未登录
+Not pasted (	未粘贴（
+Not started	未启动
+Option	选项
+Origin	原点
+Placed light	场景光源
+Planar	平面
+RGB parade	RGB 分量示波器
+Rain and showers	雨与阵雨
+Ready	已就绪
+Really delete	确认删除
+Refl	反射
+Resource copies	资源复制
+Rotation	旋转
+Running (	运行中（
+Samplers destroyed	已销毁的采样器
+Sandstorms	沙尘暴
+Shaders	着色器
+Shaders created	已创建的着色器
+Shaders destroyed	已销毁的着色器
+Showers	阵雨
+Smallest on screen	屏幕上最小尺寸
+Smooth steps	平滑步进
+Smoothness	平滑度
+Snow and blizzards	雪与暴雪
+Speaker: none	无人说话
+Starting	启动中
+Stop	停止
+Stopped	已停止
+Sun shadow pass	日光阴影通道
+Swirl	旋焦
+Talk	对话
+Textures	纹理
+That didn't work (	操作失败（
+That name is taken	该名称已被使用
+The haze's light	薄霾光照
+The look	画面风格
+The mirror	镜面
+The nearest lamp	最近灯光
+Those edges can be	这些边缘可以
+Thunder	打雷
+Thunder and storms	雷与雷雨
+Thunderstorms	雷雨
+Translation	平移
+Ultra (112)	极高（112）
+Ultra (32)	极高（32）
+Ultra (4 x 16)	极高（4×16）
+Ultra (48 taps)	极高（48 次采样）
+Ultra (96)	极高（96）
+Vectorscope	矢量示波器
+Version	版本
+Very high (72)	很高（72）
+Viewport binds	视口绑定
+Views destroyed	已销毁的视图
+Waiting	等待中
+Waves drawn	已绘制的波浪
+What a patch broke	游戏更新导致的失效项
+Where	位置
+Where EXR files go	EXR 保存位置
+Wind	风
+Wind and gales	风与暴风
+Written by	作者
+Your light	自定义光源
+Zone edits	区域编辑
+Compile-time options (recompiles)	编译选项（更改后重新编译）
+ms a frame	每帧耗时（毫秒）
+share	占比
+noise	波动

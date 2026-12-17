@@ -1,17 +1,33 @@
 param(
     [ValidatePattern('^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')]
-    [string]$ReleaseTag
+    [string]$ReleaseTag,
+    [switch]$WithSodiumLight
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $options = @()
+$package = 'SodiumXIV'
+$env:PYTHONUTF8 = '1'
+if ($ReleaseTag) { $WithSodiumLight = $true }
+if ($WithSodiumLight) {
+    python (Join-Path $root '../tools/SodiumLightPanel/build.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Lightwarden controller build failed' }
+    & (Join-Path $root 'SodiumLight\build.cmd')
+    if ($LASTEXITCODE -ne 0) { throw 'SodiumLight build failed' }
+    $options += '-p:WithSodiumLight=true'
+    if (!$ReleaseTag -and !$env:GITHUB_ACTIONS) { $package = 'SodiumXIV-Light' }
+} else {
+    & (Join-Path $root 'SodiumLight\build.cmd') controls-only
+    if ($LASTEXITCODE -ne 0) { throw 'Light controls build failed' }
+    $options += '-p:WithLightControls=true'
+}
 if ($env:DALAMUD_LIB_PATH) { $options += "-p:DalamudLibPath=$env:DALAMUD_LIB_PATH" }
 else { $env:DALAMUD_HOME = Join-Path $env:APPDATA 'XIVLauncherCN\addon\Hooks\dev' }
 if ($ReleaseTag) { $options += "-p:Version=$($ReleaseTag.Substring(1)).0" }
 dotnet build (Join-Path $root 'SodiumXIV.csproj') -c Release @options
 if ($LASTEXITCODE -ne 0) { throw '编译失败' }
 
-$stage = Join-Path $root 'bin\Release\SodiumXIV'
+$stage = Join-Path $root "bin\Release\$package"
 if (Test-Path -LiteralPath $stage) {
     $directory = Get-Item -LiteralPath $stage -Force
     if ($directory.FullName -ne [IO.Path]::GetFullPath($stage) -or $directory.LinkType) { throw 'Unexpected package staging path' }
@@ -75,13 +91,22 @@ Copy-Item "$root\XeMfg\LICENSE" "$fg\XeMFG-LICENSE.txt"
 Copy-Item "$root\FsrCheck\ANTILAG-LICENSE.txt" $fg
 Copy-Item "$root\..\assets\icon.png" $stage
 Copy-Item "$root\..\README.md" $stage
-$zip = Join-Path $root 'bin\Release\SodiumXIV.zip'
+$zip = Join-Path $root "bin\Release\$package.zip"
+if ($WithSodiumLight) {
+    Copy-Item "$root\obj\SodiumLight\SodiumLight-Notices.txt" $stage
+    Copy-Item "$root\obj\SodiumLight\SodiumLightPanel-source.zip" $stage
+    Copy-Item "$root\..\tools\SodiumLightPanel\NOTICE.txt" "$stage\Lightwarden-Notice.txt"
+    Copy-Item "$root\SodiumLight\SodiumLight.md" $stage
+} else {
+    Copy-Item "$root\obj\SodiumLight\reshade\LICENSE.md" "$stage\ReShade-SDK-LICENSE.md"
+}
 $forbidden=@($amd,'nvngx_dlss.dll','libxess.dll','libxess_fg.dll','libxell.dll')
 if(Get-ChildItem $stage -Recurse -File | Where-Object Name -In $forbidden){throw "Vendor runtime found in plugin package"}
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
 & (Join-Path $root "../scripts/check-package.ps1") -Path $zip
 "已打包 $zip（$([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB）"
 
+if ($package -eq 'SodiumXIV-Light') { return }
 $url = "$($entry.RepoUrl)/releases/download/$tag/SodiumXIV.zip"
 $entry | Add-Member -NotePropertyMembers @{
     DownloadLinkInstall = $url

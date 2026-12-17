@@ -110,8 +110,11 @@ internal static class NrInstaller
                     if(!Valid(dest,asset))throw new IOException($"已有不同版本的 {name}，已保留。请退出游戏并备份移走该文件后重试。");
                     continue;
                 }
-                var local=Path.Combine(game,name);
-                if(name==Model&&File.Exists(local)&&Valid(local,asset)){
+                var downloads=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads");
+                var local=new[]{game,downloads,root}.SelectMany(dir=>new[]{Path.Combine(dir,name),Path.Combine(dir,asset.Name)})
+                    .Distinct(StringComparer.OrdinalIgnoreCase).FirstOrDefault(path=>File.Exists(path)&&new FileInfo(path).LinkTarget==null&&Valid(path,asset));
+                if(local!=null){
+                    progress("复用本地 "+name);
                     File.Copy(local,temp);
                     if(!Valid(temp,asset))throw new IOException("本地推理库复制校验失败");
                 }else await Download(http,asset,temp,progress,ct);

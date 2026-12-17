@@ -57,7 +57,7 @@ public sealed partial class Plugin
         return csv.ToString();
     }
 
-    private string DiagnosticSummary()=>$"SodiumXIV {BuildVersion}\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.ScheduleStats}\n{fg?.LayerStatus}\n{fg?.HudReport}\n{fg?.UiStatusText}\n{fg?.UiSampleText}\n{fg?.XeLLDiagnostic}\n{fg?.AdapterName} · {gpuText} {gpuHint}\n超分路由 · {fg?.RouteReason}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}";
+    private string DiagnosticSummary()=>$"SodiumXIV {BuildVersion}\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.ScheduleStats}\n{fg?.LayerStatus}\n{fg?.HudReport}\n{fg?.UiStatusText}\n{fg?.UiSampleText}\n{fg?.XeLLDiagnostic}\n{fg?.AdapterName} · {gpuText} {gpuHint}\n{LwReport()}\n超分路由 · {fg?.RouteReason}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}";
 
     private void DrawReportActions()
     {
@@ -109,6 +109,8 @@ public sealed partial class Plugin
     {
         // Snapshot Dalamud state before switching to a worker.
         var plugins=LoadedPlugins();
+        ReadLightwardenPlugin();
+        lwLive=LightwardenLive();
         if(fg?.AdapterReady==true){
             try{inputInfo=FrameInputs.Read();}catch(Exception){ /* Keep the last sample. */ }
             try{chainInfo=DisplayStatus();}catch(Exception){ /* Device transition. */ }
@@ -127,6 +129,7 @@ public sealed partial class Plugin
             .AppendLine($"保存 {OutputSettings.SavedMode(quality)} · 请求 {fg?.SelectedMode} · 当前引擎 {fg?.ActiveMode} · 角色已入场 {fg?.InWorld} · 正在切换 {fg?.Changing} · 后台暂停 {fg?.Paused} · 独占全屏 {fg?.ExclusiveOutput}")
             .AppendLine($"ChillFrame {fg?.ExternalPacing} · Acrylic {fg?.AcrylicLoaded} · CleanWindow 过滤 {cleanWindow?.Attached==true} · 冲突 {fg?.CaptureConflict}")
             .AppendLine($"NR {nrRouted} · 配置 {nrProfile} · 独立版 {standalone!=null} · {standaloneError} {standalone?.Failure}")
+            .AppendLine($"DLSS SR · {standalone?.SrLabel??srWait}")
             .AppendLine($"NR 工作尺寸 {snapshot.WorkW}×{snapshot.WorkH} · 目标 {snapshot.TargetW}×{snapshot.TargetH} · 交付 {snapshot.Delivered} · 跳过 {snapshot.Skipped} · 模型 {snapshot.ModelUs} us")
             .AppendLine($"{qualityInfo} · {fg?.DlssError} · {fg?.LatencyStats} · {pacing?.ReflexState}")
             .AppendLine($"{fg?.ComboHud} · {fg?.Rate} · {fg?.UiStatusText}")

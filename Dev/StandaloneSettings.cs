@@ -11,7 +11,7 @@ public sealed partial class Plugin
     private float workScale;
     private bool editingScale;
     private int nrModelState;
-    private string standaloneError="";
+    private string standaloneError="",srWait="";
     private NrSetting[] nrDisplay=[];
     private NrSetting? nrPasses;
     private readonly NrSetting?[] nrFollow=new NrSetting?[5];
@@ -20,6 +20,7 @@ public sealed partial class Plugin
     {
         if(NrModule("renodx-dlss5.addon64")!=0)
         {
+            srWait="";
             if(standalone!=null)
             {
                 standalone.Dispose();
@@ -31,8 +32,7 @@ public sealed partial class Plugin
             }
             return;
         }
-        if(standalone!=null || nrInstalling || dlss?.HooksOk!=true || fg is not {Rtx:true} ||
-            NrModule("nvngx_dlss.dll")==0)return;
+        if(standalone!=null || nrInstalling || dlss?.HooksOk!=true || fg is not {Rtx:true})return;
         var directory=Path.Combine(qualityDir,"SodiumNR");
         if(!NrInstaller.Installed(directory))return;
         try
@@ -41,7 +41,13 @@ public sealed partial class Plugin
             if(NrModule("SodiumNR.dll")!=0)throw new InvalidOperationException("旧实例尚未释放");
             var ini=Path.Combine(directory,"SodiumNR.ini");
             bool active=File.Exists(ini)&&File.ReadLines(ini).Contains("NeuralUplift=1");
-            standalone=new StandaloneBridge(directory,Write);
+            var sr=DlssSrModule.Acquire(out srWait);
+            if(sr==null){
+                standaloneError="";
+                nextStandaloneCheck=Environment.TickCount64+3000;
+                return;
+            }
+            standalone=new StandaloneBridge(directory,Write,sr);
             standaloneError="";
             snapshot=default;
             nrModelState=0;
@@ -52,7 +58,7 @@ public sealed partial class Plugin
             nrMessage="";
             nextNrRead=0;
             RouteNr(active);
-            Write("SodiumNR · 已接入游戏 DLSS，等待 DX11 输入");
+            Write($"SodiumNR · 已接入 DLSS SR {sr.Label}，等待 DX11 输入");
         }
         catch(Exception e)
         {
@@ -113,7 +119,6 @@ public sealed partial class Plugin
             RouteNr(on);
         }
         if(standalone!.Failure.Length!=0)ImGui.TextColored(Warn,standalone.Failure);
-        else if(!on)ImGui.TextColored(Subtle,"开启后使用 DLSS，关闭后恢复原超分引擎");
     }
 
     private void DrawStandalone(FrameGeneration gen,StandaloneBridge bridge)
@@ -157,14 +162,6 @@ public sealed partial class Plugin
             if(pendingNr.HasValue || snapshot.Requested!=snapshot.Committed)
                 ImGui.TextColored(Subtle,"等待下一帧应用");
             else if(snapshot.Applied.Enabled==0)ImGui.TextColored(Subtle,"神经渲染已关闭");
-            else
-            {
-                ImGui.TextUnformatted($"累计交付 {snapshot.Delivered} 帧  ·  跳过 {snapshot.Skipped} 帧");
-                if(snapshot.WorkW!=0)
-                    ImGui.TextUnformatted($"最近推理 {snapshot.WorkW} × {snapshot.WorkH}  ·  目标 {snapshot.TargetW} × {snapshot.TargetH}");
-                if(snapshot.Sample!=0 && snapshot.TotalUs!=0)
-                    ImGui.TextColored(Subtle,$"最近 GPU 采样  ·  模型 {snapshot.ModelUs/1000f:F2} ms  ·  总计 {snapshot.TotalUs/1000f:F2} ms");
-            }
         }
         if(snapshot.Running==0)return;
         if(nrSettings.Count==0){
@@ -173,7 +170,7 @@ public sealed partial class Plugin
                 return;
             }
             Write($"SodiumNR · 已读取 {nrSettings.Count} 项画质参数");
-            nrMessage="调整参数后，点击应用修改";
+            nrMessage="";
             nrPasses=nrSettings.Find(x=>x.Key=="NRPasses");
             for(int i=2;i<=4;i++)nrFollow[i]=nrSettings.Find(x=>x.Key==$"NRPass{i}FollowPass1");
             // Keep the wire order intact. Only the presentation list groups model
@@ -198,25 +195,26 @@ public sealed partial class Plugin
                 "NRTransferMode" or "NRTransferStrength" or "NRColorStrength" or "NRChromaClamp" or
                 "NRStyleHighlightGuard" or "NRNeuralFloorGuard"=>"色彩迁移与保护",
                 "NRCostMeter" or "NRGpuTimers"=>"性能统计",
+                "NRSdrBlackRestore" or "NRDisplayPedestal" or "NRPQCalibration" or
+                "NRDiffuseWhiteNits" or "NRPaperWhiteScale"=>"黑位与亮度",
                 _=>x.Label.Group
             };
             if(group!=next){
                 Section(group=next);
-                if(x.Key=="NRPasses")ImGui.TextColored(Subtle,"每增加一遍都会额外占用 GPU 和显存，建议从 1 遍开始");
                 if(x.Model && next=="模型响应"){
                     ImGui.TextColored(Subtle,"实验性权重  ·  应用后重新加载 SodiumXIV 生效");
                     ImGui.TextColored(nrModelState<0?Warn:Subtle,nrModelState switch {
                         -1=>"当前模型不匹配或资源不可用，保留原始权重",
                         1=>"等待首次模型加载",2=>"自定义权重已载入",3=>"权重已修改，等待重载",_=>"当前使用原始权重"});
                 }
-                if(x.Key=="NRLookMode")ImGui.TextColored(Subtle,"开启风格模式后，下方风格参数生效");
             }
             ImGui.PushID(key);
             try{
                 string[]? choices=x.Key switch {
-                    "NRPass2Style" or "NRPass3Style" or "NRPass4Style"=>["默认","自然","电影"],
+                    "NRStyle" or "NRPass2Style" or "NRPass3Style" or "NRPass4Style"=>["运行库自动","自然","电影"],
                     "NRPreset"=>["默认","预设 1","预设 2","预设 3"],
-                    "NRStyle"=>["默认","自然","电影"],
+                    "NRSdrBlackRestore"=>["自动（近黑区域）","所有区域","平滑过渡","关闭"],
+                    "NRDisplayPedestal"=>["自动","始终开启","平滑自动","关闭"],
                     "NRDetailStability"=>["自动（推荐）","关闭","始终开启"],
                     "NRLookStabilize"=>["关闭","静态","运动"],
                     "NRLookUpsample"=>["自动","边缘感知","经典","边缘感知（区域输入）"],

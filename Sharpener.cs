@@ -71,6 +71,7 @@ void main(uint3 id : SV_DispatchThreadID)
     private int errors;
 
     private float current;
+    private float uploadedStrength = float.NaN;
     private long lastTick;
 
     private string activeState="";
@@ -127,12 +128,18 @@ void main(uint3 id : SV_DispatchThreadID)
             if (ctx == null)
                 return;
 
-            var p = stackalloc float[4];
-            p[0] = Math.Clamp(this.current * 2f, 0f, 1f); // blend
-            p[1] = Math.Clamp(this.current, 0f, 1f); // contrast adaptation
-            ((uint*)p)[2] = this.width;
-            ((uint*)p)[3] = this.height;
-            ctx->UpdateSubresource((ID3D11Resource*)this.constants, 0, null, p, 0, 0);
+            // The recorded list binds our private buffer without modifying it.
+            // Target changes invalidate the cached dimensions in ReleaseTargets.
+            if (this.uploadedStrength != this.current)
+            {
+                var p = stackalloc float[4];
+                p[0] = Math.Clamp(this.current * 2f, 0f, 1f); // blend
+                p[1] = Math.Clamp(this.current, 0f, 1f); // contrast adaptation
+                ((uint*)p)[2] = this.width;
+                ((uint*)p)[3] = this.height;
+                ctx->UpdateSubresource((ID3D11Resource*)this.constants, 0, null, p, 0, 0);
+                this.uploadedStrength = this.current;
+            }
 
             ctx->ExecuteCommandList(this.commands, TRUE);
             State=activeState;
@@ -254,6 +261,7 @@ void main(uint3 id : SV_DispatchThreadID)
 
     private void ReleaseTargets()
     {
+        this.uploadedStrength = float.NaN;
         if (this.commands != null) { this.commands->Release(); this.commands = null; }
         if (this.outputUav != null) { this.outputUav->Release(); this.outputUav = null; }
         if (this.copySrv != null) { this.copySrv->Release(); this.copySrv = null; }

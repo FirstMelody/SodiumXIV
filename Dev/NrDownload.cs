@@ -49,7 +49,7 @@ public sealed partial class Plugin
             return;
         }
         if(standalone!=null||NrInstaller.Installed(NrRoot)){
-            ImGui.TextWrapped(standalone!=null?"SodiumNR · 已安装":"已安装，等待游戏加载 DLSS");
+            ImGui.TextWrapped(standalone!=null?"SodiumNR · 已安装":standaloneError!=""?standaloneError:HasExternalNr?"外部 NR 已加载":srWait!=""?srWait:"等待 DLSS 超分模块");
             return;
         }
         if(HasExternalNr){ImGui.TextWrapped("检测到已加载的 NR 组件，请先停用并重启游戏。");return;}

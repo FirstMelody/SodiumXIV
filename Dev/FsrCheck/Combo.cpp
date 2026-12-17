@@ -104,6 +104,23 @@ int main(int argc,char** argv){
         probe.uiDiffTick(.1f);
         if(probe.uiWanted())return 119;
         probe.hasLayers=false;
+        for(int mode=0;mode<3;++mode){
+            UnifiedRef ref=std::make_shared<UnifiedSession>();
+            auto& d=*ref;
+            d.e->useNv=mode==1; d.e->useIntel=mode==2;
+            d.shown=true;d.e->frame=6;d.e->realCount=5;d.e->displayCount=10;
+            d.e->rendering=true;
+            if(unifiedRecover(&ref)!=1||!d.paused||d.shown||unifiedRecover(&ref))return 171;
+            auto t=d.drainStarted;
+            if(progressStatus(d,info,t+250)!=4||progressStatus(d,info,t+1500)!=-1001)return 172;
+            d.e->realCount=6;d.e->displayCount=12;d.e->rendering=false;
+            if(progressStatus(d,info,t+1510)!=0||d.paused||d.drainStarted)return 173;
+            d.e->displayCount=14;
+            if(progressStatus(d,info,t+1520)!=0)return 174;
+            d.e->realCount=7;d.e->frame=7;
+            if(progressStatus(d,info,t+1530)!=1)return 175;
+        }
+        printf("PASS: drain, timeout and fresh input gate (FSR / NV / Xe)\n");
         UnifiedSession idle;
         idle.e->initialized=true;
         if(progressStatus(idle,info,start+30000)!=0)return 74;
@@ -559,7 +576,7 @@ int main(int argc,char** argv){
         bool fx=observe||replay||mode=="layers-history"||mode=="layers"||mode=="layers-intel";
         if(fx&&!layers::connect(sc.Get())){printf("ReShade not registered\n");return 101;}
         if(fx){
-            auto event=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(GetModuleHandleW(L"dxgi.dll"),"ReShadeRegisterEvent"));
+            auto event=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(layers::host,"ReShadeRegisterEvent"));
             if(!event)return 105;
             event(75,reinterpret_cast<void*>(&simulateLateUi));
         }
@@ -755,10 +772,26 @@ int main(int argc,char** argv){
                             float altered[]={.55f,.5f,.45f,1};
                             if(i<120)ctx->ClearRenderTargetView(color.Get(),altered);
                             if(i>=160){
-                                // Shader Toggler finishes on the game target before UI.
+                                // A Lightwarden-style effect before UI must never enter the mask.
+                                const auto prev=e->effectCopies.load();
+                                layers::beginEffects(e->runtime,e->commands,UINT64(color.Get()),0);
+                                if(e->effectsDepth!=1)return 191;
+                                const auto before=e->uiAccepted;
+                                ctx->OMSetRenderTargets(1,color.GetAddressOf(),nullptr);
+                                ctx->OMSetBlendState(hudBlend.Get(),nullptr,~0u);
+                                ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                                ctx->VSSetShader(hudVs.Get(),nullptr,0);
+                                ctx->PSSetShader(hudPs.Get(),nullptr,0);
+                                ctx->Draw(3,0);
+                                ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                                if(e->uiAccepted!=before)return 194;
+                                layers::beginEffects(e->runtime,e->commands,0,0);
+                                layers::finishEffects(e->runtime,e->commands,0,0);
+                                if(e->effectsDepth!=1)return 192;
                                 ctx->ClearRenderTargetView(color.Get(),bg);
                                 layers::finishEffects(e->runtime,e->commands,UINT64(color.Get()),0);
                                 layers::finishEffects(e->runtime,e->commands,UINT64(motion.Get()),0);
+                                if(e->effectsDepth||e->effectCopies.load()!=prev+1)return 193;
                             }
                             D3D11_VIEWPORT vp{float(badge.left),float(badge.top),36,24,0,1};
                             ctx->RSSetViewports(1,&vp);

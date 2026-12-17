@@ -1,0 +1,1308 @@
+(none loaded)	未加载
+... its heave and crest foam on moved seas too	移动海面也使用相同起伏和浪尖泡沫
+... on mirror-like surfaces too	同时应用于镜面材质
+... only on snowy and sandy ground	仅限雪地和沙地
+...and their motion and normals (Crashpad)	同时处理运动矢量与法线（Crashpad）
+2.2 gamma below paper white	纸白以下使用 2.2 伽马
+A light by a glowing part keeps its light at night	夜间保留发光物附近的灯光
+A light is by a glowing part within (m)	发光物附近灯光判定距离（米）
+A performance preset	性能预设
+A picture style (only Grade, Finish, Bloom, Diffusion and Halation)	画面风格（仅调色、最终处理、泛光、柔光与光晕）
+A quick rack to an object held up to the camera	快速对焦到镜头前举起的物品
+A soft hit	柔和碰撞
+AO	环境光遮蔽
+Absorption along the path	沿途吸收
+Across	横向
+Adaptation (s)	适应时间（秒）
+Adaptation within a shot (s)	单镜头适应时间（秒）
+Add	添加
+Add a light here	在此处添加灯光
+Advanced	高级
+Aetherytes' own glow (the blue column)	以太之光自身辉光（蓝色光柱）
+AgX: highlights lift from (stops over middle grey)	AgX 高光提亮起点（高于中灰的档数）
+All	全部
+All as before (the first guesses)	恢复最初估算值
+All as before (the starting values)	恢复初始值
+All the game's	全部使用游戏设置
+Allow these features on game builds Lightwarden wasn't made for	允许在未经适配的游戏版本启用这些功能
+Also for characters' shadows in the lamps' own light	同时影响灯光下的角色阴影
+Also in GPose and cutscenes (lift the game's 512-pixel limit)	拍照与过场解除游戏的 512 像素限制
+Also in cutscenes and GPose	同时应用于过场与集体动作
+Also in housing interiors and private chambers	同时应用于住宅室内与个人房间
+Also light	同时照亮
+Also on characters and other moving things	同时影响角色等移动物体
+Also outside the water's part of the screen	延伸至屏幕中水面区域以外
+Also tile what looks like natural ground (automatic)	自动平铺自然地面
+Also what is tiny in the mirror	包含镜中微小物体
+Also what the game left out in front of the camera	补充游戏剔除的镜头前物体
+Also where the game marks the water as still	同时影响游戏标记的静止水面
+Alt	Alt
+Always	始终
+Ambient occlusion	环境光遮蔽
+Ambient occlusion (replaces the game's GTAO)	环境光遮蔽（替换游戏 GTAO）
+Amount	用量
+Amount (0 = game, 1 = true sun)	混合比例（0 为游戏，1 为真实太阳）
+Amount at full cover: +	全覆盖时强度增量
+An object at the cutscene's own distance	位于过场原始焦距处的物体
+Anamorphic	变形宽银幕
+Anamorphic squeeze	变形宽银幕压缩比
+Angle	角度
+Another face takes over only when clearly ahead	仅在另一张脸明显靠前时转移焦点
+Aperture blades	光圈叶片数
+Aperture blades (spikes)	光圈叶片（星芒）
+Aperture priority (the shutter follows the meter)	光圈优先（自动调整快门）
+Apply	应用
+Apply (recompiles)	应用并重新编译
+Apply changes	应用更改
+Area	区域
+Area size (% of the screen's height)	区域大小（屏幕高度百分比）
+As a point light	作为点光源
+At 0 %	0% 处
+At 100 %	100% 处
+At 25 %	25% 处
+At 50 %	50% 处
+At 75 %	75% 处
+At full cover: -	全覆盖时减量
+At full cover: this much of the way to straight down	全覆盖时向正下方偏转的比例
+At half size (faster)	半分辨率（更快）
+At most	最大值
+At night, the moon too	夜间同时作用于月亮
+Auto	自动
+Autofocus	自动对焦
+Autofocus (for Lightwarden_DoF.fx, cutscenes)	过场景深自动对焦
+Back to the shipped look	恢复原版预设
+Background behind and through edges (3.0)	边缘后方与透过边缘的背景（3.0）
+Baked only (grey)	仅烘焙（灰色）
+Baked shadows for every lamp	为每盏灯烘焙阴影
+Balance	平衡
+Balanced (58 %)	均衡（58%）
+Bank size (m)	雾团大小（米）
+Banks and gaps	雾团与间隙
+Bare metal (no painted-on colour)	裸金属（无涂色）
+Basic	基础
+Beams' brightness	光束亮度
+Bend the fill toward the open side	将补光偏向开阔处
+Better noise (FAST)	改进噪声（FAST）
+Bias (if you see shadow acne or detached shadows)	阴影偏移（用于修正斑点和悬浮阴影）
+Black (highlights only)	黑色（仅高光）
+Blacks	黑色区域
+Blades	光圈叶片
+Blades: rotation	叶片旋转
+Blades: rounding	叶片圆润度
+Blend sharpness	混合锐度
+Blend width (degrees)	过渡宽度（度）
+Blending	混合
+Bloom	泛光
+Blue at 25 / 50 / 75 %	25%、50%、75% 处的蓝色
+Blur	模糊
+Blur follows each pixel's own size (4.0)	模糊跟随像素自身大小（4.0）
+Blur grows smoothly (3.3)	平滑增加模糊（3.3）
+Blurred things in front: compare (left half as before)	前景虚化对比（左侧为原效果）
+Blurred things in front: see through their edge (1.79)	透过虚化前景边缘（1.79）
+Blurred things in front: their outline's fringe (4.2)	前景虚化边缘色散（4.2）
+Body	身体
+Bokeh fringing	焦外色散
+Both kinds	两种类型
+Bounce at full cover: +	全覆盖时反弹光增量
+Bounce this frame's light (no lag; no glints, fog or particles in the bounce)	使用本帧光照反弹（无延迟，排除闪光、雾和粒子）
+Bow wave strength	船首波强度
+Bow waves	船首波
+Bright areas: pulled down by (%)	亮部压低比例（%）
+Brighten the game's fog too	同时提亮游戏雾效
+Brightens a darker scene by at most (EV)	暗场最大提亮量（EV）
+Brightness	亮度
+Brightness against the light	逆光亮度
+Brightness through a gap	穿过缝隙时的亮度
+Broad sky occlusion	大范围天空遮蔽
+Browser LUT strength	浏览器 LUT 强度
+Budget	预算
+CPU time and the frame	CPU 耗时与帧时间
+Calmer focus, from all your clips (1.72)	稳定对焦（1.72）
+Camera	相机
+Camera f-number	相机光圈值
+Camera light (from your view, on characters only)	相机补光（从视角照向角色）
+Camera light highlight like newer gear's	相机补光高光匹配新版装备
+Cancel	取消
+Cap the brightest streaks and sparks (like /water)	限制最亮的拖影和火花（如 /water）
+Card shape	面片形状
+Carried by the wind	随风飘动
+Caster offset (game = 1.00)	投影偏移（游戏为 1.00）
+Caster offset: characters (game = 1.00)	角色投影偏移（游戏为 1.00）
+Caster offset: world and lamps (game = 1.00)	场景与灯光投影偏移（游戏为 1.00）
+Cat's eye	猫眼光斑
+Caustics depth scale	焦散深度比例
+Caustics from the real waves	按实际波浪生成焦散
+Caustics from the real waves under water	按实际波浪生成水下焦散
+Caustics strength	焦散强度
+Ceiling (stops over the scene)	亮度上限（相对场景的曝光档数）
+Cell size on screen (pixels)	屏幕网格大小（像素）
+Cells a frame	每帧网格数
+Centre	中心
+Centre weighting	中央权重
+Change the noise every frame (best with DLAA/DLSS/TAA)	逐帧更新噪声（推荐搭配 DLAA、DLSS 或 TAA）
+Change the render size while playing	游戏中动态调整渲染尺寸
+Character fill (extra light on characters only)	角色专属补光
+Characters	角色
+Characters cast shadows in it	角色在其中投射阴影
+Characters drawn in full	完整绘制的角色数量
+Characters take the sky's share too	角色也接受天空光
+Characters' gear reflects the screen	装备反射屏幕画面
+Characters' own caster offset in lamp shadows	灯光阴影中的角色投影偏移
+Choices	其他选项
+Choose folder	选择文件夹
+Choppiness	波峰陡峭度
+Chromatic aberration	色差
+Cinema	电影模式
+Cinematic	电影效果
+Cinematic water	电影质感水面
+Clarity	清晰度
+Classic	经典
+Cleaner, quicker GI filter	更干净快速的全局光照滤波
+Clear	清空
+Clear small fixtures instead	改为清除小型灯具
+Clear tests	结束测试
+Clearer, richer colour	更清晰浓郁的色彩
+Close	关闭
+Close-ups: keep the eye sharp	特写时保持眼睛清晰
+Closes again after (s)	再次闭合的等待时间（秒）
+Cloud shapes	云层形态
+Cloud shapes (experimental)	云层形态（实验）
+Cloud types per weather	按天气设置云型
+Clouds	云层
+Clouds and overcast light in copies of a zone's map too (1.72.1)	在区域地图副本中也应用云层和阴天光照
+Clouds' strength	云层强度
+Coating / age	涂层与老化
+Color	颜色
+Colour	颜色
+Colour depth (cm)	着色深度（厘米）
+Colour fringes	彩边
+Colour fringing	色差
+Colour grading	调色
+Colour loss strength	褪色强度
+Colour response	色彩响应
+Colour wash (your pictures)	画面染色（自定义图片）
+Colours as picked	保留所选颜色
+Compare	对比
+Compare (left half: as before)	左半边显示原先效果
+Compare (left half: the game's own rain)	左半边显示游戏原生雨效
+Compare (left half: the game's own snow)	左半边显示游戏原生雪效
+Cone	锥角
+Constant bias (mm)	固定偏移（毫米）
+Contact shadows	接触阴影
+Contact shadows (part of the sun shadow)	接触阴影（日光阴影的一部分）
+Contrast	对比度
+Copy	复制
+Copy the file's path	复制文件路径
+Counts as hair from	毛发判定下限
+Counts as natural	视为自然地面
+Cover	覆盖度
+Cover at midday	正午覆盖度
+Cover per weather	按天气设置覆盖度
+Cover: + the weather's	叠加天气覆盖度
+Crest light's strength	波峰亮光强度
+Crisper caustics, colour fringes (experimental)	更清晰的焦散和彩边（实验）
+Crisper highlights	更清晰的高光
+Crispness	清晰程度
+Crowded-scene limit	拥挤场景上限
+Ctrl	Ctrl
+Ctrl+Shift+F10 puts the point under the mouse	Ctrl+Shift+F10 将点移到鼠标下
+Ctrl+Shift+F11 takes one	Ctrl+Shift+F11 采集一次
+Cull the mirror's redraws	剔除镜中不可见物体
+Curl	卷曲
+Custom	自定义
+Cutscenes	过场动画
+Dark areas: lifted by (%)	暗部提升比例（%）
+Darkens a brighter scene by at most (EV)	亮场最大压暗量（EV）
+Darker under roofs under cloud	阴天加深屋檐下的阴影
+Darker when wet	潮湿时变暗
+Darkness	暗度
+Darks	暗调
+Debug view	调试视图
+Deeper colour inside hair	加深头发内部颜色
+Default	默认
+Default *	默认 *
+Dehaze	去雾
+Delete	删除
+Delete...	删除…
+Denoise soft edges	柔和边缘降噪
+Density	密度
+Density x	密度倍率
+Depth and normals too	同时处理深度与法线
+Depth edges follow the picture	深度边缘对齐画面
+Depth for ReShade's effects at a smaller render size	低渲染分辨率下的后期深度
+Depth in the iris	虹膜深度
+Depth of field	景深
+Depth without the camera's jitter	移除相机抖动后的深度
+Description	说明
+Detail	细节
+Detail strength	细节强度
+Diagnostics	诊断
+Diffusion	柔光
+Dim	调暗
+Dim faint gear glows	减弱装备微光
+Dimmed by the cloud above	受上方云层遮暗
+Dirt picture	污渍纹理
+Disabled	禁用
+Distance	距离
+Distance (m)	距离（米）
+Distortion	畸变
+Dither	抖色
+Down	向下
+Draw ReShade's effects before the game's UI	在游戏界面前绘制后期效果
+Draw light effects before the game's tonemap	在游戏色调映射前绘制光照特效
+Drift speed (x the wind)	飘移速度（风速倍率）
+Drifting	飘移
+Drips from roof edges and awnings	屋檐与遮阳篷滴水
+Drop size	雨滴尺寸
+Drop style	雨滴样式
+Drops end on characters and other things on screen	雨滴落在角色及其他可见物体上
+Dust and other effects that don't fog themselves take the fog	让尘埃等未雾化的特效受雾影响
+Dust motes in the light	光线中的浮尘
+Each frame's own blur	逐帧模糊
+Ease sudden lighting changes	平滑突变的光照
+Ease time (seconds)	过渡时间（秒）
+Easing time	缓动时间
+Edge feather	边缘羽化
+Edge height (m)	边缘高度（米）
+Edge matte	边缘遮罩
+Edge of a patch	区块边缘
+Edge softness	边缘柔和度
+Edge stretch fix	边缘拉伸修正
+Edges get the core's GI and AO	边缘沿用主体的全局光照和环境光遮蔽
+Edges in ReShade's depth (DoF, AO effects)	后期深度边缘（景深与环境光遮蔽）
+Edit	编辑
+Effects (Lightwarden_DoF.fx)	景深效果（Lightwarden_DoF.fx）
+Effects before the UI	在界面前绘制特效
+Effects in fog	雾中特效
+Effects keep their own depth	特效保留自身深度
+Effects on the game's light	作用于游戏光照的特效
+Effects up to (m)	特效最大距离（米）
+Effects: their own depth	特效使用自身深度
+Embers and unlit fires (deep red glows)	余烬与未点燃的火源（深红色微光）
+Enable Lightwarden	启用光照与后期
+End	End
+Even lens pattern (1.161)	均匀镜头图案（1.161）
+Even out the borrowed GI	平滑借用的间接光
+Even soft edges	均匀的柔和边缘
+Even steps on screen	屏幕等距步进
+Every part too (longer)	包含全部部件（更慢）
+Every picture	每张画面
+Every pixel each frame	每帧处理所有像素
+Exact placement	精确放置
+Export	导出
+Export EXR	导出 EXR
+Export...	导出…
+Exposure	曝光
+Exposure (EV)	曝光补偿（EV）
+Exposure compensation (EV)	曝光补偿（EV）
+Eyes	眼睛
+Eyes (close-ups)	眼睛（特写）
+Eyes dim with the camera light (their catchlight)	眼部高光随相机补光变暗
+Faces hidden behind something don't count	忽略被遮挡的脸
+Fade distance (m)	淡出距离（米）
+Fade down to	淡出至
+Fade into the sky (km)	融入天空的距离（千米）
+Fade lamps in and out	灯光淡入淡出
+Fade length (Eorzea minutes each side)	过渡时长（两侧各自的艾欧泽亚分钟数）
+Fade them out in clear and overcast skies	晴天和阴天淡出
+Faint gear glows keep	保留装备微光的比例
+Fainter shafts in the fog under cloud	阴天减弱雾中光束
+Fake highlights (the game's painted-on shine)	模拟高光（游戏绘制的光泽）
+Fake highlights in this area	本区域模拟高光
+Falling rain	降雨
+Falling snow	降雪
+Falling snow and rain lean more with the wind	加强雨雪随风倾斜
+Falloff	衰减
+Far	远处
+Far rings' strength	远处波纹强度
+Fast swings and zooms aren't cuts	快速转动和缩放不视为切镜
+Favour the brightest	优先最亮区域
+Feet	脚部
+Feet in cutscenes	过场脚部处理
+Feet tilt sideways on slopes	斜坡上脚部侧倾
+Field of view without Lightwarden (vertical, degrees)	未启用 Lightwarden 时的垂直视角（度）
+Field of view without the add-on (degrees, vertical)	无附加组件时的垂直视角（度）
+Fill gaps up to (px)	最大填补间隙（像素）
+Fill the mirror's gaps	填补镜面空隙
+Film LUT	胶片 LUT
+Film grain	胶片颗粒
+Find each lamp's fixture	定位每盏灯的灯具
+Find the speaking character (for 'Focus on Speaker' in ReShade)	识别说话角色（用于说话人对焦）
+Fine detail on the waves (experimental)	波浪精细细节（实验）
+Fine droplets	细小水滴
+Fine ground fog	精细地雾
+Finer near the contact	接触位置提高精度
+Finer waves' strength	细小波浪强度
+Finish	最终处理
+First drops: wet spots before the ground is evenly wet	初雨时先出现局部湿斑
+Fix only the picture	仅修复后期画面
+Fixed distance (m)	固定距离（米）
+Fixes from your Nov 7-9 clips (1.27.2)	过场片段修正（1.27.2）
+Fixes from your saved clips (0.99.1)	已保存片段修正（0.99.1）
+Flakes land, stick and melt	雪花落地、附着与融化
+Flare lights the lens dirt	光晕照亮镜头污渍
+Flow's strength	水流强度
+Flutter	颤动
+Foam on breaking crests	破浪泡沫
+Foam on the flow	水流泡沫
+Foam's strength	泡沫强度
+Focus	焦点
+Focus distance	对焦距离
+Focus in GPose	集体动作对焦
+Focus on the speaker's eyes (from the skeleton)	对焦说话者眼睛（骨骼定位）
+Focus on whoever acts (hands and head)	对焦动作角色（手和头部）
+Fog	雾效
+Fog and light shafts	雾效与体积光
+Fog near you	近处雾效
+Follow each object's glow	跟随物体自身发光
+Follow the cutscene's own rack onto things that aren't faces	跟随过场原始焦点转向非人脸物体
+Follow the game's render size	跟随游戏渲染尺寸
+Follow the light: these three keep their balance with the sun or moon	随太阳或月亮维持三项光照平衡
+Follow the volumetric clouds' cover instead (experimental)	改用体积云覆盖度（实验）
+Foot IK	脚部贴地
+Foot IK in cutscenes	过场脚部贴地
+For before-and-after shots: the whole picture is the game's own, with every Lightwarden pass and ReShade effect off. Untick and it's back at once.\nCost: none.	临时停用光照与后期，用于比较原画。取消勾选立即恢复。
+For how long (s)	持续时间（秒）
+Forget this zone's clear sky	清除本区域晴天记录
+Frames	帧数
+Frames shown per rendered frame	每个渲染帧对应的显示帧数
+From how far (m)	起始距离（米）
+Full map size for the nearest	最近目标使用完整贴图尺寸
+Full resolution	全分辨率
+Full step count at low angles	低角度使用完整步数
+GI	全局光照
+GI lamps	间接灯光
+GPU time per feature	各功能 GPU 耗时
+GPose	集体动作
+GPose lights and the game's lamps shine through thin skin too	拍照灯光和游戏灯光穿透薄皮肤
+Game	游戏
+Game default	游戏默认
+Game's	游戏原生
+Gameplay strength	游玩时强度
+Gear polish	装备抛光
+Gear reflections for	装备反射范围
+Gear shine	装备光泽
+Gear's rim light dims with the camera light	装备轮廓光随相机补光变暗
+Gear's rim light strength	装备轮廓光强度
+Ghost limit	鬼影数量上限
+Ghosts	镜头鬼影
+Ghosts and halo from the sun only	仅太阳产生鬼影和光环
+Glare streaks	眩光条纹
+Glare streaks: how many	眩光条纹数量
+Glint brightness	闪光亮度
+Global illumination	全局光照
+Glow and effect falloff	辉光与特效衰减
+Glow and effect shadows	辉光与特效阴影
+Glow colour	辉光颜色
+Glow in the pupils	瞳孔发光
+Glow light every other frame (faster)	隔帧计算辉光照明（更快）
+Glow light in the fog	雾中辉光照明
+Glow shadows from every light, shared between pixels	逐光源计算辉光阴影并在像素间共享
+Glow shadows hold while the camera moves	相机移动时维持辉光阴影
+Glow toward the lamps	朝灯光方向发光
+Glow toward the light	朝光源方向发光
+Glow towards the sun	朝太阳方向发光
+Glow warmth	辉光暖度
+Glowing effects fade in the fog	发光特效在雾中淡出
+Glows in the mirror (experimental)	镜中辉光（实验）
+Glows light the fog too	辉光照亮雾气
+God rays out of the breaks	云隙光束
+Grade	调色
+Grain	胶片颗粒
+Grain size	颗粒大小
+Grass and small plants	草与小型植物
+Grass sways more	增强草地摆动
+Green at 25 / 50 / 75 %	25%、50%、75% 处的绿色
+Ground from the screen	按屏幕画面检测地面
+Ground from the world's models	按场景模型检测地面
+Ground mist	地面薄雾
+Gusts	阵风
+Gusts through the grass	掠过草地的阵风
+HDR (only with Lightwarden's HDR output on)	HDR（仅限 Lightwarden HDR 输出）
+HDR output	HDR 输出
+Hair	头发
+Hair edges, feathers and sheer cloth in our fog	毛发边缘、羽毛和薄纱受雾影响
+Hair polish	毛发光泽
+Hair's see-through shadows	毛发半透明阴影
+Hair's shadow on the face and body	投射到脸部和身体的发丝阴影
+Halation	光晕
+Halo	光环
+Halving steps	步数减半
+Hand the game's motion to ReShade (Lightwarden Motion Blur)	向后期传递运动矢量（动态模糊）
+Hand this frame on (frame generation's UI fix)	传递本帧（补帧界面修复）
+Haze (per km)	薄霾（每千米）
+Haze brightness	薄霾亮度
+Haze distance (m)	薄霾距离（米）
+Height	高度
+Height of the base (m)	底部高度（米）
+Help	帮助
+Hex tiling on the textures I pick	所选纹理使用六边形平铺
+Hide	隐藏
+Hide the game's lens flare	隐藏游戏镜头光晕
+Hide the game's own blur while ReShade does the blur	使用后期模糊时隐藏游戏模糊
+Hide the game's own clouds	隐藏游戏云层
+Hide the wind streaks when flying	飞行时隐藏风线
+Hide this note	隐藏此提示
+High	高
+High thin clouds	高空薄云
+Highlight bokeh	高光散景
+Highlights	高光
+Highlights (picture version)	高光（画面版）
+Highlights and shadows: region size	明暗区域大小
+Highlights keep their hue	保留高光色相
+Highlights keep their hue (picture version)	保留高光色相（画面版）
+History kept inside edges	将历史采样限制在边缘内
+Hold the GI to its recent light	稳定近期全局光照亮度
+Hold the reflections to their recent light	稳定近期反射亮度
+Hold the roof's edge still as the camera moves	相机移动时稳定屋顶边缘
+Hotkeys	快捷键
+How bright light must be	光源亮度阈值
+How closely	贴合程度
+How far (m)	距离（米）
+How far in	深入距离
+How far up it fills	填充高度
+How many	数量
+How much	用量
+How much foam	泡沫量
+How much light inside	内部光量
+How often	频率
+How overcast: by weather, not by the game's dimming	按天气判断阴天程度，忽略游戏变暗量
+How strongly	强度
+How tall (km)	高度（千米）
+How wet	湿润程度
+How wet follows the game's own wetness	跟随游戏湿润程度
+Hue	色相
+ISO noise	ISO 噪点
+Ignore bumps lower than (m)	忽略低于此高度的凸起（米）
+Ignore shallow creases (degrees)	忽略浅褶皱（度）
+Import	导入
+Import...	导入…
+Imported	已导入
+In Fog, the list's value	雾天使用列表值
+In GPose too	集体动作中也生效
+In a replayed cutscene, go by the zone whose map is loaded (1.72.1)	重播过场时按加载的地图判断区域
+In every weather	所有天气
+In low ground (x the mist)	低洼处薄雾倍率
+In standing emotes	站立表情动作期间
+In the game's own draw (faster)	在游戏原始绘制中处理（更快）
+In the sun's colour	采用日光颜色
+In the water's mirror too	同时应用于水面镜像
+Include my zone edits	包含我的区域编辑
+Indoors	室内
+Intensity	强度
+Its ground from the game's collision	按游戏碰撞检测地面
+Its ground from the zone's terrain	按区域地形检测地面
+Its light alone	仅显示该光源
+Its strength	强度
+Its zone edits too (	同时载入区域编辑（
+Jitter matched to what DLSS is told (test)	按传入 DLSS 的值匹配抖动（测试）
+Keep	保留
+Keep both	两者都保留
+Keep effects on through fades	过场淡入淡出时保留效果
+Keep game AO	保留游戏环境光遮蔽
+Keep it crisp inside soft edges	柔和边缘内保持清晰
+Keep my settings	保留我的设置
+Keep the game's own baked shade (no double darkening)	保留游戏烘焙阴影，避免重复变暗
+Keep the mark up	持续显示标记
+Keep the mirror on one water	将镜面固定在同一片水域
+Keep the mist under you while flying	飞行时薄雾保持在下方
+Keep the picture's alpha	保留画面透明通道
+Keep within video memory	限制显存占用
+Key	按键
+LUT A strength	LUT A 强度
+LUT B strength	LUT B 强度
+LUT browser	LUT 浏览器
+LUT expects	LUT 输入要求
+LUT strength	LUT 强度
+LUTs	查找表（LUT）
+LUTs for Lightwarden Grade	调色用 LUT
+Lamp contact shadows	灯光接触阴影
+Lamp highlights like newer gear's	灯光高光匹配新版装备
+Lamp light in the fog	雾中灯光
+Lamp shadows	灯光阴影
+Lamp size	光源尺寸
+Lamps	灯光
+Lamps and effects	灯光与特效
+Lamps kept soft	保留柔和阴影的灯数
+Lamps light the cache	灯光照亮缓存场景
+Lamps light the fog	灯光照亮雾气
+Lamps light the room from their glow	灯具辉光照亮室内
+Lamps light the room from their glow (baked)	灯具辉光照亮室内（烘焙）
+Lamps on characters at 16384 in GPose	集体动作中角色灯光使用 16384 分辨率
+Lamps shine through thin skin too	灯光也穿透薄皮肤
+Lamps within	灯光范围
+Lamps' light on them	照射其上的灯光
+Lamps' shadows in the fog	雾中灯光阴影
+Lamps' strength	灯光强度
+Lantern clearance	灯笼间距
+Largest background blur (% of the width)	最大背景模糊（宽度百分比）
+Largest correction	最大校正量
+Largest foreground blur (% of the width)	最大前景模糊（宽度百分比）
+Largest step	最大步幅
+Least difference	最小差异
+Least thickness (cm)	最小厚度（厘米）
+Leave a lamp to its own placed light	保留灯具原有光源
+Leave the others out of the water's mirror too	水面镜像也排除其他对象
+Leaves lit through from behind: trees and grass glow with the sun behind them	逆光透叶效果（树叶和草）
+Leaves, fences and lattices: their shapes	保留树叶、栅栏与格栅外形
+Left alone within this of middle grey (EV)	中灰附近不调整的范围（EV）
+Length (m)	长度（米）
+Lens	镜头
+Lens Flare (Lightwarden_LensFlare.fx)	镜头光晕（Lightwarden_LensFlare.fx）
+Lens dirt	镜头污渍
+Lens flare	镜头光晕
+Less shimmer on glossy surfaces	减少光滑表面闪烁
+Lid shadow	眼睑阴影
+Light	光线
+Light & Shadow	光影
+Light editor	灯光编辑器
+Light from Lightwarden's lens flare	镜头光晕提供的照明
+Light from effects	特效光照
+Light from glowing surfaces	发光表面照明
+Light gets through (cm)	透光距离（厘米）
+Light inside the clouds	云层内部光照
+Light shafts in the air	空气中的光束
+Light shafts in the fog	雾中光束
+Light shafts under water	水下光束
+Light through hair	发丝透光
+Light through the cornea	角膜透光
+Light through the crests	波峰透光
+Light through thin skin	薄皮肤透光
+Light trails	光迹
+Lighter hair-on-hair shadows (the sun's wider maps, cutscenes' close maps)	减轻发丝自阴影（日光远景与过场近景）
+Lighting	光照
+Lighting controls	光照控制
+Lights	亮部
+Lights at 0 are truly off	亮度为 0 时彻底关灯
+Lights at most	光源上限
+Lights between two lamps: shadows from each	两盏灯之间分别计算阴影
+Lights in fog	雾中灯光
+Lights without a lamp too	包含无灯具的光源
+Lights without a lamp, at night	夜间无灯具光源
+Lightwarden	Lightwarden
+Lightwarden Bloom	泛光
+Lightwarden Bloom (pre-tonemap)	泛光（色调映射前）
+Lightwarden Convolution Bloom	卷积泛光
+Lightwarden Convolution Bloom (pre-tonemap)	卷积泛光（色调映射前）
+Lightwarden Diffusion	柔光
+Lightwarden Diffusion (pre-tonemap)	柔光（色调映射前）
+Lightwarden DoF	景深
+Lightwarden DoF: the effect's own controls	景深着色器参数
+Lightwarden Finish	最终处理
+Lightwarden Finish: sharpening and grain	最终处理（锐化与颗粒）
+Lightwarden GI	Lightwarden 全局光照
+Lightwarden Grade	Lightwarden 调色
+Lightwarden Grade Scopes	调色示波器
+Lightwarden Halation	胶片光晕
+Lightwarden Halation (pre-tonemap)	胶片光晕（色调映射前）
+Lightwarden Lens	镜头
+Lightwarden Lens Flare	镜头光晕
+Lightwarden Lens: chromatic aberration, distortion, edge stretch, vignetting, lens dirt, raindrops	镜头（色差、畸变、边缘拉伸、暗角、污渍及雨滴）
+Lightwarden Light	光线调整
+Lightwarden Motion Blur	动态模糊
+Lightwarden Tonemap	色调映射
+Lightwarden ambient occlusion	Lightwarden 环境光遮蔽
+Lightwarden is loading.	正在加载光照控制器…
+Lightwarden is off.	光照与后期已关闭。
+Lightwarden lens flare	Lightwarden 镜头光晕
+Lightwarden reflections	Lightwarden 反射
+Lightwarden shows HDR itself (from the next game start)	由 Lightwarden 输出 HDR（重启游戏生效）
+Lightwarden sizes the shadow maps	由 Lightwarden 设置阴影贴图尺寸
+Lightwarden skin	Lightwarden 皮肤
+Lightwarden water reflections	Lightwarden 水面反射
+Lightwarden's camera	Lightwarden 相机
+Lightwarden's own water shaders	Lightwarden 水面着色器
+Limit the metering's range	限制测光范围
+List the weather's layers round you, and hide the ticked ones	列出周围天气图层并隐藏勾选项
+Lit by the fog's light	受雾中光照影响
+Living pupils	动态瞳孔
+Load	载入
+Load it again	重新载入
+Load the Default look	载入默认预设
+Loading...	加载中…
+Local exposure	局部曝光
+Lock exposure	锁定曝光
+Long exposures	长曝光
+Longer GI and AO history at a smaller size	低分辨率下延长全局光照和遮蔽历史
+Longer pulls for big focus changes	大幅切换焦点时延长拉焦时间
+Longest blur (pixels either side)	最大模糊长度（单侧像素）
+Look	外观
+Looked for within	搜索范围
+Looking through the pages...	正在搜索各页面…
+Low	低
+Low-poly edges on characters (mm)	角色低多边形边缘（毫米）
+Lowest sun angle (degrees)	最低太阳角度（度）
+Makes up this much of the difference (%)	差异补偿比例（%）
+Manual	手动
+Map size	贴图尺寸
+Mark textures to sparkle	标记闪烁纹理
+Marks without a second draw	无需二次绘制的标记
+Massive clouds in the sky zones	天空区域的大型云层
+Match the meter	匹配测光值
+Materials	材质
+Max distance (m)	最大距离（米）
+Max roughness for screen-space	屏幕空间反射粗糙度上限
+Measure	测量
+Medium	中
+Melts in (s)	融化时间（秒）
+Meter again	重新测光
+Meter again when GPose begins	进入集体动作时重新测光
+Meter's centre weighting	测光中央权重
+Meter's speed (s)	测光速度（秒）
+Metering range	测光范围
+Method	方法
+Micro-shadowing	微阴影
+Middle clouds	中层云
+Mirror	镜面
+Mirror first (experimental)	优先镜面（实验）
+Mist	薄雾
+Mist gathers in low ground and over water	薄雾聚集在低地和水面
+Mist height (m)	薄雾高度（米）
+Mist in low ground and over water	低地和水面薄雾
+Mist level (m from your feet)	薄雾高度（相对脚下，米）
+Mist that moves round you	随角色移动的薄雾
+Model	模型
+Moon	月亮
+Moon's strength	月光强度
+Moonlight (the light at night)	月光（夜间光照）
+Moonlight in this area	本区域月光
+Moonlight on the clouds	云层上的月光
+More bounces	增加反弹次数
+Morning fog: cover by the sun's height	按太阳高度控制晨雾覆盖度
+Morning mist (per km)	晨雾（每千米）
+Most drops	雨滴上限
+Most flakes	雪花上限
+Most lamps	灯光数量上限
+Most landed at once	同时落地数量上限
+Motion blur	动态模糊
+Move to me	移到我身边
+Movement that counts as acting	识别角色动作的移动阈值
+Moving characters keep their GI	移动角色保留间接光
+My preset	我的预设
+Name	名称
+Native (DLAA, 100 %)	原生（DLAA，100%）
+Near	近处
+Near radius without Lightwarden's AO (m)	未开启 LW 遮蔽时的近场半径（米）
+Nearer than (cm)	近于（厘米）
+Neutral scene (stops)	中性场景（档）
+Never	从不
+Never fade	永不淡出
+Never light	始终不照亮
+New grain every N frames	颗粒刷新间隔（帧）
+No	否
+No blur at camera cuts	切镜时禁用模糊
+No face to focus on: the cutscene's own focus	没有人脸时使用过场原始焦点
+No glowing part lights more strongly than (0 = no limit)	发光部件照明强度上限（0 为不限）
+No jumps in the middle of a shot	同一镜头中防止焦点跳变
+No shine in creases	抑制缝隙高光
+No sky light in the haze under roofs	遮挡屋檐下薄霾中的天空光
+No styles yet.	暂无画面风格。
+No wavy warp under water	禁用水下波动畸变
+None	无
+None (off)	无（关闭）
+Normal	标准
+Not under roofs	排除屋檐下方
+Nothing found.	未找到匹配项。
+Nothing where the cutscene focuses: the object in the middle	过场焦点为空时对焦画面中央物体
+Nubis	Nubis
+Object thickness (m)	物体厚度（米）
+Objects take and let go of the focus calmly	平滑转移物体焦点
+Off	关闭
+Off-screen reach	屏幕外作用范围
+Older cutscenes: the camera's target distance as the hint	旧过场以相机目标距离辅助对焦
+Older gear's metal like newer gear's	旧装备金属匹配新版质感
+On	开启
+On Lightwarden's snow	应用于 Lightwarden 积雪
+On characters too	同时应用于角色
+On grass and small plants	应用于草和小型植物
+On ground that is white already too (as before)	包含已经泛白的地面
+On hair's soft edges, water and sheer cloth	应用于发丝软边、水面和薄纱
+On the other floor too	同时应用于另一层楼
+On the textures I mark	应用于标记的纹理
+On tree and bush leaves	应用于树叶和灌木叶片
+Onion rings	洋葱圈散景
+Only count it (don't draw)	仅统计，不绘制
+Only for water this wide (m)	最小水面宽度（米）
+Only in cutscenes and GPose	仅限过场和集体动作
+Only kind 1: many small sprites (EC383050)	仅类型 1（大量小粒子，EC383050）
+Only kind 2: a few larger warped pieces (5583DC72)	仅类型 2（少量扭曲大块，5583DC72）
+Only the aetheryte's own glow	仅以太之光自身辉光
+Only the pixels drawn to this frame	仅本帧绘制的像素
+Only the small aetherytes (aethernet shards)	仅小型以太之光（都市传送网）
+Only where the game makes it wet	仅限游戏标记的潮湿区域
+Only while held	仅按住时生效
+Opacity	不透明度
+Open	打开
+Open folder	打开文件夹
+Open presets folder	打开预设文件夹
+Open the GitHub releases	打开 GitHub 发布页
+Open the Textures folder	打开纹理文件夹
+Open the folder	打开所在文件夹
+Other characters too	同时影响其他角色
+Our clouds dim the sun	云层遮暗日光
+Our clouds' shadows on the ground	地面云影
+Our finer waves in its place	替换为更细的波浪
+Our own falling rain (in the place of the game's)	以自定义降雨替换游戏雨效
+Our own falling snow (in the place of the game's)	以自定义降雪替换游戏雪效
+Outdoor air effects in this zone	本区域室外空气特效
+Outdoors, only at night	室外仅夜间生效
+Outline each ghost (debug view)	勾勒各个鬼影（调试）
+Oval	椭圆
+Over the shoulder: focus on the listener	过肩镜头对焦聆听者
+Over the shoulder: what a character is holding	过肩镜头对焦手持物
+Over water (x the mist)	水面上方薄雾倍率
+Overall quality	整体画质
+Overcast light (from the game's own weather)	阴天光照（按游戏天气）
+Own autofocus: area	独立自动对焦区域
+Own autofocus: speed (s)	独立自动对焦速度（秒）
+Own autofocus: where	独立自动对焦位置
+Own glow at night	夜间自身辉光
+PNG LUT strength	PNG LUT 强度
+Paler than the ground	比地面更浅
+Paper white (nits)	纸白亮度（尼特）
+Parallax's strength	视差强度
+Paste	粘贴
+Pasted preset	粘贴的预设
+Patch size (m)	区块大小（米）
+Pattern	图案
+Pattern size	图案大小
+Peak (nits)	峰值亮度（尼特）
+Per weather	按天气设置
+Percent	百分比
+Performance (50 %)	性能（50%）
+Physical	物理模式
+Physical flare	物理镜头光晕
+Physical sun	物理太阳
+Pick lights in the picture	在画面中拾取光源
+Pick textures	选取纹理
+Pick the subject and the f-stop like a focus puller	自动选择对焦主体与光圈
+Picture	后期
+Picture style	画面风格
+Picture's own colours	画面原始颜色
+Pixel-projected reflections on level water	平坦水面的像素投影反射
+Planar reflections	平面反射
+Planar reflections (prototype)	平面反射（原型）
+Point	点光源
+Point curve	点曲线
+Powder	粉雪
+Powder at feet	脚边粉雪
+Preset	预设
+Preset:	预设
+Presets	预设管理
+Probes a frame	每帧探针数
+Probes against light leaks	用探针减少漏光
+Probes' spacing	探针间距
+Puddle size (m)	水洼大小（米）
+Puddles	水洼
+Push strength	推动强度
+Put them in order	按顺序排列
+Quality	画质
+Quality (67 %)	质量（67%）
+Quality (rings)	质量（环数）
+Quality (sample pairs)	质量（采样对数）
+Rack time	拉焦时间
+Rack time (s)	拉焦时间（秒）
+Radius	半径
+Radius (m)	半径（米）
+Radius (px at 1440p)	半径（1440p 像素）
+Radius (px)	半径（像素）
+Radius at full cover: + x	全覆盖时半径倍率增量
+Raggedness x	不规则度倍率
+Rain	雨
+Rain and snow lit by the fog's light	雨雪受雾中光照影响
+Rain makes rings	雨滴产生涟漪
+Rain rings past the near water	远处水面雨滴涟漪
+Raindrops	雨滴
+Range	范围
+Range (m)	范围（米）
+Rays a probe	每个探针的射线数
+Rays towards the sun	朝向太阳的射线
+ReShade effects (Lightwarden's own)	Lightwarden 后期效果
+ReShade link: add-on not detected	未检测到渲染组件
+ReShade link: ready	特效已连接
+ReShade link: see Diagnostics	请查看诊断
+Reach	作用距离
+Reach (cm)	作用距离（厘米）
+Reach (m)	作用距离（米）
+Reach (mm)	作用距离（毫米）
+Reach into the canopy (m)	深入树冠距离（米）
+Read the game's own cloud cover (to check) (experimental)	读取游戏云量（实验检查）
+Real sun	真实太阳
+Real thickness for	真实厚度适用对象
+Real thickness for characters	角色真实厚度
+Realistic cirrus	真实卷云
+Red at 25 / 50 / 75 %	25%、50%、75% 处的红色
+Red, green, blue at 0 %	0% 处的红绿蓝
+Red, green, blue at 100 %	100% 处的红绿蓝
+Refine the relief's hit (no layers at low angles)	精确计算浅角度下的浮雕交点
+Reflect as the game's materials do	按游戏材质计算反射
+Reflect the sky seen on screen	反射屏幕中可见的天空
+Reflect what the camera doesn't see (prototype)	反射相机视野外物体（原型）
+Reflection haze	反射薄霾
+Reflections	反射
+Reflections a little broader under cloud	阴天略微扩大反射范围
+Refraction	折射
+Refraction to the real depth	折射至实际深度
+Refresh	刷新
+Refresh the list	刷新列表
+Region splits (%)	区域分界（%）
+Release	释放
+Remember far scenery	保留远景历史
+Remember more	增加历史记录
+Remember scenery that's out of view	保留视野外景物
+Remember the sky	保留天空历史
+Rename	重命名
+Render size	渲染尺寸
+Replace	替换
+Reset	重置
+Reset AO	重置环境光遮蔽
+Reset Auto	重置自动模式
+Reset Cinema	重置电影模式
+Reset GI	重置全局光照
+Reset Manual	重置手动模式
+Reset all	全部重置
+Reset all...	全部重置…
+Reset bias	重置偏移
+Reset contact	重置接触阴影
+Reset everything to defaults...	全部恢复默认…
+Reset feet in cutscenes	重置过场脚部设置
+Reset fog	重置雾效
+Reset lamps	重置灯光
+Reset reflections	重置反射
+Reset skin	重置皮肤
+Reset steps	重置步进
+Reset the clouds' values	重置云层
+Reset the focus	重置焦点
+Reset the water's own shaders	重置水面着色器
+Reset the weather's fog	重置天气雾效
+Reset this zone	重置本区域
+Reset to default	恢复默认
+Reset water	重置水面
+Richness	色彩浓郁度
+Rings start where these drops land	在这些雨滴落点生成涟漪
+Rings where drops land	落点涟漪
+Ripple smoothing (px)	波纹平滑（像素）
+Ripples and rain rings in the full normal	完整法线包含波纹和雨滴涟漪
+Ripples from characters and rain	角色与雨滴产生波纹
+Ripples on water	水面波纹
+Rivers flow round rocks and banks	河水绕过岩石和岸边
+Rivers too (no wave trains)	包含河流（无连续波列）
+Rolling mist	翻滚薄雾
+Room haze (per km)	室内薄霾（每千米）
+Rough reflections keep their brightness	保持粗糙表面的反射亮度
+Rough surfaces: half-resolution rays, re-used between pixels (experimental)	粗糙表面跨像素复用半分辨率射线（实验）
+Roughness	粗糙度
+Roughness at full cover: +	全覆盖时粗糙度增量
+SHOWING THE GAME'S OWN PICTURE (whole picture). Lightwarden's passes, its lighting changes and ReShade's effects are off. The game's exposure takes a second or two to settle after the switch.	正在显示游戏原画，曝光约需一两秒稳定。
+Samples where the fog is new	新出现雾气的采样数
+Sand and snow on the wind	随风飘动的沙雪
+Sand, snow and motes go by the game's own wind	沙雪和浮尘跟随游戏风向
+Saturation	饱和度
+Save	保存
+Save as	另存为
+Save as...	另存为…
+Save preset	保存预设
+Save preset as	预设另存为
+Saved	已保存
+Scale	比例
+Scenery: the ground's and walls' relief (parallax)	场景地面与墙面浮雕（视差）
+Scenery: tiled textures without the repeats (hex tiling)	场景纹理去重复（六边形平铺）
+Scopes	示波器
+Screen	屏幕
+Search	搜索
+Search settings	搜索设置
+Searched up to (m)	最大搜索距离（米）
+Second bounce	二次反弹
+Second stage	第二阶段
+See the scene's depth: objects, what characters hold, faces behind things	查看场景深度（物体、手持物和被遮挡的脸）
+Sensitivity	灵敏度
+Sensor width (mm)	传感器宽度（毫米）
+Separate night values (blend with the real sun's height)	单独设置夜间参数（按太阳高度混合）
+Set the Default look's picture	应用默认预设的后期效果
+Settle each shot at a cut	切镜时稳定新镜头
+Shade from the sky under trees and roofs (experimental)	树下和屋檐下的天空遮蔽（实验）
+Shade on them	表面阴影
+Shade under a stray cloud	零散云层下的阴影
+Shadow in the fog	雾中阴影
+Shadow map sizes	阴影贴图尺寸
+Shadow maps of characters for the nearest lamps	最近灯光的角色阴影贴图
+Shadow quality	阴影质量
+Shadow softness	阴影柔和度
+Shadow thickness (m)	阴影厚度（米）
+Shadow tint (lower = warmer, higher = cooler)	阴影色调（低暖高冷）
+Shadows	阴影
+Shadows closer to what casts them	让阴影更贴近投影物
+Shadows follow the clouds	阴影跟随云层
+Shadows from	阴影来源
+Shadows on the nearest lamps	最近灯光的阴影
+Shafts quality (steps)	光束质量（步数）
+Shafts reach (m)	光束距离（米）
+Shafts strength	光束强度
+Shafts width	光束宽度
+Share	占比
+Share it out by each lamp's size on screen	按灯光在屏幕中的大小分配
+Share of the distance (%)	距离占比（%）
+Sharp layer's share	清晰图层占比
+Sharp reflections like newer gear's	清晰反射匹配新版装备
+Sharpen	锐化
+Sharpening	锐化
+Sharper character shadows	更清晰的角色阴影
+Sharper lamp shadow maps (drawn by the game)	提高游戏灯光阴影贴图清晰度
+Sharper maps (1024)	高清贴图（1024）
+Sharper skin highlights	更清晰的皮肤高光
+Sharpest edge (shadow-map texels)	最锐利边缘（阴影纹素）
+Sharpness	锐度
+Shift	Shift
+Show	显示
+Show all settings	显示全部设置
+Show before (the LUT off, not saved)	查看应用前效果（临时关闭 LUT）
+Show compare switches	显示对比开关
+Show experimental options	显示实验选项
+Show file	显示文件
+Show gear's metal (test)	显示装备金属区域（测试）
+Show lamp shadows only (grey)	仅显示灯光阴影（灰度）
+Show only their light	仅显示其光照
+Show the edges found (test view)	显示检测到的边缘（测试）
+Show the flare alone (test view)	仅显示镜头光晕（测试）
+Show the flow as colour (a test view)	用颜色显示水流（测试）
+Show the lights' kinds	显示光源类型
+Show the parallax's move as colour (a test view)	用颜色显示视差位移（测试）
+Show the pushes	显示推动作用
+Show the rays under your feet	显示脚下射线
+Show the shade itself	仅显示阴影
+Show them (tinted)	着色显示
+Show them all again	重新全部显示
+Show where it can sparkle (not saved)	显示可闪烁区域（不保存）
+Show where it lies (not saved)	显示分布位置（不保存）
+Show where it's wet (not saved)	显示潮湿区域（不保存）
+Show where reflections come from	显示反射来源
+Showing Lightwarden's picture (whole picture).	正在显示光照与后期效果。
+Shutter	快门
+Shutter (automatic)	快门（自动）
+Shutter angle	快门角度
+Shutter angle (degrees)	快门角度（度）
+Shutter speed (1/x s)	快门速度（1/x 秒）
+Simple	常用
+Simulated sea (seas and lakes)	海洋模拟（海洋与湖泊）
+Size	大小
+Size (cm)	大小（厘米）
+Size (m)	大小（米）
+Size (mm)	大小（毫米）
+Size (px)	大小（像素）
+Skin	皮肤
+Skin and eyes	皮肤与眼睛
+Skin follows the fill	皮肤跟随补光
+Skin highlights (close-ups)	皮肤高光（特写）
+Skip lights reaching farther than	跳过作用距离超出此值的光源
+Skip the effects' fix-ups in thin fog	薄雾中跳过特效修正
+Skirts follow a raised leg	裙摆跟随抬腿
+Sky	天空
+Sky & Weather	天空与天气
+Sky at full cover: +	全覆盖时天空光增量
+Sky brightness	天空亮度
+Sky in the mirror	镜中天空
+Sky light (extra, not scaled by Intensity)	额外天空光（不受强度倍率影响）
+Sky light in the haze	薄霾中的天空光
+Sky's share of the fill	补光中的天空光占比
+Skylight on them x	天空光倍率
+Slope bias	斜率偏移
+Small blurs in front spread fully (4.1)	前景小光斑充分扩散（4.1）
+Small blurs in front: compare (left half as before)	前景小光斑对比（左侧为原效果）
+Smallest eye	最小眼睛尺寸
+Smoke and steam that don't fog themselves too	也处理未雾化的烟和蒸汽
+Smoke, mist and spray in our fog	雾中的烟、薄雾和水花
+Smooth (edge-aware filter)	平滑（边缘感知滤波）
+Smooth dawn and dusk: fade sun/moon light out and back in around 6:00 / 18:00	晨昏渐变（6 点和 18 点前后渐隐切换日月光）
+Smooth edges (bicubic)	平滑边缘（双三次插值）
+Smooth steps (chairs, ledges)	平滑高度变化（椅子和台阶）
+Smooth the sun's movement	平滑太阳移动
+Smoother AO on characters	平滑角色环境光遮蔽
+Smoother AO on the ground	平滑地面环境光遮蔽
+Smoother edges	更平滑的边缘
+Smoother mirror on calm water	平静水面使用更平滑的镜像
+Smoothing	平滑
+Snap to a face after a stretch without one	长时间未见人脸后快速对焦人脸
+Snow	雪
+Snow on surfaces	表面积雪
+Snow settles	积雪沉积
+Soap-bubble bokeh (Trioplan)	泡泡散景（Trioplan）
+Soft	柔和
+Soft cover under trees and roofs	树下与屋檐下柔和遮蔽
+Soft lamp shadows	柔和灯光阴影
+Soft light in hair (no card facets)	平滑发丝光照（消除面片感）
+Soft lookups for the nearest	最近目标使用柔和采样
+Soft shadow taps	软阴影采样数
+Soft shadows	柔和阴影
+Soft shadows inside hair	发丝内部柔和阴影
+Soft shadows only from the brightest lamps at each spot (faster)	各处仅最亮的灯光产生软阴影（更快）
+Soft sun shadows	柔和日光阴影
+Softer from a larger lamp	光源越大阴影越柔和
+Softer glows (lamps, flames, pets, mounts, spells)	柔化辉光（灯、火焰、宠物、坐骑和技能）
+Softer knees at full stretch	伸直腿时柔化膝盖动作
+Softer sun shadows under cloud	阴天柔化日光阴影
+Softest at (metres from the object)	最柔和位置（距物体多少米）
+Softness	柔和度
+Sometimes rack along a row of faces	偶尔沿一排人脸拉焦
+Sparkle on snow and sand	雪地和沙地闪光
+Sparkle on the surface (experimental)	表面闪光（实验）
+Sparkle size	闪光大小
+Sparkle strength	闪光强度
+Specular anti-aliasing	高光抗锯齿
+Speed	速度
+Speed (x the wind)	速度（风速倍率）
+Spells light the mist	技能照亮薄雾
+Spikes: length	星芒长度
+Spikes: share of the glare	星芒占眩光比例
+Splash in puddles	水洼溅水
+Splash volume	水花体积
+Splashes (how many)	水花数量
+Spot	聚光灯
+Spread	扩散范围
+Stacked depth of field (GPose)	堆栈景深（集体动作）
+Stacked frames: soft own blur (4.3)	堆栈帧柔化自身模糊（4.3）
+Start afresh at every camera cut	每次切镜时重置
+Steadier over time	增强时间稳定性
+Steadier rough reflections	稳定粗糙反射
+Steadiness	稳定度
+Steady	稳定
+Steady at cuts and moving shadows	稳定切镜与移动阴影
+Steady sloped water	稳定倾斜水面
+Steady small lights in the distance	稳定远处小光源
+Steady under piers and decks	稳定码头和甲板下方效果
+Steps	步数
+Steps ripple the puddles	脚步激起水洼涟漪
+Stop and put everything back	停止并恢复全部设置
+Stop down to hold two faces, at most	双人合焦时最大光圈值
+Streak	光条
+Streak colour	光条颜色
+Streak length	光条长度
+Streak length (ms)	光条持续时间（毫秒）
+Streamers	飘带
+Strength	强度
+Strength at full cover	全覆盖时强度
+Style	风格
+Suggested	推荐
+Sun	太阳
+Sun and lamp light on more of the mirror	扩大镜中日光和灯光覆盖范围
+Sun and moon through gaps in the clouds	日月光穿过云隙
+Sun and other lights	太阳与其他光源
+Sun and the brightest lamps	太阳与最亮的灯光
+Sun at full cover: -	全覆盖时日光减量
+Sun glint the size of the sun	太阳闪光匹配太阳大小
+Sun highlight like newer gear's	日光高光匹配新版装备
+Sun in a break	云隙中的太阳
+Sun only	仅太阳
+Sun shadows	日光阴影
+Sun size	太阳大小
+Sun size (degrees)	太阳角直径（度）
+Sun size at full cover: + x	全覆盖时太阳大小倍率增量
+Sun's brightness	太阳亮度
+Sun's zones	日光分区
+Sunlight	日光
+Sunlight in hair as a volume	发丝体积日光
+Sunlight in this area	本区域日光
+Sunlight on them x	日光倍率
+Sunlight through hair	发丝日光透射
+Sunlight through thin skin	薄皮肤日光透射
+Surface detail	表面细节
+Surroundings (m)	周围范围（米）
+Swirl (Helios-44)	旋焦（Helios-44）
+Tab	Tab
+Tail	拖尾
+Tail amount	拖尾量
+Tail colour	拖尾颜色
+Tail size	拖尾大小
+Take	采集
+Temperature	色温
+Test	测试
+Test view	测试视图
+Test view (how much sky the GI sees, in grey)	测试全局光照可见天空比例（灰度）
+Test view (the shade alone)	测试视图（仅阴影）
+Test view: leaves and grass show only this light	测试叶片与草地仅显示此光照
+Test view: the air from above	从上方查看空气（测试）
+Test view: the shelter	测试遮蔽区域
+Test: Lightwarden GI off (bounce, effect and glow light)	测试关闭全局光照、反弹光、特效光和辉光
+Test: Lightwarden reflections off (the game's own instead)	测试改用游戏原生反射
+Test: as if every strength were 1	测试全部强度设为 1
+Test: as if it were raining (not saved)	模拟下雨（不保存）
+Test: as if it were snowing (not saved)	模拟下雪（不保存）
+Test: as if the sky were clear (not saved)	模拟晴天（不保存）
+Test: cover and fog by hand (not saved)	手动测试云量和雾（不保存）
+Test: cover by hand (not saved)	手动测试云量（不保存）
+Test: environment fill colour off	测试关闭环境补光色
+Test: even GI on the soft edges	测试软边均匀全局光照
+Test: every placed light off (lamps and fill lights)	测试关闭全部放置光源（灯具与补光）
+Test: every placed light's specular highlights off ("spec" flag)	测试关闭所有放置光源的镜面高光
+Test: hair's sunlight only	测试仅显示头发日光
+Test: skin and hair show only the light coming through	测试皮肤与头发仅显示透射光
+Test: sun and moon off	测试关闭日月光
+Test: the cover alone, grey (not saved)	灰度测试覆盖度（不保存）
+Test: the game's fake highlights off	测试关闭游戏模拟高光
+Test: these shadows as before	测试原有阴影
+Test: thickness as before	测试原有厚度
+Test: world ambient off (light probes and the game's environment reflections)	测试关闭场景环境光（光照探针与游戏环境反射）
+Texture	纹理
+The Default look's picture is set, and ReShade's preset saved.	已应用默认画面并保存到独立预设。
+The GI replaces the fill light where it sees surfaces (instead of adding to it)	全局光照可见表面时替换补光，避免叠加
+The GI sees off screen (world cache, experimental)	全局光照使用屏幕外场景缓存（实验）
+The GI's bounce keeps to 1 m	反弹光限制在 1 米内
+The LUT browser's pick (set in the Lightwarden plugin)	LUT 浏览器选择（在光照面板设置）
+The UI at paper white	界面使用纸白亮度
+The air	空气
+The aperture moves smoothly	平滑调整光圈
+The bounce alone	仅反弹光
+The depth pass in one dispatch	单次调度完成深度处理
+The fog takes the sky's colour	雾气采用天空颜色
+The game's	游戏原生
+The game's glare (bloom)	游戏泛光
+The game's motion	游戏运动矢量
+The game's own	跟随游戏
+The game's own fog	游戏雾效
+The game's own picture	对比游戏原画
+The game's own sun shafts	游戏日光束
+The game's own wave texture	游戏波浪纹理
+The game's snowflakes: amount	游戏雪花数量
+The game's snowflakes: my size and amount	自定义游戏雪花大小和数量
+The game's snowflakes: size	游戏雪花大小
+The game's waves slide with the wind	游戏波浪随风移动
+The glow light above leaves the scenery to it	场景保留原有辉光照明
+The ground casts too (terrain)	地形也投射阴影
+The lamps made from glowing parts near you	周围发光部件生成的灯光
+The look's own	预设原值
+The low-ground mist and the fine ground fog	低地薄雾与精细地雾
+The mist moves round you (fluid)	随周围气流移动的薄雾
+The mist reacts to spells	薄雾响应技能
+The moon flares at night	夜间月亮光晕
+The rolling banks move with the air	雾团随空气翻滚
+The scenery blocks the air	场景阻挡气流
+The sky stays in the water round the sun and moon	水面保留日月周围的天空
+The smoke shades itself	烟雾自身遮蔽
+The soft edges of hair	发丝柔和边缘
+The sun just off screen (collision ray)	屏幕边缘外的太阳（碰撞射线）
+The sun on the ground follows the breaks	地面日光跟随云隙
+The sun's colour where the sun lights it	受光处使用太阳颜色
+The sun's light into the sky	照向天空的日光
+The tips take the hair's shadow	发梢接收头发阴影
+The water's own shaders	水面着色器
+The waves move the surface (seas and lakes)	波浪推动水面（海洋与湖泊）
+The weather's fog, ground mist and drifting fog	天气雾效、地雾与飘雾
+The weather's fog, mist and drift	天气雾效、薄雾与飘移
+The weather's layers round you	周围天气图层
+The white of the eye	眼白
+The wind when flying	飞行时的风
+Their amount x	数量倍率
+Their heat thins the mist	热量使薄雾变稀
+Their height (m)	高度（米）
+Their highlights	高光
+Their light bounces (experimental)	光照反弹（实验）
+Their light in the mist	薄雾中的光照
+Their strength	强度
+Their thickness	厚度
+Thickness	厚度
+Thickness (m)	厚度（米）
+Thickness (mm)	厚度（毫米）
+Thickness by distance	厚度随距离变化
+Thin below (% hidden at 150 m)	远处稀疏度（150 米处隐藏比例）
+Threshold	阈值
+Tighter	更紧凑
+Tilt	倾斜
+Tint	色调
+Tint it in the planar debug view	在平面反射调试视图中着色
+Tone curve	色调曲线
+Tonemap	色调映射
+Tools	工具
+Toward (degrees: 0 north, 90 east)	方向（度，北为 0，东为 90）
+Towers far off x	远处云塔倍率
+Towers' height x	云塔高度倍率
+Trace brightness	轨迹亮度
+Trails & wiped tracks	拖痕与擦拭痕迹
+Tree and bush leaves	树叶与灌木叶片
+Trees, bushes and hanging things sway more	增强树木、灌木与悬挂物摆动
+True sun angle: cast the game's shadows from where the sun really is	真实日照角度（按太阳实际位置投射阴影）
+Turn	旋转
+Turns all of Lightwarden's lighting, shadows, reflections, fog and water on or off.\nCost: Heavy: everything Lightwarden adds.	同时切换光照、阴影、反射、雾、水面与专用后期效果，保留当前预设。
+UI brightness (% of paper white)	界面亮度（相对纸白的百分比）
+Ultra	极高
+Ultra Performance (33 %)	极致性能（33%）
+Ultra Quality (77 %)	超高质量（77%）
+Under a roof at full cover: -	全覆盖时屋檐下减量
+Under a roof: -	屋檐下减量
+Under any cloud: cover counts as at least	有云时最低覆盖度
+Under cloud the sun's light comes from higher up (experimental)	阴天提高日光入射角（实验）
+Under water strength	水下强度
+Undo	撤销
+Undo edits	撤销编辑
+Unknown	未知
+Upscaler	超分引擎
+Upscaling	超分辨率
+Use GPose's depth of field focus in ReShade	后期使用集体动作景深焦点
+Use a copy ReShade can save	使用可写的预设副本
+Use in the water	在水中应用
+Use the cutscene's own focus as a hint (Dawntrail)	参考过场原始焦点（黄金的遗产）
+Veil strength	雾幕强度
+Veiling glare	雾状眩光
+Vibrance	自然饱和度
+View	视图
+Vignetting	暗角
+Visibility	能见度
+Volumetric clouds	体积云
+Wakes (deep water's waves)	尾流（深水波浪）
+Walking too (stairs, slopes)	走动时也启用（台阶和斜坡）
+Watch for what a patch broke (the game's shaders)	监测游戏更新导致的着色器失效
+Water	水面
+Water & Surfaces	水面与材质
+Water detail	水面细节
+Water parallax	水面视差
+Water reflections	水面反射
+Water swallows colour with distance	水中颜色随距离衰减
+Waterfalls and fountains take the light	瀑布和喷泉接受光照
+Wave size on rivers	河流波浪大小
+Waveform	波形
+Waves	波浪
+Waves by weather and wind	按天气和风调整波浪
+Waves per weather	按天气设置波浪
+Weather	天气
+Weather changes	天气变化
+Weather changes: one ramp	天气变化共用过渡曲线
+Weather fog and mist	天气雾与薄雾
+Wet highlight	湿润高光
+Wet streets	湿润街道
+Wet surfaces in rain	雨中潮湿表面
+What a character holds: follow it with the hand	手持物跟随手部移动
+What a game patch turned off	游戏更新导致的停用项
+What each option costs	各选项的性能开销
+What lights this place: tests	本地光源测试
+When	生效时机
+Where the mirror's picture comes from	镜像画面来源
+Where the screen has nothing: the game's probe	屏幕外使用游戏探针
+White balance	白平衡
+Whiteness	白度
+Whites	白色区域
+Whoever acts: only a clear, lasting gesture	仅对明确且持续的动作转移焦点
+Wind & air	风与空气
+Wind direction (deg)	风向（度）
+Wind speed (m/s)	风速（米/秒）
+Window glass	窗户玻璃
+Window glass only	仅窗户玻璃
+Window glass takes the colour of the game's lights by it	窗户玻璃采用附近游戏灯光的颜色
+Wisps	薄云丝
+With the game's fill light	包含游戏补光
+With the lamp bake (every lamp near you)	使用灯光烘焙（附近所有灯具）
+World ambient (fill light on everything)	全局环境光（为所有物体补光）
+World ambient in this area	本区域环境光
+Write their motion for DLAA and frame generation	为 DLAA 和补帧写入运动矢量
+Yes	是
+Yes, delete	确认删除
+Your own wind	自定义风场
+all	全部
+f-number	光圈值
+f-stop freedom	光圈调整范围
+f-stop: close-ups	特写光圈
+f-stop: full shots	全景光圈
+f-stop: medium shots	中景光圈
+f-stop: wide shots	远景光圈
+in ReShade (Lightwarden_LensFlare.fx)	镜头光晕后期（Lightwarden_LensFlare.fx）
+in the game's picture	游戏画面中
+none	无
+point	点光源
+shadow	阴影

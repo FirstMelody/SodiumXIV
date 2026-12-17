@@ -1,0 +1,194 @@
+"""Build the optional Chinese Lightwarden control assembly from the pinned AGPL sources."""
+import os, sys, subprocess as sp, pathlib, shutil, re, zipfile, json
+P=pathlib.Path
+here=P(__file__).resolve().parent
+dest=here.parents[1]/'Dev/obj/SodiumLight'
+rev='84f5e7e4cb278a77050e42436494005bc8fe70f8'
+repo=P(os.environ.get('LW_SOURCE',dest/'upstream'))
+def run(*args,**kw): return sp.run(args,check=True,**kw)
+if not (repo/'.git').is_dir():
+    run('git','init',repo)
+if sp.run(['git','-C',repo,'cat-file','-e',rev],stderr=sp.DEVNULL).returncode:
+    run('git','-C',repo,'fetch','--depth=1','https://github.com/hbyunjoe/FFXIV-Lightwarden.git',rev)
+src=dest/'PanelSrc'
+src.mkdir(parents=True,exist_ok=True)
+run('git','-C',repo,'archive','--format=zip','-o',dest/'upstream.zip',rev,'plugin')
+with zipfile.ZipFile(dest/'upstream.zip') as z:
+    z.extractall(src)
+src=src/'plugin'
+# Only translate presentation arguments. Never translate filenames, identifiers,
+# commands, cached preset values or strings used in protocol comparisons.
+api=re.compile(r'\bImGui\.(Checkbox|SliderFloat|SliderInt|DragFloat|DragInt|RadioButton|Button|SmallButton|TabItemButton|BeginTabItem|Selectable|TreeNode|TreeNodeEx|CollapsingHeader|TextUnformatted|TextWrapped|TextDisabled|TextColored|SetTooltip|Combo|BeginCombo|ColorEdit3|ColorEdit4|InputInt|InputFloat|InputText|InputTextWithHint|ProgressBar)\(')
+def translate(s):
+    edits=[]
+    for m in api.finditer(s):
+        start=m.end()
+        if '//' in s[s.rfind('\n',0,start)+1:start] or m[1]=='ProgressBar': continue
+        args=[]; depth=0; quoted=False; escape=False
+        for j in range(start,min(start+5000,len(s))):
+            ch=s[j]
+            if quoted:
+                if escape:escape=False
+                elif ch=='\\':escape=True
+                elif ch=='"':quoted=False
+            elif ch=='"':quoted=True
+            elif ch in '([{':depth+=1
+            elif not depth and ch in ',)':
+                args.append((start,j))
+                if ch==')':break
+                start=j+1
+            elif ch in ')]}':depth-=1
+        for k in {'TextColored':[1],'InputTextWithHint':[0,1],'BeginCombo':[0,1],'Combo':[0,2]}.get(m[1],[0]):
+            if k>=len(args):continue
+            a,b=args[k]; val=s[a:b].strip()
+            if not val or val.startswith(('ref ','"##','out ','null')): continue
+            func='Options' if k==2 else 'Label' if k==0 and not m[1].startswith(('Text','SetTool')) else 'Text'
+            edits.append((a,b,'Zh.'+func+'('+val+')'))
+    for a,b,v in sorted(edits,reverse=True): s=s[:a]+v+s[b:]
+    return s
+
+# Only rewrite reads through the plugin's live config. Upstream UI and preset
+# serialization work with their original fields (c.*), including custom values.
+caps={
+    'ReflQuality':(2,1,0,0), 'GiQuality':(1,1,0,0),
+    'LampShadowCount':(10,8,5,3),
+    'GiLampsCharaMapLamps':(1,1,1,1), 'CloudsSteps':(56,48,32,32),
+    'FogQuality':(2,1,1,0), 'AoQuality':(2,1,1,0),
+    'SkinQuality':(2,2,1,1), 'SkinTransmissionLightsMax':(4,3,2,1),
+}
+disable_at={
+    'PlanarFull':1, 'Planar':2, 'CloudsEvery':1, 'SoftShadowRays':1, 'LampGameMaps':1,
+    'FogFine':1, 'FogFluid':2, 'GiLampsChara':2, 'CloudsLightInside':2,
+    'GiThisFrame':3, 'ReflGear':3, 'FogLampShadows':3,
+    'SkinTransmissionLights':3, 'GiLamps':4, 'Refl':4,
+}
+rules={k:f'Limit(config.{k},{",".join(map(str,v))})' for k,v in caps.items()}
+rules.update({k:f'Below(config.{k},{v})' for k,v in disable_at.items()})
+rules.update(ShadowMapSun='Shadow(config.ShadowMapSun)',ShadowMapLamps='Shadow(config.ShadowMapLamps)',
+             CharaBudget='Characters(config.CharaBudget)',CharaBudgetThick='Characters(config.CharaBudgetThick)',
+             SoftShadowQuality='ShadowSamples(config.SoftShadowQuality)',GiEffectsHalfRate='HalfRate(config.GiEffectsHalfRate)')
+matched=set()
+def limit_read(m):
+    key=m[1]
+    matched.add(key)
+    return 'sodiumBudget.'+rules[key]
+
+integration=['Panel.cs','LightBudget.cs','Performance.cs','RestoringHook.cs']
+for p in src.glob('*.cs'):
+    if p.name in integration:continue
+    s=p.read_text(encoding='utf-8-sig')
+    if p.name in ('Plugin.cs','GposeAfPlugin.cs','CharaBudgetPlugin.cs','Indoors.cs'):
+        # Some upstream scene features read the master setting directly.
+        # Suppress only runtime reads. Keep the editor and saved flag untouched.
+        s=re.sub(r'(?<![.\w])config\.Enabled\b(?!\s*=)',r'(!userOnly && config.Enabled)',s)
+    if p.name in ('FootIk.cs','SunAngle.cs'):
+        feet=p.name=='FootIk.cs'
+        delegate='AnimUpdateDelegate' if feet else 'HandOverDelegate'
+        edits={
+            f'private Hook<{delegate}>? hook;':f'private RestoringHook<{delegate}>? hook;',
+            f'interop.HookFromAddress<{delegate}>(':f'new RestoringHook<{delegate}>(',
+        }
+        if feet:
+            # Never put an inline hook over an unknown active redirect. Only
+            # allow pristine entries or the existing verified disabled chain.
+            start=s.index('            var hookedBefore =')
+            s=s[:start]+s[s.index('            ReadOnlySpan<byte> head',start):]
+            edits.update({
+                'if (!hookedBefore)\n            {':'var hookedBefore = false;\n            {',
+                'hook!.Original(a1, a2);':'using var call = hook!.Enter();\n        call.Original(a1, a2);',
+                '        CutRelease();\n        hook?.Disable();\n        Release();\n        hook?.Dispose();\n        hook = null;':
+                    '        try { hook?.Dispose(); }\n        catch (Exception ex) { Plugin.Log.Error(ex, "Lightwarden: feet: unhook failed."); }\n        CutRelease();\n        Release();',
+                '):X} hooked"':'):X} hooked via SafetyHook"',
+            })
+        else:
+            edits.update({
+                'var h = hook;':'using var call = hook!.Enter();',
+                'h!.OriginalDisposeSafe(env, dayTime, timeScale);':'call.Original(env, dayTime, timeScale);',
+                '        try { hook?.Disable(); } catch { }\n        try { hook?.Dispose(); } catch { }':
+                    '        try { hook?.Dispose(); }\n        catch (Exception ex) { Plugin.Log.Error(ex, "Lightwarden: sun: unhook failed."); }',
+                'ready (the environment':'ready via SafetyHook (the environment',
+            })
+        for old,new in edits.items():
+            if s.count(old)!=1:raise RuntimeError(f'{p.name}: expected one {old!r}')
+            s=s.replace(old,new)
+    if p.name in ('Plugin.cs','FogFluid.cs','CloudsHn.cs','CharaBudgetPlugin.cs'):
+        s=re.sub(r'\bconfig\.('+'|'.join(rules)+r')\b',limit_read,s)
+    s=s.replace('ReShadePreset.ini','SodiumLightPreset.ini').replace('ReShade.ini','SodiumLight.ini')
+    s=s.replace('"SodiumLight.ini"','Plugin.HostIni').replace('"SodiumLightPreset.ini"','(Plugin.ExternalReShade ? "ReShadePreset.ini" : "SodiumLightPreset.ini")')
+    if p.name=='FirstLook.cs':
+        # Never auto-apply/save the shipped picture to another user's preset.
+        s=s.replace('c.FirstLook = p.Reshade != null ? 2 : 0;', 'c.FirstLook = !ExternalReShade && p.Reshade != null ? 2 : 0;')
+    if p.name=='FxTabs.cs':
+        s=s.replace('if (!c.EffectOrderOwed)', 'if (ExternalReShade || !c.EffectOrderOwed)')
+    s=s.replace(' frames a second now',' 帧/秒').replace(' ms a frame',' 毫秒/帧')
+    s=re.sub(r'ImGui\.TableSetupColumn\(("[^"\n]+")',r'ImGui.TableSetupColumn(Zh.Label(\1)',s)
+    s=s.replace('Show experimental options ({ExpHidden} hidden on this page)','显示实验选项（本页隐藏 {ExpHidden} 项）')
+    s=s.replace('"  (shipped)"','"（内置）"').replace('" (shipped)"','"（内置）"').replace('"  (picture style)"','"（画面风格）"')
+    if p.name=='Plugin.cs':
+        # These overlays subscribe directly to UiBuilder.Draw, outside the host window.
+        overlays=re.findall(r'PluginInterface\.UiBuilder\.Draw \+= (\w+);',s)
+        assert len(overlays)==5
+        for overlay in overlays:
+            start=f'private void {overlay}()\n    {{'
+            assert s.count(start)==1,overlay
+            s=s.replace(start,start+'\n        if (GameGui.GameUiHidden) return;')
+        assert s.count('        GameOwnUpdate();')==1 and s.count('profFlags: (config.GpuMeter ?')==1
+        s=s.replace('        GameOwnUpdate();','        GameOwnUpdate();\n        UpdatePerformance();')
+        s=s.replace('profFlags: (config.GpuMeter ?', 'profFlags: ((config.GpuMeter || PanelTiming) ?')
+        s=s.replace('PluginInterface.GetPluginConfig() as Configuration ?? MigrateFromDofBridge()','PanelRead()')
+        s=s.replace('PluginInterface.SavePluginConfig(', 'PanelSave(')
+        s=s.replace('public Plugin()\n    {','public Plugin()\n    {\n        try {')
+        s=s.replace('    }\n\n    private volatile bool loaded;', '        } catch { try { Dispose(); } catch {} throw; }\n    }\n\n    private volatile bool loaded;')
+        s=s[:s.index('        PluginInterface.UiBuilder.OpenMainUi += Open;')]+s[s.index('        Log.Information($"Lightwarden: reader:'):]
+        s=re.sub(r'^.*(?:windows\.Draw;|OpenMainUi -= Open|OpenConfigUi -= Open|Commands\.RemoveHandler|private bool commandShortAdded;).*\n','',s,flags=re.M)
+        # The private runtime gates FX directly without changing the saved techniques.
+        s=s.replace('(GameOwnNow ? 8u : 0u)','0u')
+        s=s.replace('if (savedConfig == null) config.FirstLook = 1;', 'if (savedConfig == null) { config.FirstLook = 1; config.ShowAllSettings = true; }')
+        s=s.replace('config = savedConfig ?? new();', 'config = savedConfig ?? new();\n        if (ExternalReShade && config.FirstLook == 2) config.FirstLook = 0;')
+        s=s.replace('private void Open() => window.IsOpen = true;', 'private void Open() => PanelRequest?.Invoke();')
+        s=s.replace('loaded = false;\n        try { hexPicker.Dispose();', 'loaded = false;\n        UnloadStep("UI", RestoreUi);\n        try { hexPicker.Dispose();')
+        s=s.replace('ImGui.BeginTabBar("LightwardenTabs")','ImGui.BeginTabBar("LightwardenTabs", ImGuiTabBarFlags.FittingPolicyScroll)')
+    if p.name=='PresetPlugin.cs':
+        s=re.sub(r'^        (?:var desc = p\.PresetFind|if \(desc\.Length > 0\) \{ ImGui\.PushTextWrapPos).*\n','',s,flags=re.M)
+        s=s.replace('PluginInterface.GetPluginConfigDirectory()', 'PanelDirectory')
+        s=s.replace('"Loaded: none."','"未载入预设"').replace('"Loaded: "', '"当前预设 · "')
+    if p.name=='AtmosBridge.cs':
+        # Public source omits fields present in the 1.208.4 managed release.
+        s=s.replace('public uint FsrCtl;', 'public uint FsrCtl, FxCeil;')
+        s=s.replace('FsrCtl) = FsrCtl;', 'FsrCtl) = FsrCtl;\n        *(uint*)(ptr + 632) = FxCeil;')
+        s=s.replace('float rimScale = -1f)', 'float rimScale = -1f, float glow = -1f)')
+        s=s.replace('| rimBits;', '| rimBits | (float.IsFinite(glow) && glow >= 0 ? 8u | ((uint)MathF.Round(Math.Min(glow,1)*4095) << 4) : 0u);')
+        s=s.replace('public bool HasGearRim;', 'public bool HasGearRim, HasGlow, GlowRefused; public uint GlowDraws;')
+        s=s.replace('r.HasGearRim =', 'r.HasGlow=(r.Status & 256)!=0; r.GlowRefused=(r.Status & 512)!=0; r.GlowDraws=r.HasGlow?r.Status>>16:0;\n        r.HasGearRim =')
+        s=s.replace('float wideDark = 0f)', 'float wideDark = 0f, uint lendRadius = 0)')
+        s=s.replace('test, opacity, opacityCompare);', 'test, opacity, opacityCompare) | (Math.Min(lendRadius,63u)<<8);')
+        s=s.replace('byte> tag = default)', 'byte> tag = default, int limRays=0, float sizeFar=0)')
+        s=s.replace('limThick, 0, CharaBudgetMax) << 12) : 0u);',
+           'limThick, 0, CharaBudgetMax) << 12) | ((uint)Math.Clamp(limRays,0,12)<<16) : 0u) | (float.IsFinite(sizeFar) && sizeFar>0 ? 32u:0u);\n        *(float*)(ptr+1788)=float.IsFinite(sizeFar)&&sizeFar>0 ? Math.Clamp(sizeFar,1,1000) : 0;')
+    if p.name=='Showcase.cs':
+        s=s.replace('internal bool LwOn => config.Enabled', 'internal bool LwOn => !userOnly && config.Enabled')
+        s=s.replace('ImGui.TextWrapped(GameOwnStatusText(p, c));','if (showing) ImGui.TextUnformatted(ExternalReShade ? "LW 已暂停" : "游戏原画");')
+        s=s.replace('"The game\'s own picture##gameown"', 'ExternalReShade ? "暂停 LW##gameown" : "The game\'s own picture##gameown"')
+        s=s.replace('Lightwarden is off: this is the game\'s own picture already.','光照和后期均已关闭，预设已保留。')
+        s=s.replace('Showing Lightwarden\'s picture (whole picture).','光照与后期已启用。').replace(' Just switched back: the GI, the AO and the exposure settle over about a second.', '间接光、遮蔽和曝光约需一秒稳定。')
+    if p.name=='Ui.cs':
+        s=s.replace('return (i >= 0 ? label[..i] : label).Trim();','return Zh.Text((i >= 0 ? label[..i] : label).Trim());')
+    if p.name=='SearchPlugin.cs':
+        s=s.replace('var where = h.Top + (h.Sub.Length > 0 ? " > " + h.Sub', 'var where = Zh.Text(h.Top) + (h.Sub.Length > 0 ? " > " + Zh.Text(h.Sub)')
+        s=s.replace('var name = h.Shown.ToLowerInvariant();','var name = (h.Shown + " " + h.Label + " " + Zh.Text(h.Top) + " " + Zh.Text(h.Sub)).ToLowerInvariant();')
+    if 'ImGui.' in s:s=translate(s)
+    p.write_text(s,encoding='utf8')
+if rules.keys()-matched:raise RuntimeError(f'Missing render controls: {rules.keys()-matched}')
+for name in integration+['zh.tsv','manual.tsv']:
+    shutil.copyfile(here/name,src/name)
+project=src/'Lightwarden.csproj'
+s=project.read_text().replace('<AssemblyName>Lightwarden','<AssemblyName>SodiumLightPanel')
+s=s.replace('</Project>','<ItemGroup><EmbeddedResource Include="zh.tsv;manual.tsv" /></ItemGroup></Project>')
+project.write_text(s)
+lib=os.environ.get('DALAMUD_LIB_PATH') or os.environ.get('DALAMUD_HOME') or os.path.join(os.environ['APPDATA'],'XIVLauncherCN/addon/Hooks/dev')
+run('dotnet','build',project,'-c','Release','-p:DalamudLibPath='+str(P(lib)),'-o',dest/'panel')
+with zipfile.ZipFile(dest/'SodiumLightPanel-source.zip','w',zipfile.ZIP_DEFLATED) as z:
+    for p in src.iterdir():
+        if p.is_file():z.write(p,p.name)
+    z.write(here/'build.py','build.py')
+    z.write(here/'NOTICE.txt','NOTICE.txt')
