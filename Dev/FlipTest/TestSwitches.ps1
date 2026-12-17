@@ -1,7 +1,7 @@
 param([string]$Csv,[int]$GamePid,[UInt64]$Address)
 $ErrorActionPreference='Stop'
 $lib=if($env:DALAMUD_LIB_PATH){$env:DALAMUD_LIB_PATH}else{Join-Path $env:APPDATA 'XIVLauncherCN\addon\Hooks\dev'}
-foreach($name in 'Dalamud.Bindings.ImGui','FFXIVClientStructs','Dalamud'){
+foreach($name in 'TerraFX.Interop.Windows','Dalamud.Bindings.ImGui','FFXIVClientStructs','Dalamud'){
     [void][Reflection.Assembly]::LoadFrom("$lib\$name.dll")
 }
 $asm=[Reflection.Assembly]::LoadFrom("$PSScriptRoot\..\bin\Release\SodiumXIV.dll")
@@ -745,7 +745,7 @@ try{
     $settings.FollowRefresh=$true
     Assert-FrameCap $true 36
     $settings.FollowRefresh=$false
-    $limiterType.GetMethod('ResetSample',$flags).Invoke($limiter,@())
+    $limiterType.GetMethod('ResetSample',$flags).Invoke($limiter,@($false))
     'PASS: 144 Hz x4 only caps at 36 when explicitly requested'
     $settings.FollowRefresh=$true
     $window.Invoke($limiter,@([long]80,[long]320,[int]0))
@@ -759,7 +759,7 @@ try{
     $probeCapacity.Invoke($limiter,@($true,4,144,1,[long]4000))
     Assert-FrameCap $true 36
     $settings.FollowRefresh=$false
-    $limiterType.GetMethod('ResetSample',$flags).Invoke($limiter,@())
+    $limiterType.GetMethod('ResetSample',$flags).Invoke($limiter,@($false))
     'PASS: adaptive headroom probe and pressure cancellation'
     $settings.AdaptiveOutput=$true
     $settings.OutputTarget=144

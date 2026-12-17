@@ -1,7 +1,7 @@
 param([string]$PreviousPackage)
 $ErrorActionPreference='Stop'
 $lib=if($env:DALAMUD_LIB_PATH){$env:DALAMUD_LIB_PATH}else{Join-Path $env:APPDATA 'XIVLauncherCN\addon\Hooks\dev'}
-foreach($name in 'Dalamud.Bindings.ImGui','FFXIVClientStructs','Dalamud'){
+foreach($name in 'TerraFX.Interop.Windows','Dalamud.Bindings.ImGui','FFXIVClientStructs','Dalamud'){
     [void][Reflection.Assembly]::LoadFrom("$lib\$name.dll")
 }
 $package=(Resolve-Path "$PSScriptRoot/../bin/Release/SodiumXIV").Path
