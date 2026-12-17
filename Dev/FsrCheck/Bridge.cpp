@@ -172,7 +172,7 @@ struct Engine {
             // Once Present consumes the token, only fence retirement remains.
             // The producer cannot publish another frame until this call returns.
             if(!active||busy||(rendering&&!nvPresented)||!nv->active()||nv->pending())return 0;
-            if(nv->begin()){fault=-3110;return 0;}
+            if(int r=nv->begin()){fault=r==sodium::outOfVram?-3122:-3110;return 0;}
             earlyAt=steady_clock::now();
             return 3;
         }
@@ -1263,7 +1263,7 @@ struct Engine {
                 this->work[5].shared.Get(),this->work[3].shared.Get(),back.Get(),
                 s.width,s.height,W,H,s.sx,s.sy,s.x,s.y,workCamera,UINT(cut)};
             UINT detail{};
-            if(nv->record(&f,cmd.Get(),&detail)){error=detail;return -3108;}
+            if(int result=nv->record(&f,cmd.Get(),&detail)){error=detail;return result==sodium::outOfVram?-3122:-3108;}
         }
 #endif
         CHECK(cmd->Close());
@@ -1311,7 +1311,7 @@ struct Engine {
             const auto presentStart=steady_clock::now();
             auto result=nv->present(chain.Get(),&nvStats);
             nvPresentUs+=duration_cast<microseconds>(steady_clock::now()-presentStart).count();
-            hr=result==0?S_OK:E_FAIL;
+            hr=result==0?S_OK:result==sodium::outOfVram?E_OUTOFMEMORY:E_FAIL;
         }else
 #endif
         hr=chain->Present(0,DXGI_PRESENT_ALLOW_TEARING);
@@ -1325,6 +1325,7 @@ struct Engine {
         }
         CHECK(queue->Signal(displayFence.Get(),frame*2));
         submitted=frame*2;
+        if(hr==E_OUTOFMEMORY){error=hr;return -3122;}
         if(FAILED(hr)){error=hr;return -__LINE__;}
 #ifdef SODIUM_DLSSG
         if(useNv&&!plainOutput&&nvStats.status!=0){
@@ -1458,25 +1459,27 @@ struct Engine {
             if(!plain&&(nvFlags&1))plain=!sodium::validHudPair(input[5].shared.Get(),input[3].shared.Get(),W,H);
             if((plain!=plainOutput||reset)&&submitted&&!wait(submitted))return -3120;
             reset|=plainOutput!=plain;
-            if(plain&&nv->active()){if(nv->stop())return -3120;nvActual=2;}
+            auto failure=[](int result,int fallback){return result==sodium::outOfVram?-3122:fallback;};
+            if(plain&&nv->active()){if(int r=nv->stop())return failure(r,-3120);nvActual=2;}
             if(!plain&&!nv->active()){
                 nvWarming=true;
-                if(nv->enable())return -3109;
+                if(int r=nv->enable())return failure(r,-3109);
             }
             plainOutput=plain;
             if(!plain){
                 if(nv->pending()&&steady_clock::now()-earlyAt>milliseconds(250)){
-                    if(nv->stop())return -3120;
-                    if(nv->enable())return -3109;
+                    if(int r=nv->stop())return failure(r,-3120);
+                    if(int r=nv->enable())return failure(r,-3109);
                     reset=true;
                 }
                 unsigned desired=adaptive.choose(nvPolicy.load(),acceptedMax,dt,busyInputs.exchange(0));
-                if(nv->update(desired)){
+                if(int result=nv->update(desired)){
+                    if(result==sodium::outOfVram)return -3122;
                     multiplierRejected=true;acceptedMax=2;
-                    if(nv->update(2))return -3109;
+                    if(int r=nv->update(2))return failure(r,-3109);
                 }
                 nvActual=nv->multiplier();
-                if(!nv->pending()&&nv->begin())return -3110;
+                if(!nv->pending())if(int r=nv->begin())return failure(r,-3110);
             }
             int rc=presentUnified(frame,false,dt,reset,&data);
             nvWarming=false;

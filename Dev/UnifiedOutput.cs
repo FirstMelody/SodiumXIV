@@ -83,7 +83,9 @@ internal sealed unsafe partial class FrameGeneration
                 if(data[1]!=0&&pendingMode is OutputMode.DlssFlip or OutputMode.CudaFlip){
                     pendingMode=null;
                     pendingTrial=false;
-                    DlssError=$"Streamline 释放失败（阶段 {data[0]}，0x{data[1]:X}），已取消重新启用，请重启游戏";
+                    DlssError=data[1]==0x27&&data[0] is 2 or 4
+                        ?"显存不足，Streamline 未能安全释放，请重启游戏"
+                        :$"Streamline 释放失败（阶段 {data[0]}，0x{data[1]:X}），已取消重新启用，请重启游戏";
                     ComboNote(DlssError);
                 }
                 log($"Streamline 释放 · 阶段 {data[0]}/5 · 结果 0x{data[1]:X} · {elapsed} ms");
@@ -717,6 +719,11 @@ internal sealed unsafe partial class FrameGeneration
     // before giving up, so a scene switch never leaves generation off.
     private bool RestartStalledOutput(long now){
         if(trialRequested||pendingMode.HasValue)return false;
+        if(Combined&&budget.AvoidRebuild){
+            budget.Exhausted(now);
+            StopForMemory();
+            return true;
+        }
         if(now-stallSince>60000){stallSince=now;stallRestarts=0;}
         if(++stallRestarts>3)return false;
         pendingMode=ActiveMode;
@@ -803,6 +810,10 @@ internal sealed unsafe partial class FrameGeneration
             if(sessionSource!=(nint)source){RestartWindowOutput(now);return;}
             uint* info=stackalloc uint[4]{0,0,0,0};
             int rc=unifiedPoll(session,info);
+            if(rc==-3122){
+                Interlocked.Exchange(ref budgetFault,1);
+                return;
+            }
             if(rc==-1005){RestartWindowOutput(now);return;}
             if(rc==4)return; // Still draining. Do not feed the native worker.
             if(rc==2){
@@ -1030,7 +1041,8 @@ internal sealed unsafe partial class FrameGeneration
                 traceApplied=trace;
             }
             int rc=PlainFrames?unifiedPlain(engine,(void*)sessionSource):(IntelActive||DlssActive)?SubmitIntel():unifiedSubmit(engine,(void*)sessionSource);
-            if(rc<0)ComboFail($"取帧失败 {rc}");
+            if(rc==-3122)Interlocked.Exchange(ref budgetFault,1);
+            else if(rc<0)ComboFail($"取帧失败 {rc}");
             else if(rc==0){
                 if(captureBusy)busySkips++;
                 Interlocked.Increment(ref skipped);

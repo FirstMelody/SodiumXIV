@@ -234,6 +234,14 @@ internal sealed unsafe partial class FrameGeneration
         if((pendingMode==null&&retiringWorker==null)||!Monitor.TryEnter(gate))return;
         try{
             if(disposed||inside||Retiring()||pendingMode is not { } mode)return;
+            if(Generates(mode)&&budget.Blocked){
+                pendingMode=null;
+                pendingTrial=false;
+                resizeAfter=0;
+                LastRequest=ActiveMode;
+                ComboNote("显存保护中，暂不能开启补帧");
+                return;
+            }
             if(resizeAfter!=0){
                 long now=Environment.TickCount64;
                 if(now<resizeAfter||!GameForeground())return;

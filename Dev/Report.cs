@@ -141,7 +141,8 @@ public sealed partial class Plugin
             var libs=generation.Runtimes;
             foreach(var bundle in new[]{libs.Fsr,libs.XeSr,libs.Intel})
                 report.AppendLine($"{bundle.Description} · {string.Join(", ",bundle.Versions)} · {bundle.Status}");
-            if(generation.Rtx)report.AppendLine($"Streamline {generation.PrimaryFg.Status} · CUDA {generation.Installer(true).CudaInstalled}");
+            report.AppendLine(generation.BudgetStatus);
+            if(generation.Rtx)report.AppendLine($"DLSSG 运行库 {generation.PrimaryFg.Status} · CUDA XeFG 运行库 {generation.Installer(true).Status} · CUDA 内核 {generation.Installer(true).CudaInstalled}");
         }
         // Only scalar graphics preferences. No config files, paths or arbitrary strings.
         var settings=new StringBuilder();

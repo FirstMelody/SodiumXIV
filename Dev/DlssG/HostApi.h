@@ -5,6 +5,7 @@
 #include <type_traits>
 
 namespace sodium {
+inline constexpr int outOfVram=0x27;
 inline bool validHudPair(ID3D12Resource* scene,ID3D12Resource* ui,UINT width,UINT height){
     if(!scene||!ui||scene==ui||!width||!height)return false;
     auto matches=[&](ID3D12Resource* plane){

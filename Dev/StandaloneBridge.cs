@@ -149,6 +149,10 @@ internal sealed unsafe class StandaloneBridge : IDisposable
     }
 
     internal int ModelState()=>closing || !started ? -2 : host!.ModelState();
+    internal bool SetBudgetWidth(uint width){
+        using var lease=callbacks.Enter();
+        return lease.Entered&&!closing&&started&&host!.SetBudgetWidth(width);
+    }
 
     internal bool Settings(List<NrSetting> items,bool write=false)=>
         !closing && started && Failure.Length==0 && host!.Settings(items,write);

@@ -221,6 +221,8 @@ public sealed partial class Plugin
         Section("DLSS 超分辨率");
         DrawDlssOptions(gen,true);
         Section("神经渲染  ·  SodiumNR");
+        if(gen.BudgetWidth!=0)ImGui.TextColored(Warn,$"显存保护 · 推理宽度上限 {gen.BudgetWidth} px");
+        else if(gen.BudgetHostMissing)ImGui.TextColored(Warn,"显存紧张 · 自动降档需更新 SodiumNR");
         if(bridge.Failure.Length!=0)ImGui.TextColored(Warn,bridge.Failure);
         else if(snapshot.Running==0)ImGui.TextColored(Subtle,"等待游戏 DLSS 输入");
         else

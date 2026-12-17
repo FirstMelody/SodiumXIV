@@ -2,6 +2,44 @@ using System.Numerics;
 
 namespace FramePerfect;
 
+// One DXGI local-memory sample per second, scoped to the render adapter.
+// Levels are ceilings on inference width, never writes to the saved profile.
+internal sealed class VideoBudget
+{
+    int warm,hot,over,cool,safe;
+    long last,blockedUntil;
+    internal int Level {get;private set;}
+    internal bool Blocked {get;private set;}
+    internal bool AvoidRebuild=>Blocked||hot>0||warm>=3;
+    internal uint Width(uint target)=>target<640?0:Level switch{1=>target*2/3,2=>target/2,_=>0};
+    internal void Exhausted(long now){
+        Level=2;
+        Blocked=true;
+        blockedUntil=now+10000;
+        cool=safe=0;
+    }
+    internal void Observe(long now,ulong usage,ulong budget){
+        if(last!=0&&now-last>2500)warm=hot=over=cool=safe=0;
+        if(budget==0){
+            warm=hot=over=cool=safe=0;
+            if(now-last>15000&&now>=blockedUntil){Blocked=false;Level=0;}
+            return;
+        }
+        last=now;
+        double ratio=(double)usage/budget;
+        warm=ratio>=.92?warm+1:0;
+        hot=ratio>=.97?hot+1:0;
+        over=usage>=budget?over+1:0;
+        safe=ratio<.90?safe+1:0;
+        cool=ratio<.84?cool+1:0;
+        if(over>0||hot>=2)Level=2;
+        else if(warm>=3&&Level==0)Level=1;
+        if(over>=5&&!Blocked)Exhausted(now);
+        if(Blocked&&now>=blockedUntil&&safe>=5)Blocked=false;
+        if(!Blocked&&cool>=20&&Level>0){Level--;cool=0;}
+    }
+}
+
 internal struct CameraContinuity
 {
     private Vector3 forward, position;

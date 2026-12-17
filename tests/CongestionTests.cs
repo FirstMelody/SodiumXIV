@@ -6,6 +6,7 @@ internal static class CongestionTests
         ReplayFsr();
         CheckOriginalThroughput();
         CheckFocusAndUi();
+        CheckVideoBudget();
         // Relative log times, offered frames, rounded submits/s, skips, busy skips, mean Present ms.
         // Two separate slow intervals, then the first samples after returning to the foreground.
         (int time,int inputs,int submitted,int missed,int busy,int present)[] replay=[
@@ -66,6 +67,38 @@ internal static class CongestionTests
         for(int i=0;i<70;i++)if(Sample(submits:38)!=0)throw new Exception("stable session");
         if(Sample()!=0||Sample()!=0||Sample()!=CongestionAction.Drain)throw new Exception("recovery cooldown");
         Console.WriteLine("PASS congestion exclusions, worker latency fallback and rearm");
+    }
+
+    static void CheckVideoBudget(){
+        var b=new VideoBudget();
+        long now=100000;
+        void Sample(int used,int budget=10000)=>b.Observe(now+=1000,(ulong)used,(ulong)budget);
+        // RTX 5080 report. The snapshot and the NR warning were not a
+        // continuous trace. Test them separately, then hold synthetic loads.
+        Sample(14395,14634);
+        if(!b.AvoidRebuild||b.Blocked||b.Width(3840)!=0)throw new Exception("memory spike");
+        Sample(8100);
+        for(int i=0;i<3;i++)Sample(9300);
+        if(b.Width(3840)!=2560||b.Blocked)throw new Exception("soft NR cap");
+        Sample(14860,14678);
+        if(b.Width(3840)!=1920||!b.AvoidRebuild||b.Blocked)throw new Exception("NR budget guard");
+        for(int i=0;i<4;i++)Sample(10100);
+        if(!b.Blocked)throw new Exception("no fallback");
+        for(int i=0;i<9;i++)Sample(8000);
+        if(!b.Blocked)throw new Exception("memory cooldown");
+        Sample(8000);
+        if(b.Blocked||b.Width(3840)!=1920)throw new Exception("memory rearm");
+        for(int i=0;i<10;i++)Sample(8000);
+        if(b.Width(3840)!=2560)throw new Exception("early full resolution");
+        for(int i=0;i<20;i++)Sample(8000);
+        if(b.Width(3840)!=0||b.AvoidRebuild)throw new Exception("NR cap stuck");
+        for(int i=0;i<6;i++){Sample(10100);now+=5000;}
+        if(b.Blocked)throw new Exception("missing samples counted as continuous");
+        b.Exhausted(now);
+        if(!b.Blocked||b.Width(3840)!=1920)throw new Exception("SDK warning ignored");
+        for(int i=0;i<16;i++)Sample(0,0);
+        if(b.Blocked||b.Width(3840)!=0)throw new Exception("missing adapter latched");
+        Console.WriteLine("PASS RTX 5080 budget samples, staged NR limits, memory cooldown and missing telemetry");
     }
 
     static void CheckFocusAndUi(){

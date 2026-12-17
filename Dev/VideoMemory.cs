@@ -1,0 +1,90 @@
+using TerraFX.Interop.DirectX;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.DirectX.DirectX;
+
+namespace FramePerfect;
+
+internal sealed unsafe partial class FrameGeneration
+{
+    private readonly VideoBudget budget=new();
+    private IDXGIAdapter3* budgetAdapter;
+    private long budgetLuid,nextBudget;
+    private int budgetFault;
+    private uint budgetWidth;
+    private StandaloneBridge? limitedBridge;
+    internal uint BudgetWidth=>budgetWidth;
+    internal bool BudgetHostMissing {get;private set;}
+    internal bool BudgetBlocked=>budget.Blocked;
+    internal string BudgetStatus {get;private set;}="";
+    private void ReleaseBudgetAdapter(){
+        if(budgetAdapter!=null)budgetAdapter->Release();
+        budgetAdapter=null;
+    }
+    private DXGI_QUERY_VIDEO_MEMORY_INFO ReadBudget(){
+        if(!AdapterReady||AdapterLuid==0)return default;
+        if(budgetAdapter==null||budgetLuid!=AdapterLuid){
+            ReleaseBudgetAdapter();
+            IDXGIFactory4* factory=null;
+            var id=IID.IID_IDXGIFactory4;
+            if(CreateDXGIFactory1(&id,(void**)&factory)<0||factory==null)return default;
+            try{
+                var luid=new LUID{LowPart=(uint)AdapterLuid,HighPart=(int)(AdapterLuid>>32)};
+                IDXGIAdapter3* adapter=null;
+                id=IID.IID_IDXGIAdapter3;
+                if(factory->EnumAdapterByLuid(luid,&id,(void**)&adapter)<0||adapter==null)return default;
+                budgetAdapter=adapter;
+                budgetLuid=AdapterLuid;
+            }finally{factory->Release();}
+        }
+        DXGI_QUERY_VIDEO_MEMORY_INFO info;
+        if(budgetAdapter->QueryVideoMemoryInfo(0,(DXGI_MEMORY_SEGMENT_GROUP)0,&info)>=0)return info;
+        ReleaseBudgetAdapter();
+        return default;
+    }
+
+    // Run at framework boundaries, never inside a DLSS callback or GPU wait.
+    internal void CheckBudget(StandaloneBridge? bridge,uint target){
+        long now=Environment.TickCount64;
+        if(now<nextBudget&&Volatile.Read(ref budgetFault)==0)return;
+        if(!Monitor.TryEnter(gate))return;
+        try{
+            if(!disposed)UpdateBudget(now,bridge,target);
+        }finally{Monitor.Exit(gate);}
+    }
+    private void UpdateBudget(long now,StandaloneBridge? bridge,uint target){
+        bool fault=Interlocked.Exchange(ref budgetFault,0)!=0;
+        nextBudget=now+1000;
+        if(!fault&&bridge==null&&limitedBridge==null&&!Combined&&!Enabled&&!Changing&&
+           !budget.Blocked&&budget.Level==0&&!DlssActive&&!IntelActive)return;
+        int before=budget.Level;
+        bool blocked=budget.Blocked;
+        var info=ReadBudget();
+        budget.Observe(now,info.CurrentUsage,info.Budget);
+        if(fault)budget.Exhausted(now);
+        uint width=bridge==null?0:budget.Width(target);
+        if(bridge!=limitedBridge||budgetWidth!=width){
+            if(bridge!=limitedBridge&&budgetWidth!=0)limitedBridge?.SetBudgetWidth(0);
+            limitedBridge=bridge;
+            budgetWidth=bridge!=null&&bridge.SetBudgetWidth(width)?width:0;
+        }
+        BudgetHostMissing=width!=0&&budgetWidth==0;
+        BudgetStatus=$"显存 {info.CurrentUsage>>20}/{info.Budget>>20} MiB · NR 宽度上限 {budgetWidth} · 暂停补帧 {budget.Blocked}";
+        if(before!=budget.Level||blocked!=budget.Blocked||fault)log(BudgetStatus);
+        if(budget.Blocked&&(Combined||Enabled||DlssActive||IntelActive||fault))StopForMemory();
+    }
+
+    private void StopForMemory(){
+        CancelAutomaticFg();
+        if(pendingMode is {} wanted&&Generates(wanted)){
+            pendingMode=null;
+            pendingTrial=false;
+            resizeAfter=0;
+        }
+        // Switching this chain to plain frames retains DLSS-G resources.
+        // Retire it instead, allowing normal Flip recovery on a clean chain.
+        if(session!=0||Combined)CloseCombined();
+        if(Enabled)Set(false);
+        LastRequest=OutputMode.Native;
+        ComboNote("显存不足，已暂停补帧，释放显存后可重新启用");
+    }
+}

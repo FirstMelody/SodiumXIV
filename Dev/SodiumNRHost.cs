@@ -10,6 +10,7 @@ internal sealed unsafe class SodiumNRHost
     private nint module;
     private readonly delegate* unmanaged<nint,nint,int> presentGame;
     private readonly delegate* unmanaged<int> frame,beginEvaluation,modelState;
+    private readonly delegate* unmanaged<uint,void> setBudgetWidth;
     private readonly SodiumNR.Api* control;
     private readonly delegate* unmanaged<nint,nint,nint,nint,nint,uint> evaluate;
     private readonly object gate = new();
@@ -36,6 +37,8 @@ internal sealed unsafe class SodiumNRHost
         module=NativeLibrary.Load(dll);
         try {
             frame=(delegate* unmanaged<int>)Export("Frame");
+            if(NativeLibrary.TryGetExport(module,"SodiumNR_SetBudgetWidth",out var limit))
+                setBudgetWidth=(delegate* unmanaged<uint,void>)limit;
             beginEvaluation=NativeLibrary.TryGetExport(module,"SodiumNR_BeginEvaluation",out var check)
                 ?(delegate* unmanaged<int>)check:frame;
             if(NativeLibrary.TryGetExport(module,"SodiumNR_ModelState",out var read))
@@ -55,6 +58,13 @@ internal sealed unsafe class SodiumNRHost
             fixed(char* root=directory, ini=import)
                 return started=((delegate* unmanaged<nint,char*,char*,int>)Export("Start"))(context,root,ini)!=0;
         }
+    }
+    // Called under StandaloneBridge's lifetime lease. Atomic setter only:
+    // no contention with inference, and a clear request must never be dropped.
+    internal bool SetBudgetWidth(uint width){
+        if(!started||setBudgetWidth==null)return false;
+        setBudgetWidth(width);
+        return true;
     }
     internal bool TryStop()
     {

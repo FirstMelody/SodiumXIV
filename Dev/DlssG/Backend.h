@@ -79,7 +79,7 @@ class Backend {
     PFun_slReflexSleep* sleep{};
     PFun_slPCLSetMarker* mark{};
     sl::FrameToken* token{};
-    bool enabled{}, bound{}, recorded{}, retained{};
+    bool enabled{}, bound{}, recorded{}, retained{}, unconfirmedEnable{};
     unsigned current=2;
     R setMultiplier(unsigned n){
         sl::DLSSGOptions opt{};
@@ -91,6 +91,9 @@ class Backend {
         opt.enableUserInterfaceRecomposition=sl::eTrue;
         auto rc=configure(viewport,opt);
         if(rc==R::eOk){current=n;retained=true;}
+        // A warning may arrive after the SDK has allocated the viewport.
+        // Require explicit Off and resource release even on the first enable.
+        if(rc==R::eWarnOutOfVRAM)unconfirmedEnable=retained=true;
         return rc;
     }
 public:
@@ -212,7 +215,7 @@ public:
     bool hasResources() const { return retained; }
     void released(){ retained=false; }
     R stop() {
-        if (enabled) {
+        if (enabled || unconfirmedEnable) {
             sl::DLSSGOptions off{};
             off.mode=sl::DLSSGMode::eOff;
             off.flags=sl::DLSSGFlags::eRetainResourcesWhenOff;
@@ -220,7 +223,7 @@ public:
             if(r!=R::eOk)return r;
             latency(sl::ReflexOptions{});
         }
-        enabled=false;
+        enabled=unconfirmedEnable=false;
         // Only releaseOutput clears retained, after slFreeResources succeeds.
         recorded=false;
         token=nullptr;

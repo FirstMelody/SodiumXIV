@@ -141,6 +141,9 @@ public sealed partial class Plugin
                 qualityInfo="已保存";
             }
             fg?.UpdateXe(!NrOwnsDlss() && quality.ForceXeSS,dlss?.HooksOk==true);
+            // Pre-SR TargetW is the dynamic render width. Anchor limits to
+            // display pixels so a varying render scale cannot churn NR buffers.
+            fg?.CheckBudget(nrRouted?standalone:null,dlss?.Status.OutputW??0);
             fg?.CheckDisplay(quality,trial.Owned);
             fg?.AutoFlip(quality,trial.Owned);
             fg?.OutputTick();

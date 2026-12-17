@@ -8,6 +8,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 using namespace sodium;
+static_assert(int(sl::Result::eWarnOutOfVRAM)==outOfVram);
 std::atomic<bool> occupied{};
 
 Runtime& host(){

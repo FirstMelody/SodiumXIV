@@ -4,6 +4,7 @@
 #include <sl_reflex.h>
 #include <sl_pcl.h>
 #include "Backend.h"
+#include "Retirement.h"
 #include <intrin.h>
 #include <cwchar>
 #include <cstdlib>
@@ -220,7 +221,8 @@ struct Runtime {
         };
         if(!drain(1))return fail(hr);
         retirement=2;
-        auto result=fg.stop();
+        auto delay=[](unsigned ms){Sleep(ms);};
+        auto result=retireWithBudgetRetry([&]{return fg.stop();},delay);
         if(result!=sl::Result::eOk)return fail(unsigned(result));
         if(!drain(2))return fail(hr);
         retirement=3;
@@ -230,8 +232,9 @@ struct Runtime {
         if(fg.hasResources()){
             auto release=(PFun_slFreeResources*)GetProcAddress(module,"slFreeResources");
             if(!release)return fail(ERROR_PROC_NOT_FOUND);
-            result=release(sl::kFeatureDLSS_G,sl::ViewportHandle{0});
+            result=retireWithBudgetRetry([&]{return release(sl::kFeatureDLSS_G,sl::ViewportHandle{0});},delay);
             if(result!=sl::Result::eOk)return fail(unsigned(result));
+            if(!drain(4))return fail(hr);
             fg.released();
         }
         stats=sl::DLSSGState{};

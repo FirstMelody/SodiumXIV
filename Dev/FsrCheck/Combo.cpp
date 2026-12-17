@@ -1,6 +1,7 @@
 #define FPCN_COMBO_TEST
 #include "Bridge.cpp"
 #include "UiTests.h"
+#include "../DlssG/Retirement.h"
 #define XE_TEST
 #undef API
 #include "../Xe/Xe.cpp"
@@ -61,6 +62,20 @@ int main(int argc,char** argv){
         }
     }).detach();
     if(argc>1 && std::string_view(argv[1])=="focus"){
+        {
+            using R=sl::Result;
+            for(int warnings:{0,1,3,5,6}){
+                int calls=0;unsigned waited=0;
+                auto result=sodium::retireWithBudgetRetry([&]{return calls++<warnings?R::eWarnOutOfVRAM:R::eOk;},
+                    [&](unsigned ms){waited+=ms;});
+                if(calls!=std::min(6,warnings+1)||waited>2300||
+                    result!=(warnings==6?R::eWarnOutOfVRAM:R::eOk))return 186;
+            }
+            int calls=0;
+            auto failed=sodium::retireWithBudgetRetry([&]{return calls++?R::eErrorInvalidState:R::eWarnOutOfVRAM;},[](unsigned){});
+            if(failed!=R::eErrorInvalidState||calls!=2)return 187;
+            puts("PASS: bounded Streamline VRAM retries, persistent warning and hard failure");
+        }
         layers::Protection gate{true};
         if(gate.passthrough(true)||!gate.passthrough(false))return 160;
         for(int valid=1;valid<=8;valid++)if(gate.passthrough(true)!=(valid<8))return 161;

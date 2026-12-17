@@ -203,6 +203,7 @@ public sealed partial class Plugin
         if(gen.ExclusiveOutput)ImGui.TextWrapped("独占全屏仅支持 FSR FG");
         if(gen.CaptureConflict)ImGui.TextWrapped(FrameGeneration.CaptureWarning);
         Switch("补帧",ref draft.Generation);
+        if(gen.BudgetBlocked)ImGui.TextColored(Warn,"显存保护中 · 暂停补帧");
         if(draft.Generation)
         {
             Row("补帧引擎");
