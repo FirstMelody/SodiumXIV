@@ -27,6 +27,12 @@ internal static class Program
                 FileMode.OpenOrCreate,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
             var inventory=new LightInventory(args[2],backups);
             if(args.Length==5){
+                if(args[4].StartsWith(LightUpgrade.Prefix,StringComparison.Ordinal)){
+                    try{LightUpgrade.Apply(args[2],backup,args[4]);}
+                    finally{LightUpgrade.CleanStage(backup);}
+                    File.WriteAllText(log,"Lightwarden 升级完成");
+                    return 0;
+                }
                 string result;
                 switch(args[4]){
                     case "remove":result=inventory.Remove(backup);break;

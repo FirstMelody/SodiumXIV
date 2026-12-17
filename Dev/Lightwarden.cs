@@ -13,6 +13,7 @@ public sealed partial class Plugin
     private bool lwExpand;
     private volatile LightwardenSetup.Management? lwManagement;
     private string? lwAction;
+    private LightwardenSetup.Status? lwUpgrade;
     private string? lwVersion;
     private void ReadLightwardenPlugin(){
         var installed=pi.InstalledPlugins.FirstOrDefault(p=>p.InternalName=="Lightwarden");
@@ -21,7 +22,7 @@ public sealed partial class Plugin
     }
     private string lwLive="",lwConflict="";
     private string LwBlock=>lwVersion!=null&&!lwVersion.Equals(LightwardenSetup.Version)&&lwVersion!=LightwardenSetup.Version+".0"
-        ?$"已安装卫月端 {lwVersion}，请使用同版本渲染包。不会替换现有插件。":lwStatus?.Block??"";
+        ?$"卫月端 Lightwarden {lwVersion} · 请更新至 {LightwardenSetup.Version} 或卸载独立插件":lwStatus?.Block??"";
     private static string LiveOwnership(){
         try{
             using var map=MemoryMappedFile.OpenExisting(@"Local\Lightwarden.Atmos.v1",MemoryMappedFileRights.Read);
@@ -161,31 +162,64 @@ public sealed partial class Plugin
 
     private void DrawManagement(){
         if(lwManagement is not {} m)return;
-        if(m.Registered)ImGui.TextDisabled($"托管 {m.Created} · 复用 {m.Borrowed}"+(m.Paused?" · RenoDX 已停用":""));
+        var status=lwStatus;
+        bool upgrade=status?.Upgrade!=null&&LwBlock==""&&lwError=="";
+        if(m.Registered)ImGui.TextDisabled($"托管 {m.Created} · 复用 {m.Borrowed}"+
+            (m.Restorable>0?$" · 可还原 {m.Restorable}":"")+(m.Paused?" · RenoDX 已停用":""));
         if(m.Drift!="")ImGui.TextColored(Warn,m.Drift);
-        if(lwStatus is {Invalid.Length:>0} st)ImGui.TextColored(Warn,"校验不符 · "+Path.GetFileName(st.Invalid));
         if(lwRunning)return;
         if(lwResult=="等待退出"){ImGui.TextColored(Warn,"等待退出 · 请重启游戏");return;}
+        if(status is {Invalid.Length:>0} st)
+            ImGui.TextColored(Warn,(upgrade?"与 "+LightwardenSetup.Version+" 不一致 · ":"校验不符 · ")+Path.GetFileName(st.Invalid));
+        if(lwResult=="Lightwarden 升级完成"&&status?.Installed==true)ImGui.TextDisabled(lwResult);
         if(lwResult.StartsWith("已解除管理")||lwResult.StartsWith("RenoDX"))ImGui.TextDisabled(lwResult);
         void Button(string key,string text){
             if(ImGui.Button(text))lwAction=key;
         }
-        if(m.HasReShade||m.Reno||lwStatus is {Files:>0})Button("adopt",m.Registered?"登记新增组件":"接管已有组件");
-        if(m.HasReShade&&lwStatus is {Mode:LightwardenSetup.Host.ReShade,Configured:false,Block:"",AddonHint:""})
+        if(upgrade&&ImGui.Button("备份并升级 Lightwarden")){
+            lwUpgrade=status;
+            lwAction="upgrade";
+        }
+        if(!upgrade&&(m.HasReShade||m.Reno||status is {Files:>0}))Button("adopt",m.Registered?"登记新增组件":"接管已有组件");
+        if(m.HasReShade&&status is {Mode:LightwardenSetup.Host.ReShade,Configured:false,Block:"",AddonHint:"",Invalid:""})
             Button("configure","配置 ReShade");
         if(m.Repairable!="")Button("repair","备份并修复资源");
         if(m.Legacy)Button("legacy","迁移旧版 SodiumLight");
         if(m.Paused&&lwStatus is {Files:0})Button("resume","恢复 RenoDX");
         else if(m.Reno)Button("pause","停用 RenoDX");
-        if(m.Registered)Button("remove",m.Created>0?"卸载并解除管理":"解除管理");
+        if(m.Registered)Button("remove",m.Restorable>0?"卸载并还原旧版":m.Created>0?"卸载并解除管理":"解除管理");
         if(lwAction is not {} action)return;
+        var approved=lwUpgrade;
+        if(action=="upgrade"){
+            if(!upgrade||approved?.Upgrade is not {} plan||status?.Upgrade is not {} current||
+                (!ReferenceEquals(current,plan)&&current.Plan!=plan.Plan)||
+                status.Mode!=approved.Mode||approved.AddonHint!=status.AddonHint){
+                lwAction=null;
+                lwProgress="组件已变化，请重新确认";
+                return;
+            }
+            void ShowFiles(string label,string[] files){
+                if(files.Length==0)return;
+                if(files.Length<=3)ImGui.TextWrapped(label+" · "+string.Join("、",files.Select(Path.GetFileName)));
+                else if(ImGui.TreeNode($"{label} · {files.Length} 个文件")){
+                    foreach(var file in files)ImGui.TextUnformatted(Path.GetFileName(file));
+                    ImGui.TreePop();
+                }
+            }
+            ShowFiles("备份并替换",plan.Replacements);
+            if(approved.Mode==LightwardenSetup.Host.OfferSodiumLight)ImGui.TextColored(Warn,"将安装 SodiumLight · 新增 dxgi.dll");
+            ShowFiles("补齐",plan.Additions);
+            if(approved.AddonHint!="")ImGui.TextWrapped(approved.AddonHint);
+        }
         ImGui.TextColored(Warn,action switch{
+            "upgrade"=>"退出游戏后升级至 "+LightwardenSetup.Version+" · 需重启游戏",
             "repair"=>"备份后替换 "+Path.GetFileName(m.Repairable),
             "configure"=>"退出游戏后备份并配置深度和特效路径",
             "adopt"=>"登记 ReShade、Lightwarden 和 RenoDX，保留原文件",
             "legacy"=>"将匹配的专用宿主和控制组件纳入卸载范围",
             "pause"=>"退出游戏后停用 RenoDX 与桥接组件",
             "resume"=>"退出游戏后恢复 RenoDX，请先停用 LW",
+            "remove" when m.Restorable>0=>"退出后恢复升级前的文件，保留后续修改"+(m.Paused?" · 恢复 RenoDX":""),
             _=>m.Paused?"退出后撤销安装并恢复 RenoDX，保留自有文件":"退出后撤销安装，保留自有和已修改文件"
         });
         if(ImGui.Button("确认##manageLight")){
@@ -196,6 +230,14 @@ public sealed partial class Plugin
             var cancellation=reportCancel.Token;
             _=Task.Run(async ()=>{
                 try{
+                    if(action=="upgrade"){
+                        using var http=DllUpdater.CreateClient();
+                        http.DefaultRequestHeaders.Accept.Clear();
+                        await lwSetup.StageUpgrade(approved!,http,s=>lwProgress=s,QueueReShadeSetup,cancellation);
+                        lwProgress="";
+                        lwResult="等待退出";
+                        return;
+                    }
                     if(action=="repair"){
                         using var http=DllUpdater.CreateClient();
                         http.DefaultRequestHeaders.Accept.Clear();
@@ -242,7 +284,7 @@ public sealed partial class Plugin
                 }
             }
             if(LightInstalled && Primary("打开 Lightwarden",10))OpenLighting();
-            if(!lwRunning && status is {OldController:true} && lwResult!="等待退出" && LwBlock==""){
+            if(!lwRunning && status is {OldController:true,Upgrade:null} && lwResult!="等待退出" && LwBlock==""){
                 if(LightInstalled)ImGui.SameLine();
                 if(ImGui.Button("退出游戏后更新控制组件")){
                     lwRunning=true;
@@ -264,7 +306,7 @@ public sealed partial class Plugin
             if(ImGui.Button("重新检测##lw")){lwSetup.ForgetHashes();Refresh();lwNext=0;}
             ImGui.SameLine();
             if(ImGui.Button("复制官方仓库地址"))ImGui.SetClipboardText(LightwardenSetup.Repo);
-            if(lwVersion!=null&&!(lwSetup.BuiltIn&&lightLook!=null&&lwLoaded)){
+            if(lwVersion!=null&&(LwBlock!=""||!(lwSetup.BuiltIn&&lightLook!=null&&lwLoaded))){
                 ImGui.SameLine();
                 if(ImGui.Button("卫月插件管理"))pi.OpenPluginInstallerTo(searchText:"Lightwarden");
             }

@@ -6,7 +6,7 @@ namespace FramePerfect;
 internal sealed partial class LightwardenSetup
 {
     internal LightInventory Inventory()=>new(game,Backups);
-    internal sealed record Management(bool Registered,int Created,int Borrowed,bool Reno,bool Paused,bool HasReShade,bool Legacy,string Drift,string Repairable);
+    internal sealed record Management(bool Registered,int Created,int Borrowed,int Restorable,bool Reno,bool Paused,bool HasReShade,bool Legacy,string Drift,string Repairable);
     internal Management ManagementState(){
         var inventory=Inventory();
         bool Exists(string name)=>File.Exists(Path.Combine(game,name));
@@ -18,7 +18,7 @@ internal sealed partial class LightwardenSetup
         }
         var repairable=Resources.FirstOrDefault(name=>name!="Lightwarden.addon64"&&inventory.Owns(name)&&Exists(name)&&
             CachedHash(Path.Combine(game,name))!=Pinned[Path.GetFileName(name)])??"";
-        return new(inventory.Exists,inventory.Created,inventory.Borrowed,LightInventory.Reno.Any(Exists),inventory.Paused,
+        return new(inventory.Exists,inventory.Created,inventory.Borrowed,inventory.Restorable,LightInventory.Reno.Any(Exists),inventory.Paused,
             Exists("ReShade.ini"),LegacyFiles().Any(name=>!inventory.Owns(name)),drift,repairable);
     }
     // Hash only on background scans. All writes re-open and verify files independently.
@@ -111,7 +111,76 @@ internal sealed partial class LightwardenSetup
         }else throw new InvalidOperationException();
         inventory.Save();
     }
-    // Never replace a borrowed file. Explicit repair keeps the entire edited
+    LightUpgrade PlanUpgrade(Host mode){
+        var plan=new LightUpgrade(mode!=Host.ReShade);
+        void Add(string name,string expected){
+            var file=Path.Combine(game,name);
+            CheckPath(game,file);
+            plan.Files.Add((name,File.Exists(file)?CachedHash(file):"",expected));
+        }
+        foreach(var name in Resources)Add(name,Pinned[Path.GetFileName(name)]);
+        Add(LightInventory.Header,Header.Hash);
+        if(BuiltIn){
+            var control=Path.Combine(game,Controller);
+            // Integrity has already excluded unknown controllers. Preserve a
+            // previously managed build unless it is a known upgrade source.
+            var current=File.Exists(control)?CachedHash(control):"";
+            Add(Controller,current==""||PreviousControl(current)?EmbeddedHashes.Value[Controller]:current);
+        }
+        if(plan.Dedicated){
+            foreach(var name in HostFiles)
+                if(!File.Exists(Path.Combine(game,name)))Add(name,EmbeddedHashes.Value[name]);
+        }
+        return plan;
+    }
+    internal async Task StageUpgrade(Status approved,HttpClient http,Action<string> progress,
+        Action<string,string,string> queue,CancellationToken cancellation){
+        using var guard=LockChanges();
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromMinutes(10));
+        var ct=timeout.Token;
+        var plan=approved.Upgrade??throw new IOException("请重新检测光照组件");
+        void Verify(){
+            ForgetHashes();
+            var status=Inspect();
+            if(!File.Exists(Path.Combine(game,"ffxiv_dx11.exe"))||status.Mode!=approved.Mode||
+                status.Upgrade?.Plan!=plan.Plan||status.AddonHint!=approved.AddonHint)
+                throw new IOException("光照组件已变化，请重新检测");
+        }
+        ct.ThrowIfCancellationRequested();
+        Verify();
+        var backup=NextBackup();
+        var stage=Path.Combine(backup,"new");
+        LightInventory.Safe(stage);
+        Directory.CreateDirectory(stage);
+        try{
+            var changed=plan.Files.Where(f=>f.Before!=f.After).ToArray();
+            var render=changed.Select(f=>f.Name).Where(Resources.Contains).ToArray();
+            if(render.Length>0){
+                progress($"复用 {Resources.Length-render.Length}/{Resources.Length} · 正在校验官方渲染包…");
+                await Unpack(http,Render,"Lightwarden-"+Version+"/game folder/",render,stage,ct);
+            }
+            foreach(var f in changed){
+                ct.ThrowIfCancellationRequested();
+                var path=Path.Combine(stage,f.Name);
+                if(f.Name==LightInventory.Header){
+                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    File.WriteAllBytes(path,await Fetch(http,Header,ct));
+                }else if(!Resources.Contains(f.Name)){
+                    using var payload=typeof(LightwardenSetup).Assembly.GetManifestResourceStream(Payload)
+                        ??throw new IOException("缺少内置光照组件");
+                    using var zip=new ZipArchive(payload);
+                    var entry=zip.GetEntry(f.Name)??throw new IOException("缺少 "+f.Name);
+                    entry.ExtractToFile(path);
+                }
+                if(LightInventory.Hash(path)!=f.After)throw new IOException("升级文件校验失败 · "+f.Name);
+            }
+            Verify();
+            ct.ThrowIfCancellationRequested();
+            queue(game,backup,plan.Save(backup));
+        }catch{LightUpgrade.CleanStage(backup);throw;}
+    }
+    // Normal repair never replaces a borrowed file. It keeps the entire edited
     // shader/texture in the dated backup, even when the edit looks like damage.
     internal async Task RepairAsset(string name,HttpClient http,CancellationToken ct){
         using var guard=LockChanges();
@@ -138,10 +207,6 @@ internal sealed partial class LightwardenSetup
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
     }
     string Integrity(Host mode){
-        foreach(var name in Resources){
-            string path=Path.Combine(game,name);
-            if(File.Exists(path)&&CachedHash(path)!=Pinned[Path.GetFileName(name)])return name;
-        }
         if(BuiltIn){
             foreach(var name in new[]{Controller,"SodiumLightApi.dll","dxgi.dll"}){
                 if(name!=Controller&&mode!=Host.SodiumLight)continue;
@@ -152,6 +217,10 @@ internal sealed partial class LightwardenSetup
                 var inventory=Inventory();
                 if(!inventory.Owns(name)||inventory.Expected(name)!=actual)return name;
             }
+        }
+        foreach(var name in Resources){
+            string path=Path.Combine(game,name);
+            if(File.Exists(path)&&CachedHash(path)!=Pinned[Path.GetFileName(name)])return name;
         }
         if(File.Exists(Standard)&&CachedHash(Standard)!=Header.Hash)return "ReShade.fxh";
         return "";

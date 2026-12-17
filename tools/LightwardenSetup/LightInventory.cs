@@ -23,17 +23,20 @@ internal sealed class LightInventory
     internal static readonly string[] Shaders={"Bloom","Diffusion","DoF","Finish","Grade","Halation","Lens","LensFlare","Light","MotionBlur","Tonemap"};
     internal static readonly string[] Resources=new[]{"Lightwarden.addon64","reshade-shaders/Textures/Lightwarden_LUT.png","reshade-shaders/Textures/Lightwarden_LensDirt.png"}
         .Concat(Shaders.Select(x=>"reshade-shaders/Shaders/Lightwarden_"+x+".fx")).ToArray();
-    const string Header="reshade-shaders/Shaders/ReShade.fxh";
+    internal const string Header="reshade-shaders/Shaders/ReShade.fxh";
     readonly Dictionary<string,(string path,string hash,string mode,string original)> entries=new();
     readonly Dictionary<string,string> paths=new();
     readonly string file;
+    readonly string backupRoot;
     internal bool Exists=>File.Exists(file);
     internal bool Paused=>entries.Values.Any(x=>x.mode=="paused");
     internal bool Owns(string name)=>entries.TryGetValue(name,out var item)&&item.mode=="created";
     internal string Expected(string name)=>entries.TryGetValue(name,out var item)?item.hash:"";
     internal int Created=>entries.Values.Count(x=>x.mode=="created");
+    internal int Restorable=>entries.Values.Count(x=>x.mode=="upgraded");
     internal int Borrowed=>entries.Values.Count(x=>x.mode=="existing");
     internal LightInventory(string game,string backups){
+        backupRoot=backups;
         game=Path.GetFullPath(game).TrimEnd('\\','/');
         string sodium=Directory.GetParent(backups).FullName;
         string configs=Directory.GetParent(sodium).FullName;
@@ -52,6 +55,7 @@ internal sealed class LightInventory
             var name=fields[0];
             var mode=fields[2];
             if(!(mode=="existing" || (mode=="paused"&&Reno.Contains(name)) ||
+                (mode=="upgraded"&&(Resources.Contains(name)||name==Header||name==Control)) ||
                 (mode=="changed"&&(name==Ini||name=="SodiumLight.ini"||name==Profile)) ||
                 (mode=="created"&&(Resources.Contains(name)||Host.Contains(name)||name==Header||name==Control||name.StartsWith(Plugin,StringComparison.Ordinal)))))
                 throw new InvalidDataException("光照清单条目无效");
@@ -64,7 +68,7 @@ internal sealed class LightInventory
                 throw new IOException("检测到链接 · "+Path.GetFileName(current));
         }
     }
-    static string Digest(byte[] bytes){
+    internal static string Digest(byte[] bytes){
         using var hash=SHA256.Create();
         return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-","");
     }
@@ -108,9 +112,28 @@ internal sealed class LightInventory
     }
     internal void UpdatedControl(string oldHash,string newHash){
         if(Expected(Control)==oldHash){
-            entries[Control]=(paths[Control],newHash,entries[Control].mode,"");
+            entries[Control]=(paths[Control],newHash,entries[Control].mode,entries[Control].original);
             Save();
         }
+    }
+    // Keep the first backup across subsequent upgrades. User edits made
+    // between upgrades become the new baseline instead.
+    internal void Upgraded(string name,string before,string after,string backup){
+        var original=Path.GetFileName(backup)+":"+before;
+        if(entries.TryGetValue(name,out var old)&&old.hash==before){
+            if(old.mode=="created"){Track(name,true,after);return;}
+            if(old.mode=="upgraded")original=old.original;
+        }
+        entries[name]=(paths[name],after,"upgraded",original);
+    }
+    string OriginalAsset(string name,string[] source){
+        if(source.Length!=2||!DateTime.TryParseExact(source[0],"yyyyMMdd-HHmmss-ffff",
+            System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out _))
+            throw new InvalidDataException("升级备份记录无效");
+        var path=Path.Combine(backupRoot,source[0],"previous",name);
+        Safe(path);
+        if(!File.Exists(path)||Hash(path)!=source[1])throw new IOException("升级备份缺失或已变化 · "+name);
+        return path;
     }
     internal void ToggleReno(bool pause){
         var undo=new Stack<Action>();
@@ -162,10 +185,13 @@ internal sealed class LightInventory
                 string copy=Path.Combine(backup,"saved-"+undo.Count+"-"+Path.GetFileName(path));
                 File.Copy(path,copy);
                 if(Hash(copy)!=current||Hash(path)!=current)throw new IOException("文件刚刚发生变化");
-                if(item.mode=="changed"){
+                if(item.mode=="changed"||item.mode=="upgraded"){
                     var temp=path+"."+Guid.NewGuid().ToString("N");
                     try{
-                        File.WriteAllBytes(temp,restore);
+                        if(item.mode=="upgraded"){
+                            File.Copy(OriginalAsset(pair.Key,parts),temp);
+                            if(Hash(temp)!=parts[1])throw new IOException("升级备份校验失败");
+                        }else File.WriteAllBytes(temp,restore);
                         File.Replace(temp,path,null);
                     }finally{if(File.Exists(temp))File.Delete(temp);}
                     undo.Push(()=>File.Copy(copy,path,true));

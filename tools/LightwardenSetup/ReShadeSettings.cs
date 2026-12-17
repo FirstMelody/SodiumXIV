@@ -10,12 +10,12 @@ namespace FramePerfect;
 internal static class ReShadeSettings
 {
     internal static void Apply(string game,string backup)=>Apply(game,backup,false);
-    internal static void Apply(string game,string backup,bool dedicated,bool settingsOnly=false)
+    internal static void Apply(string game,string backup,bool dedicated,bool settingsOnly=false,LightInventory? transaction=null)
     {
         string name=dedicated?"SodiumLight.ini":LightInventory.Ini;
         string path=Path.Combine(game,name);
         LightInventory.Safe(path);
-        var inventory=new LightInventory(game,Directory.GetParent(backup)!.FullName);
+        var inventory=transaction??new LightInventory(game,Directory.GetParent(backup)!.FullName);
         var encoding=new UTF8Encoding(false,true);
         var data=File.ReadAllBytes(path);
         string old=encoding.GetString(data).TrimStart('\uFEFF');
@@ -25,7 +25,7 @@ internal static class ReShadeSettings
             var plan=ReShadeAddons.Check(game,next,dedicated,File.Exists(Path.Combine(game,LightInventory.Control)));
             if(plan.Pending)next=plan.Render();
         }
-        if(old==next)return;
+        if(old==next){transaction?.Save();return;}
         Directory.CreateDirectory(backup);
         string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{

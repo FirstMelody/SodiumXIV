@@ -5,7 +5,8 @@ using System.Text.Json.Nodes;
 
 namespace FramePerfect;
 
-// Keep the two upstream archives paired. Never patch, overwrite or redistribute a vendor binary.
+// Keep the upstream archives paired. Only an explicit, backed-up upgrade
+// may replace an existing renderer, using unmodified official bytes.
 internal sealed partial class LightwardenSetup(string game,string sodium,bool useControls=true)
 {
     internal const string Version="1.208.4";
@@ -173,6 +174,7 @@ internal sealed partial class LightwardenSetup(string game,string sodium,bool us
         internal string AddonHint {get;init;}="";
         internal bool IncompleteHost {get;init;}
         internal string Invalid {get;init;}="";
+        internal LightUpgrade? Upgrade {get;init;}
         internal bool OldController {get;init;}
         internal bool InstalledThisSession {get;init;}
         internal bool CanAddControls=>Invalid==""&&MissingControls&&Files==Resources.Length&&Standard&&Mode!=Host.OfferSodiumLight;
@@ -216,16 +218,18 @@ internal sealed partial class LightwardenSetup(string game,string sodium,bool us
             foreach(var dir in Directory.EnumerateDirectories(Managed)){
                 if(!File.Exists(Path.Combine(dir,"Lightwarden.dll")))continue;
                 var v=Path.GetFileName(dir);
-                if(v!=Version&&v!=Version+".0")block=$"存在卫月端 {v}，已保留原版。请使用匹配版本的渲染包。";
+                if(v!=Version&&v!=Version+".0")block=$"卫月端 Lightwarden {v} · 请更新至 {Version} 或卸载独立插件";
             }
         }
         if(!BuiltIn&&File.Exists(Profile))LightwardenConfig.Profile(Read(Profile),out warning);
         var controller=Path.Combine(game,Controller);
         var controlHash=BuiltIn&&File.Exists(controller)?CachedHash(controller):"";
+        string invalid=Integrity(mode);
         return new(files,File.Exists(Standard),configured,block,warning,mode,live,BuiltIn&&!File.Exists(controller)){
+            Upgrade=block==""&&(Resources.Contains(invalid)||invalid=="ReShade.fxh")?PlanUpgrade(mode):null,
             AddonHint=hint,
             IncompleteHost=mode==Host.SodiumLight&&HostFiles.Any(name=>name!="SodiumLight-Notices.txt"&&!File.Exists(Path.Combine(game,name))),
-            Invalid=Integrity(mode),
+            Invalid=invalid,
             OldController=(controlHash==LegacyControl||mode==Host.ReShade&&controlHash==GroupsControl)&&
                 controlHash!=EmbeddedHashes.Value[Controller],
             InstalledThisSession=BuiltIn&&(File.GetCreationTimeUtc(controller)>=Started||

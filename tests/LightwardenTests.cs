@@ -86,7 +86,67 @@ internal static class LightwardenTests
         }finally{temp.Delete(true);}
     }
 
+    static void UpgradeRollback(){
+        var root=Directory.CreateTempSubdirectory();
+        try{
+            var game=root.CreateSubdirectory("game").FullName;
+            var sodium=root.CreateSubdirectory("pluginConfigs/SodiumXIV").FullName;
+            var setup=new LightwardenSetup(game,sodium);
+            var backup=Path.Combine(setup.Backups,"20261217-230000-0001");
+            var ini=Path.Combine(game,"ReShade.ini");
+            string PathInGame(string name)=>Path.Combine(game,name);
+            string New(string name)=>Path.Combine(backup,"new",name);
+            void Write(string path,string text){
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path,text);
+            }
+            var files=LightInventory.Resources.Append(LightInventory.Header).ToArray();
+            var plan=new LightUpgrade(false);
+            for(int i=0;i<files.Length;i++){
+                string name=files[i],path=PathInGame(name);
+                if(i!=1)Write(path,"prior "+name);
+                var before=i==1?"":LightInventory.Hash(path);
+                if(i<3)Write(New(name),"new "+name);
+                plan.Files.Add((name,before,i<3?LightInventory.Hash(New(name)):before));
+            }
+            string action=plan.Save(backup);
+            void Apply()=>LightUpgrade.Apply(game,backup,action);
+            void CheckPrior(){
+                foreach(var f in plan.Files){
+                    string path=PathInGame(f.Name);
+                    if((File.Exists(path)?LightInventory.Hash(path):"")!=f.Before)throw new Exception("partial upgrade "+f.Name);
+                }
+                if(setup.Inventory().Exists)throw new Exception("partial manifest");
+            }
+            File.AppendAllText(Path.Combine(backup,"upgrade.plan"),"tamper");
+            try{Apply();throw new Exception("tampered plan");}catch(InvalidDataException){}
+            plan.Save(backup);
+            // Fail after replacing existing assets AND adding a missing file.
+            Write(ini,"[GENERAL]\n[GENERAL]\n");
+            try{Apply();throw new Exception("invalid INI accepted");}catch(InvalidDataException){}
+            CheckPrior();
+            backup=Path.Combine(setup.Backups,"20261217-230000-0002");
+            foreach(var name in files.Take(3))Write(New(name),"new "+name);
+            plan.Save(backup);
+            string config="[GENERAL]\n[ADDON]\nDisabledAddons=Generic Depth,Other\n";
+            Write(ini,config);
+            Apply();
+            if(plan.Files.Any(f=>LightInventory.Hash(PathInGame(f.Name))!=f.After)||File.ReadAllText(ini).Contains("Generic Depth"))
+                throw new Exception("upgrade not committed");
+            var previous=Path.Combine(backup,"previous",files[0]);
+            Write(previous,"changed backup");
+            try{setup.Inventory().Remove(root.CreateSubdirectory("bad-remove").FullName);throw new Exception("restored edited backup");}catch(IOException){}
+            if(plan.Files.Any(f=>LightInventory.Hash(PathInGame(f.Name))!=f.After))throw new Exception("partial removal");
+            Write(previous,"prior "+files[0]);
+            setup.Inventory().Remove(root.CreateSubdirectory("remove").FullName);
+            CheckPrior();
+            if(File.ReadAllText(ini)!=config)throw new Exception("failed to restore INI");
+            Console.WriteLine("PASS Lightwarden upgrade transaction, late failure rollback, backup tamper and uninstall");
+        }finally{root.Delete(true);}
+    }
+
     internal static void Run(){
+        UpgradeRollback();
         Controls();
         var ready=new LightwardenSetup.Status(14,true,true,"","",LightwardenSetup.Host.ReShade,new(),false);
         var waiting=ready with { Configured=false };
@@ -205,6 +265,64 @@ internal static class LightwardenTests
             if(!own.Inspect().Complete)throw new Exception("offline upgrade");
             try{own.AddControls();throw new Exception("overwrote existing controller");}catch(IOException){}
             Console.WriteLine("PASS independent Lightwarden controls with external ReShade and offline upgrade");
+            var old=root.CreateSubdirectory("old").FullName;
+            var oldGame=Directory.CreateDirectory(Path.Combine(old,"game")).FullName;
+            var oldDir=Directory.CreateDirectory(Path.Combine(old,"pluginConfigs","SodiumXIV")).FullName;
+            var oldSetup=new LightwardenSetup(oldGame,oldDir);
+            foreach(var name in LightInventory.Resources.Append(LightInventory.Header).Append("ffxiv_dx11.exe")){
+                var dest=Path.Combine(oldGame,name);
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                File.Copy(Path.Combine(ext,name),dest);
+            }
+            var legacyRenderer=Path.Combine(oldGame,"Lightwarden.addon64");
+            var legacyFx=Path.Combine(oldGame,LightInventory.Resources.Last());
+            var oldIni=Path.Combine(oldGame,"ReShade.ini");
+            var oldControl=Path.Combine(oldGame,LightInventory.Control);
+            File.WriteAllText(oldIni,input);
+            File.WriteAllText(legacyRenderer,"legacy renderer");
+            File.WriteAllText(legacyFx,"custom shader");
+            oldSetup.Manage("adopt",(_,_,_)=>throw new Exception("adopt queued"));
+            var preview=oldSetup.Inspect();
+            if(preview.Upgrade is not {} migration||migration.Replacements.Length!=2||!migration.Additions.SequenceEqual(new[]{LightInventory.Control}))
+                throw new Exception("incomplete migration preview");
+            string pending="",operation="";
+            void Stage()=>oldSetup.StageUpgrade(preview,http,_=>{},(_,b,a)=>{pending=b;operation=a;},CancellationToken.None).GetAwaiter().GetResult();
+            handler.Corrupt=true;
+            try{Stage();throw new Exception("bad download accepted");}catch(InvalidDataException){}
+            handler.Corrupt=false;
+            var cached="Lightwarden-"+LightwardenSetup.Version+".zip";
+            File.Copy(Path.Combine(dir,cached),Path.Combine(oldGame,cached));
+            handler.Requests=0;
+            Stage();
+            if(File.ReadAllText(legacyRenderer)!="legacy renderer"||File.Exists(oldControl)||handler.Requests!=0||
+                Directory.GetFiles(Path.Combine(pending,"new"),"*",SearchOption.AllDirectories).Length!=3)
+                throw new Exception("upgrade wrote early or downloaded a duplicate");
+            File.WriteAllText(legacyRenderer,"different");
+            try{LightUpgrade.Apply(oldGame,pending,operation);throw new Exception("accepted late changes");}catch(IOException){}
+            try{Stage();throw new Exception("stale preview accepted");}catch(IOException){}
+            File.WriteAllText(legacyRenderer,"legacy renderer");
+            Stage();
+            LightUpgrade.Apply(oldGame,pending,operation);
+            if(!oldSetup.Inspect().Complete||oldSetup.ManagementState().Restorable!=2||!File.Exists(oldControl)||File.ReadAllText(oldIni)!=output)
+                throw new Exception("migration incomplete");
+            oldSetup.Inventory().Remove(root.CreateSubdirectory("remove-upgrade").FullName);
+            if(File.ReadAllText(legacyRenderer)!="legacy renderer"||File.ReadAllText(legacyFx)!="custom shader"||
+                File.Exists(oldControl)||File.ReadAllText(oldIni)!=input)throw new Exception("migration not reversible");
+            Console.WriteLine("PASS borrowed LW upgrade, cached archive reuse, corruption, stale consent, controls and revert");
+            File.Delete(oldIni);
+            preview=oldSetup.Inspect();
+            if(preview.Mode!=LightwardenSetup.Host.OfferSodiumLight||preview.Upgrade?.Additions.Contains("dxgi.dll")!=true)
+                throw new Exception("host installation missing from upgrade consent");
+            Stage();
+            LightUpgrade.Apply(oldGame,pending,operation);
+            if(oldSetup.Inspect() is not {Complete:true,Mode:LightwardenSetup.Host.SodiumLight}||File.Exists(oldIni))
+                throw new Exception("dedicated upgrade failed");
+            File.WriteAllText(legacyFx,"later edit");
+            oldSetup.Inventory().Remove(root.CreateSubdirectory("remove-private-upgrade").FullName);
+            if(File.ReadAllText(legacyRenderer)!="legacy renderer"||File.ReadAllText(legacyFx)!="later edit"||
+                File.Exists(oldControl)||LightInventory.Host.Any(name=>File.Exists(Path.Combine(oldGame,name))))
+                throw new Exception("private upgrade rollback lost edits");
+            Console.WriteLine("PASS old LW with new SodiumLight host, rollback preserves later edits");
             const LightwardenSetup.Host offer=LightwardenSetup.Host.OfferSodiumLight;
             void InstallHost(LightwardenSetup.Host approved)=>fresh.Install(http,true,()=>false,_=>{},
                 (_,_)=>throw new Exception("private install edited ReShade.ini"),CancellationToken.None,approved).GetAwaiter().GetResult();
