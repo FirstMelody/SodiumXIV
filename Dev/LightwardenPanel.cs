@@ -50,11 +50,16 @@ public sealed partial class Plugin
         panelEnabled=null;
         setUserOnly=null;
         if(master!=null){
-            if(externalPanel){
-                master.Write(320,0);
-                if(master.Capacity>=360&&master.ReadInt32(352)==1)master.Write(356,0);
+            if(lastMaster!=0){
+                if(externalPanel){
+                    master.Write(320,0);
+                    if(master.Capacity>=360&&master.ReadInt32(352)==1)master.Write(356,0);
+                }else if(master.ReadInt32(56)==lastMaster){
+                    // A zero restores the host's previous (often enabled) preset.
+                    // Keep dedicated effects off until another panel takes over.
+                    master.Write(56,lwLoaded?0:2);
+                }
             }
-            master.Write(56,0);
             master.Dispose();
             master=null;
             lastMaster=0;
