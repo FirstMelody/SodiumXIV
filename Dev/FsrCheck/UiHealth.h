@@ -6,6 +6,12 @@ struct UiStats {
 struct UiHealth {
     UINT bad{},good{},wide{},swaps{},burst{};
     bool binary{},unsafe{},soften{},previous{},periodic{};
+    // Keep the normal survey cheap. An unsafe composite still gets rendered
+    // off-screen in unified mode, so verify its recovery on fresh GPU samples.
+    UINT intervalMs()const{
+        if(burst||(unsafe&&good))return 0;
+        return unsafe?200:1000;
+    }
     void observe(const UiStats& sample,bool native){
         const bool failed=sample.invalid>=3||sample.mismatch>=12;
         const bool flooded=!native&&sample.changed>2188&&sample.faint<sample.changed/3;

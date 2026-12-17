@@ -41,7 +41,10 @@ internal sealed class OriginalFrameLimiter : IDisposable
     [DllImport("kernel32.dll")]
     private static extern uint WaitForSingleObject(SafeWaitHandle timer,uint timeout);
 
-    internal void ResetSample(){ratio=0;probe=spareWindows=0;nextProbe=0;Interlocked.Exchange(ref waited,0);}
+    internal void ResetSample(bool keepRatio=false){
+        if(!keepRatio)ratio=0;
+        probe=spareWindows=0;nextProbe=0;Interlocked.Exchange(ref waited,0);
+    }
 
     // Measure the multiplier of accepted frames. A missed input is not a lower FG
     // multiplier. Raising the source cap under backpressure makes the queue less stable.
@@ -108,8 +111,9 @@ internal sealed unsafe partial class FrameGeneration
     internal readonly OriginalFrameLimiter Limiter=new();
     internal void LimitOriginalFrame(Configuration settings)
     {
-        float fps=Limiter.Resolve(settings,InWorld&&((Combined&&showing)||Enabled),OutputSettings.ResolveTarget(settings,OutputSettings.CachedRefreshTarget()));
-        if(settings.BalanceFsrQueue&&Combined&&showing&&InWorld&&!Paused&&!PlainFrames)
+        bool pacing=Combined&&!Paused&&(showing||pressure.Resuming);
+        float fps=Limiter.Resolve(settings,InWorld&&(pacing||Enabled),OutputSettings.ResolveTarget(settings,OutputSettings.CachedRefreshTarget()));
+        if(settings.BalanceFsrQueue&&pacing&&!PlainFrames)
             fps=pressure.Limit(fps);
         if(fps>0)
         {

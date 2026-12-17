@@ -114,6 +114,35 @@ static int testUiState(ID3D11Device* device,ID3D11DeviceContext* context,ID3D11R
         if(sample.invalid!=slot*2304||sample.mismatch!=slot*2304||sample.changed||sample.faint)return 171;
     }
     printf("PASS: 2304 clean samples and 2304 injected alpha and reconstruction errors\n");
+    {
+        Engine probe;
+        CHECK(context->QueryInterface(IID_PPV_ARGS(&probe.ctx)));
+        probe.unified=probe.protection.active=true;
+        auto& survey=probe.compositor.coverage;
+        survey=check;
+        probe.sampleCoverage(false,false);
+        for(int i=1;i<=9;++i){
+            // Synchronize only in the test. The bridge must still wait for
+            // three submitted frames and consume each readback exactly once.
+            if(survey.due!=probe.frame+3)return 182;
+            CHECK(context->Map(survey.read.Get(),0,D3D11_MAP_READ,0,&data));
+            context->Unmap(survey.read.Get(),0);
+            if(i==4){
+                const float clear[4]{};
+                context->ClearUnorderedAccessViewFloat(inputs[3].uav.Get(),clear);
+            }
+            probe.frame+=2;
+            probe.sampleCoverage(false,false);
+            if(survey.due!=probe.frame+1)return 183;
+            ++probe.frame;
+            probe.sampleCoverage(false,false);
+            if(probe.health.unsafe!=(i>=4&&i<9))return 184;
+        }
+        const auto failed=takeUiFailure(&probe);
+        if(((failed>>16)&65535)!=2304||((failed>>32)&65535)!=2304||
+           takeUiFailure(&probe)||uiSamples(&probe)!=(UINT64(1)<<63))return 185;
+        puts("PASS: GPU UI fallback, five clean readbacks, trigger sample retained once");
+    }
     inputs[4].image=inputs[0].image;
     layers::Coverage midpoint;
     if(!midpoint.init(device,inputs,nullptr,nullptr,nullptr,nullptr))return 174;

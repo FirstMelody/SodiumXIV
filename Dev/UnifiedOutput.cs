@@ -246,15 +246,20 @@ internal sealed unsafe partial class FrameGeneration
     private bool CanReuseXe=>xeMfgSession==WantsXeMfg;
     private bool balanceFsrQueue;
     internal void ConfigureGeneration(Configuration c){
-        balanceFsrQueue=c.BalanceFsrQueue;
+        bool balanceChanged=balanceFsrQueue!=c.BalanceFsrQueue;
         cudaFlow=Math.Clamp(c.CudaFlow,0,3);
         int xe=OutputSettings.ClampMultiplier(c.XeFgMultiplier);
         int n=OutputSettings.ClampMultiplier(c.FgMultiplier);
         int target=OutputSettings.ResolveTarget(c,OutputSettings.CachedRefreshTarget());
         int nvTarget=n==0?target:0,xeTarget=xe==0?target:0;
-        bool changed=n!=requestedMultiplier||target!=adaptiveTarget;
-        if(requestedXe!=xe||changed){
+        bool multiplierChanged=requestedXe!=xe||n!=requestedMultiplier;
+        bool changed=multiplierChanged||target!=adaptiveTarget;
+        if(changed||balanceChanged){
             lock(gate){
+                balanceFsrQueue=c.BalanceFsrQueue;
+                if(balanceChanged||multiplierChanged)pressure.Reset();
+                if(!changed)return;
+                if(multiplierChanged)Limiter.ResetSample();
                 requestedXe=xe;
                 requestedMultiplier=n;adaptiveTarget=target;
                 if(xeMfgSession&&IntelActive&&engine!=0&&xeOptions!=null)xeOptions(engine,xe,xeTarget);
@@ -462,7 +467,7 @@ internal sealed unsafe partial class FrameGeneration
     // ---- UI recognition: native UI mask (the game's HUD draws) or colour difference ----
     private delegate* unmanaged<int,void> uiSetMode;
     private delegate* unmanaged<nint,int> uiStatus;
-    private delegate* unmanaged<nint,ulong> uiSamples,effectCopies;
+    private delegate* unmanaged<nint,ulong> uiSamples,effectCopies,takeUiFailure;
     internal long MidframeCopies;
     internal volatile string UiSampleText="";
     private delegate* unmanaged<int,void> fsrUiMode;
@@ -479,15 +484,19 @@ internal sealed unsafe partial class FrameGeneration
     }
     internal volatile string UiStatusText="";
     private int uiReported=-1;
-    private void ReportUiStatus(){
-        if(uiStatus==null||engine==0)return;
+    private bool ReportUiStatus(){
+        if(uiStatus==null||engine==0)return false;
         if(effectCopies!=null)Interlocked.Exchange(ref MidframeCopies,(long)effectCopies(engine));
         int s=uiStatus(engine);
+        ulong failure=takeUiFailure==null?0:takeUiFailure(engine);
+        if(failure!=0)
+            log($"UI 保护触发样本 · 变化 {failure&65535} · Alpha 异常 {(failure>>16)&65535} · 重建偏差 {(failure>>32)&65535} · 微色差 {(failure>>48)&32767}");
+        bool guarded=QueuePressure.UiWindow(uiReported,s,failure!=0);
         ulong stats=uiSamples==null?0:uiSamples(engine);
         UiSampleText=stats==0?"":Combined
             ?$"UI 抽样 2304 点 · 变化 {stats&65535} · Alpha 异常 {(stats>>16)&65535} · 重建偏差 {(stats>>32)&65535} · 微色差 {(stats>>48)&32767}"
             :$"UI 抽样 2304 点 · 覆盖 {stats&65535} · 原帧与补帧偏差 {(stats>>32)&65535}";
-        if(s==uiReported)return;
+        if(s==uiReported)return guarded;
         uiReported=s;
         UiStatusText=s switch{
             8=>"FSR FG · AMD 双输入（完整画面 + 无 UI 底图）",
@@ -518,6 +527,7 @@ internal sealed unsafe partial class FrameGeneration
             _=>""
         };
         if(UiStatusText.Length>0)log(UiStatusText);
+        return guarded;
     }
 
     internal bool BeginOutputLayers(){
@@ -568,6 +578,8 @@ internal sealed unsafe partial class FrameGeneration
         if(NativeLibrary.TryGetExport(module,"uiStatus",out var state))uiStatus=(delegate* unmanaged<nint,int>)state;
         effectCopies=NativeLibrary.TryGetExport(module,"effectCopies",out var copies)?(delegate* unmanaged<nint,ulong>)copies:null;
         if(NativeLibrary.TryGetExport(module,"uiSamples",out var samples))uiSamples=(delegate* unmanaged<nint,ulong>)samples;
+        takeUiFailure=NativeLibrary.TryGetExport(module,"takeUiFailure",out var failure)
+            ?(delegate* unmanaged<nint,ulong>)failure:null;
         nvReadyTiming=NativeLibrary.TryGetExport(module,"nvReadyTiming",out var readyTiming)
             ?(delegate* unmanaged<nint,ulong*,void>)readyTiming:null;
         if(NativeLibrary.TryGetExport(module,"nvTiming",out var timing))nvTiming=(delegate* unmanaged<nint,ulong*,void>)timing;
@@ -683,14 +695,17 @@ internal sealed unsafe partial class FrameGeneration
     private void SetComboPaused(bool background,long now){
         if(Paused==background)return;
         TrackDeficit(0,0,0);
-        Paused=background;
         resetInput=true;cameraReady=false;continuity=default;
         latencyPolicy.Reset();
-        pressure.Reset();
+        bool keep=pressure.ChangeFocus(background,now,
+            Combined&&!PlainFrames&&!Recovering&&!trialRequested&&!pendingMode.HasValue,
+            Volatile.Read(ref AreaReadyAt));
         showing=false;
         afterEval=gotHud=sceneBound=false;
         ComboHud=Rate="";
-        Limiter.ResetSample();
+        Limiter.ResetSample(keep);
+        Paused=background;
+        if(!background&&keep&&pressure.Limit(0)>0)log($"前台恢复 · 保留原帧上限 {pressure.Limit(0):F1} FPS");
         slowSamples=0;
         requestedAt=now;
         ComboNote(Recovering?(background?"输出拥堵，正在排空队列":"队列已排空，等待新画面"):
@@ -807,7 +822,7 @@ internal sealed unsafe partial class FrameGeneration
                 // The native side hid its window until frames arrive again.
                 showing=false;requestedAt=now;slowSamples=0;
                 ComboHud=Rate="";
-                Limiter.ResetSample();
+                Limiter.ResetSample(pressure.Resuming);
                 ComboNote("游戏暂停送帧，暂时显示原生画面");
                 return;
             }
@@ -886,7 +901,8 @@ internal sealed unsafe partial class FrameGeneration
                     return;
                 }
                 ReportHud(IntelActive,now);
-                pressure.Observe(balanceFsrQueue&&lastDisplay!=0,completed,busySkips,now-combinedSample);
+                bool guarded=SeparateHud&&ReportUiStatus();
+                pressure.Observe(balanceFsrQueue&&lastDisplay!=0,completed,busySkips,now-combinedSample,guarded);
                 int busy=busySkips;
                 int offered=submittedInputs+missed;
                 float service=UpdateScheduleStats(missed,locked,out double? presentMs,out double workerMs);
@@ -896,16 +912,17 @@ internal sealed unsafe partial class FrameGeneration
                 var sample=protect?GpuMonitor?.Read(AdapterLuid):null;
                 int gpu=sample?.Percent??-1;
                 float previousCap=GpuCap;
-                pressure.Gpu.Observe(protect&&pressure.Cap==0,completed,now-combinedSample,gpu,service);
+                if(!guarded||pressure.Cap>0)pressure.Gpu.Observe(protect&&pressure.Cap==0,completed,now-combinedSample,gpu,service);
                 if(gpu>=0)ScheduleStats+=$" · GPU {gpu}% {(sample!.Board?"NVML":"PDH")}";
                 if(GpuCap>0)ScheduleStats+=$" · GPU 保护 {GpuCap:F1} FPS";
                 if(previousCap!=GpuCap)log($"GPU 保护 · 原帧上限 {previousCap:F1} → {GpuCap:F1} · 利用率 {gpu} · 输入耗时 {service:F2} ms");
                 TrackDeficit(now,lastDisplay!=0?offered:0,submissions);
-                Limiter.ObserveWindow(completed,submissions,missed);
+                if(!guarded)Limiter.ObserveWindow(completed,submissions,missed);
+                else Limiter.ResetSample(keepRatio:true);
                 double k=1000.0/(now-combinedSample);
                 if(IntelActive)ActiveXe=xeOptions==null?2:xeOptions(engine,0,0);
                 int activeMultiplier=DlssActive&&nvOptions!=null?nvOptions(engine,0,0):2;
-                Limiter.ProbeCapacity(GpuCap==0&&pressure.Cap==0&&((DlssActive&&requestedMultiplier==0)||(IntelActive&&xeMfgSession&&requestedXe==0)),
+                Limiter.ProbeCapacity(!guarded&&GpuCap==0&&pressure.Cap==0&&((DlssActive&&requestedMultiplier==0)||(IntelActive&&xeMfgSession&&requestedXe==0)),
                     IntelActive?ActiveXe:activeMultiplier,adaptiveTarget,missed,now);
                 Rate=DlssActive&&submittedInputs>0&&info[1]==lastGenerated
                     ?$"{NvLabel} +0/s · {(hudCaptured==0?"缺底图，补帧暂停":"未生成")}"
@@ -917,7 +934,7 @@ internal sealed unsafe partial class FrameGeneration
                 if(IntelActive&&(requestedXe>2||requestedXe==0)&&XeFallback.Length>0)ComboStatus+=" · "+XeFallback;
                 if(DlssActive&&StreamlineLimit>0&&requestedMultiplier>StreamlineLimit)
                     ComboStatus+=$" · 请求 ×{requestedMultiplier}，当前后端上限 ×{StreamlineLimit}";
-                if(SeparateHud){ComboStatus+=$" · 底图 {hudCaptured}/{submittedInputs}";ReportUiStatus();}
+                if(SeparateHud)ComboStatus+=$" · 底图 {hudCaptured}/{submittedInputs}";
                 else if(!IntelActive&&!DlssActive)ComboStatus+=" · 完整插值";
                 hudCaptured=submittedInputs=0;hudWindow.Reset();
                 if(SourceTiming is { } timing){

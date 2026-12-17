@@ -264,11 +264,12 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(rc==2){extra++;if(++total==1)Note(hudFrames>0?"插帧中 · UI 已分离":"插帧中 · UI 未分离");}
             if(now-sample>=1000){
                 ReportHud(false,now);
-                if(SeparateHud)ReportUiStatus();
+                bool guarded=SeparateHud&&ReportUiStatus();
                 // Standalone FSR always presents each original, including skipped inputs.
                 TrackDeficit(now,inputs,inputs+extra);
                 int accepted=inputs-skippedInputs;
-                Limiter.ObserveWindow(accepted,accepted+extra,skippedInputs);
+                if(!guarded)Limiter.ObserveWindow(accepted,accepted+extra,skippedInputs);
+                else Limiter.ResetSample(keepRatio:true);
                 Rate=$"FG +{extra*1000.0/(now-sample):F0}/s";
                 ScheduleStats=$"{ScheduleLabel} · 跳过 {skippedInputs}/{inputs}";
                 Status=$"原生 {inputs} 帧 · 额外提交 {extra} 帧 / {now-sample} ms · 累计 {total}";

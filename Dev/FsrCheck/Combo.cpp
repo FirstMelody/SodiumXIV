@@ -76,6 +76,25 @@ int main(int argc,char** argv){
         if(health.binary||health.unsafe)return 168;
         for(int sample=0;sample<4;++sample)health.observe(sample%2?layers::UiStats{}:invalid,false);
         if(!health.periodic||!health.unsafe)return 169;
+        for(int i=0;i<5;++i)health.observe({},false);
+        const layers::UiStats full{2290,0,0,0},faint{2290,0,0,1200};
+        for(int i=0;i<6;++i){health.observe(full,true);health.observe(faint,false);}
+        for(int i=0;i<3;++i)health.observe(full,false);
+        if(health.unsafe||health.intervalMs()!=1000)return 176;
+        health.observe(full,false);
+        if(!health.unsafe||health.intervalMs()!=200)return 177;
+        for(int i=0;i<4;++i){
+            health.observe({},false);
+            if(!health.unsafe||health.intervalMs()!=0)return 178;
+        }
+        health.observe(full,false);
+        for(int i=0;i<4;++i)health.observe({},false);
+        if(!health.unsafe)return 179;
+        health.observe({},false);
+        if(health.unsafe||health.intervalMs()!=1000)return 180;
+        for(int i=0;i<12;++i)health.observe({300,0,12,0},false);
+        if(!health.unsafe||!health.binary||health.intervalMs()!=200)return 181;
+        printf("PASS: UI coverage, alternating and persistent errors, five fresh checks to recover\n");
         for(int fps:{30,60,90,120,144,240,360,480}){
             const float interval=1000.f/fps;
             SubmitBudget budget;

@@ -5,6 +5,7 @@ internal static class CongestionTests
     internal static void Run(){
         ReplayFsr();
         CheckOriginalThroughput();
+        CheckFocusAndUi();
         // Relative log times, offered frames, rounded submits/s, skips, busy skips, mean Present ms.
         // Two separate slow intervals, then the first samples after returning to the foreground.
         (int time,int inputs,int submitted,int missed,int busy,int present)[] replay=[
@@ -65,6 +66,57 @@ internal static class CongestionTests
         for(int i=0;i<70;i++)if(Sample(submits:38)!=0)throw new Exception("stable session");
         if(Sample()!=0||Sample()!=0||Sample()!=CongestionAction.Drain)throw new Exception("recovery cooldown");
         Console.WriteLine("PASS congestion exclusions, worker latency fallback and rearm");
+    }
+
+    static void CheckFocusAndUi(){
+        var queue=new QueuePressure();
+        void Seed(int accepted){
+            queue.Reset();
+            for(int i=0;i<2;i++)queue.Observe(true,accepted,12,1000);
+        }
+        // 21:33:35.207 -> 21:33:39.214. The pre-pause cap was 30.4 FPS.
+        Seed(31);
+        float before=queue.Cap;
+        for(int i=0;i<3;i++){
+            queue.ChangeFocus(true,10000+i*5000,true,0);
+            queue.ChangeFocus(false,14007+i*5000,true,0);
+            if(!queue.Resuming||queue.Limit(0)!=before||queue.Limit(28)!=28)throw new Exception("lost resume cap");
+        }
+        // Replay the logged first window even if pacing failed to prevent it.
+        queue.Observe(true,21,21,1005);
+        if(queue.Resuming||queue.Cap!=24)throw new Exception("late foreground backoff");
+        for(int i=0;i<4;i++)queue.Observe(true,24,0,1000);
+        if(Math.Abs(queue.Cap-24.96f)>.01f)throw new Exception("resume cap stuck");
+        foreach(var (elapsed,eligible,area) in new[]{(60001,true,0),(4007,false,0),(4007,true,13000)}){
+            Seed(31);
+            queue.ChangeFocus(true,10000,true,0);
+            if(queue.ChangeFocus(false,10000+elapsed,eligible,area)||queue.Limit(0)!=0||queue.Resuming)
+                throw new Exception("stale resume cap");
+        }
+        queue.Observe(true,21,21,1005);
+        if(queue.Cap!=0)throw new Exception("premature normal backoff");
+        queue.Reset();
+        for(int i=0;i<2;i++)queue.Gpu.Observe(true,40,1000,99,24);
+        queue.ChangeFocus(true,10000,true,0);
+        queue.ChangeFocus(false,14007,true,0);
+        if(Math.Abs(queue.Limit(0)-37.6f)>.01f)throw new Exception("lost GPU reserve");
+        // 21:34:46..55. Accepted HUD counts include both partial windows.
+        int[] accepted=[38,38,37,38,39,39,39,40,41,33];
+        int previous=0;
+        Seed(38);
+        before=queue.Cap;
+        for(int i=0;i<accepted.Length;i++){
+            int status=i==9?0:16;
+            bool hold=QueuePressure.UiWindow(previous,status,false);
+            queue.Observe(true,accepted[i],i==9?8:0,1000,hold);
+            if(!hold||queue.Cap!=before)throw new Exception("raised cap while UI protected");
+            previous=status;
+        }
+        if(QueuePressure.UiWindow(0,15,false)||!QueuePressure.UiWindow(0,0,true))
+            throw new Exception("UI fallback window classification");
+        queue.Observe(true,29,12,1008);
+        if(queue.Cap>=29)throw new Exception("UI exit ignored real queue pressure");
+        Console.WriteLine("PASS foreground cap, severe resume pressure, expiry, area change and UI passthrough");
     }
 
     static void ReplayFsr(){

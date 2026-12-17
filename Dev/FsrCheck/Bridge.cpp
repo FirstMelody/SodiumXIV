@@ -264,7 +264,7 @@ struct Engine {
     UINT midpointCooldown{};
     bool candidatePending{},candidateUsed{},previousCandidate{},drawCandidate{},previousDraw{};
     bool referenceChanged()const{return candidateUsed!=previousCandidate||(candidateUsed&&drawCandidate!=previousDraw);}
-    std::atomic<UINT64> sampleStats{};
+    std::atomic<UINT64> sampleStats{},uiFailure{};
     void sampleCoverage(bool paired,bool native){
         auto& coverage=compositor.coverage;
         auto& list=coverage.lists[paired][compositor.slotIndex(input)];
@@ -282,20 +282,24 @@ struct Engine {
             ctx->Unmap(coverage.read.Get(),0);
             if(candidateUsed)reference.observe(stats);
             else if(paired)uiDiffTick(stats.changed/2304.f);
+            const bool wasUnsafe=health.unsafe;
             health.observe(stats,coverage.native);
             if(!unified&&health.unsafe&&protection.active){
                 midpointCooldown=120;
                 uiState=health.periodic?21:20;
             }
-            sampleStats=(UINT64(1)<<63)|UINT64(stats.changed)|(UINT64(stats.invalid)<<16)|(UINT64(stats.mismatch)<<32)|(UINT64(stats.faint)<<48);
-            if(health.burst)coverage.next=0;
+            const auto packed=(UINT64(1)<<63)|UINT64(stats.changed)|(UINT64(stats.invalid)<<16)|(UINT64(stats.mismatch)<<32)|(UINT64(stats.faint)<<48);
+            sampleStats=packed;
+            if(!wasUnsafe&&health.unsafe&&protection.active)uiFailure=packed;
+            // A pending one-second deadline must not delay the first recheck.
+            if(!health.intervalMs()||(!wasUnsafe&&health.unsafe))coverage.next=0;
             coverage.due=0;
         }
         const auto now=GetTickCount64();
         if(now>=coverage.next){
             ctx->ExecuteCommandList(list.Get(),TRUE);
             coverage.native=native;coverage.paired=paired;
-            coverage.next=now+(health.burst||(candidateUsed&&!reference.ready())?0:1000);coverage.due=frame+3;
+            coverage.next=now+(candidateUsed&&!reference.ready()?0:health.intervalMs());coverage.due=frame+3;
         }
     }
     bool beginLayers(IDXGISwapChain* sc,bool plain,bool protect){
@@ -1773,6 +1777,7 @@ API void fsrUiMode(int mode){g_fsrUi=mode<0||mode>3?0:mode;}
 API int uiStatus(Engine* e){return e?e->uiState.load():-1;}
 API UINT64 effectCopies(Engine* engine){return engine?engine->effectCopies.load():0;}
 API UINT64 uiSamples(Engine* engine){return engine?engine->sampleStats.load():0;}
+API UINT64 takeUiFailure(Engine* engine){return engine?engine->uiFailure.exchange(0):0;}
 // Called by the plugin right before it frees this library.
 API void detachLayers(){layers::detach();}
 API void release(Engine* e){

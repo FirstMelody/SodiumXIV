@@ -41,23 +41,58 @@ internal sealed class ReflexPlacement
 internal sealed class QueuePressure
 {
     private int overloaded, stable;
+    private long pausedAt;
+    internal volatile bool Resuming;
     internal float Cap {get;private set;}
     internal readonly GpuReserve Gpu=new();
-    internal void Reset(){Cap=0;stable=overloaded=0;Gpu.Reset();}
+    internal void Reset(){Cap=0;pausedAt=0;Resuming=false;stable=overloaded=0;Gpu.Reset();}
+    // Keep the learned ceilings, never the consecutive pressure/relief votes.
+    // A drain, change of area or long absence needs a new baseline.
+    internal bool ChangeFocus(bool background,long now,bool eligible,long areaReadyAt){
+        if(!eligible||now<areaReadyAt||(!background&&
+            (pausedAt==0||pausedAt<areaReadyAt||now-pausedAt>60000))){
+            Reset();
+            return false;
+        }
+        pausedAt=background?now:0;
+        Resuming=!background;
+        Hold();
+        return true;
+    }
+    private void Hold(){
+        stable=overloaded=0;
+        Gpu.Hold();
+    }
     internal float Limit(float fps){
         if(Cap>0)fps=fps==0?Cap:Math.Min(fps,Cap);
         float gpu=Gpu.Cap;
         return gpu==0?fps:fps==0?gpu:Math.Min(fps,gpu);
     }
-    internal void Observe(bool eligible,long completed,int busy,long ms)
+    // Partial windows on both sides of a fallback don't measure FG capacity.
+    internal static bool UiWindow(int previous,int current,bool triggered){
+        static bool Guard(int status)=>status is 13 or 14 or 16 or 17 or 18 or 20 or 21 or 22;
+        return triggered||Guard(previous)||Guard(current);
+    }
+    internal void Observe(bool eligible,long completed,int busy,long ms,bool guarded=false)
     {
+        bool resumed=Resuming;
+        Resuming=false;
         if(!eligible||ms is <800 or >1600||completed<=0){Reset();return;}
+        // Still tighten for actual queue pressure. Never treat passthrough
+        // as evidence that the worker can sustain a higher input rate.
+        if(guarded){
+            Gpu.Hold();
+            stable=0;
+            if(busy<3){overloaded=0;return;}
+        }
         // At very low throughput hold the existing pacing floor while the
         // recovery policy checks for a sustained stall. Never cap to 6 FPS.
         if(completed<12 && busy<3){Reset();return;}
         if(busy>=3 && busy*10L>=completed+busy){
             stable=0;
-            if(++overloaded<2)return;
+            // Half the inputs can already be lost during the first second
+            // back. Only fast-track a severe shortfall on that first window.
+            if(++overloaded<2&&!(resumed&&busy*4L>=completed+busy))return;
             float target=Math.Clamp(completed*980f/ms,24,360);
             Cap=Cap==0?target:Math.Min(Cap,target);
             overloaded=0;
@@ -80,6 +115,7 @@ internal sealed class GpuReserve
     internal volatile float Cap;
     private int hot,cool;
     private float baseline;
+    internal void Hold(){hot=cool=0;if(Cap==0)baseline=0;}
     internal void Reset(){Cap=baseline=0;hot=cool=0;}
     internal void Observe(bool enabled,long completed,long ms,int gpu,float serviceMs){
         if(!enabled||ms is <800 or >1600||completed<12||!float.IsFinite(serviceMs)||serviceMs<=0){
