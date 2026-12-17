@@ -6,6 +6,26 @@ static void Check(bool ok,string reason)
     if(!ok)throw new InvalidOperationException(reason);
 }
 
+for(int reload=0;reload<32;reload++){
+    var nrRecovery=new NrCreateRecovery();
+    nrRecovery.Created(10);
+    nrRecovery.Observe(10);
+    Check(!nrRecovery.TakeRequest(true),"normal create");
+    nrRecovery.Observe(11);
+    nrRecovery.Released(11);
+    Check(!nrRecovery.TakeRequest(true),"released before tick");
+    nrRecovery.Observe(12);
+    nrRecovery.Created(12);
+    Check(!nrRecovery.TakeRequest(true),"late create");
+    nrRecovery.Released(12);
+    nrRecovery.Observe(12);
+    Check(!nrRecovery.TakeRequest(false) && nrRecovery.TakeRequest(true),"missed create on reload");
+    for(int i=0;i<200;i++){
+        nrRecovery.Observe(13);
+        Check(!nrRecovery.TakeRequest(true),"bounded DLSS recovery");
+    }
+}
+Console.WriteLine("PASS NR creation recovery: 32 cycles");
 CongestionTests.Run();
 DlssSrTests.Run();
 LightwardenTests.Run();

@@ -47,7 +47,10 @@ public sealed partial class Plugin
                 nextStandaloneCheck=Environment.TickCount64+3000;
                 return;
             }
-            standalone=new StandaloneBridge(directory,Write,sr);
+            string? devHost=pi.IsDev ? Path.Combine(Path.GetDirectoryName(devFile)!,"NR","SodiumNR.dll") : null;
+            if(!File.Exists(devHost))devHost=null;
+            standalone=new StandaloneBridge(directory,Write,sr,devHost);
+            if(devHost!=null)Write("SodiumNR · 已使用 Dev 运行库");
             standaloneError="";
             snapshot=default;
             nrModelState=0;
@@ -108,6 +111,7 @@ public sealed partial class Plugin
         pendingNr=null;
         nextNrRead=now+250;
         RouteNr(snapshot.Desired.Enabled!=0);
+        if(bridge.Recovery.TakeRequest(nrRouted))dlss?.RecoverNrCreate();
     }
 
     private void DrawStandaloneSwitch()
@@ -195,6 +199,7 @@ public sealed partial class Plugin
                 "NRTransferMode" or "NRTransferStrength" or "NRColorStrength" or "NRChromaClamp" or
                 "NRStyleHighlightGuard" or "NRNeuralFloorGuard"=>"色彩迁移与保护",
                 "NRCostMeter" or "NRGpuTimers"=>"性能统计",
+                "NRCodecMode" or "NRSourceEncoding"=>"色彩处理",
                 "NRSdrBlackRestore" or "NRDisplayPedestal" or "NRPQCalibration" or
                 "NRDiffuseWhiteNits" or "NRPaperWhiteScale"=>"黑位与亮度",
                 _=>x.Label.Group
@@ -213,6 +218,8 @@ public sealed partial class Plugin
                 string[]? choices=x.Key switch {
                     "NRStyle" or "NRPass2Style" or "NRPass3Style" or "NRPass4Style"=>["运行库自动","自然","电影"],
                     "NRPreset"=>["默认","预设 1","预设 2","预设 3"],
+                    "NRCodecMode"=>["经典","固定锚点","自动","显示映射","感知色彩（实验）","保留原色（实验 · FP32）"],
+                    "NRSourceEncoding"=>["自动","sRGB","线性","PQ","Gamma 2.2","Gamma 2.4"],
                     "NRSdrBlackRestore"=>["自动（近黑区域）","所有区域","平滑过渡","关闭"],
                     "NRDisplayPedestal"=>["自动","始终开启","平滑自动","关闭"],
                     "NRDetailStability"=>["自动（推荐）","关闭","始终开启"],

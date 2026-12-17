@@ -20,19 +20,20 @@ internal sealed unsafe class StandaloneBridge : IDisposable
     private readonly DlssSrModule library;
     internal string SrLabel=>library.Label;
     private bool seenInput;
+    internal readonly NrCreateRecovery Recovery=new();
     private volatile bool closing,started;
     internal volatile string Failure="";
     [ThreadStatic] private static Evaluate? forwarding;
 
     // Takes ownership even when hook installation fails.
-    internal StandaloneBridge(string directory,Action<string> write,DlssSrModule sr)
+    internal StandaloneBridge(string directory,Action<string> write,DlssSrModule sr,string? devHost=null)
     {
         log=write;
         root=directory;
         library=sr;
         try
         {
-            host=new SodiumNRHost(Path.Combine(directory,"SodiumNR.dll"));
+            host=new SodiumNRHost(devHost??Path.Combine(directory,"SodiumNR.dll"));
             create=Plugin.GameInterop.HookFromAddress<Create>(library.Create,OnCreate);
             release=Plugin.GameInterop.HookFromAddress<Release>(library.Release,OnRelease);
             evaluate=Plugin.GameInterop.HookFromAddress<Evaluate>(library.Evaluate,OnEvaluate);
@@ -67,7 +68,12 @@ internal sealed unsafe class StandaloneBridge : IDisposable
         uint result=create!.Original(ctx,feature,parameters,output);
         if(result==1 && feature==1 && output!=null && *output!=0 && parameters!=0 && forwarding==null)
         {
-            try { if(Ready(ctx))host!.Created(*output,feature,parameters); }
+            try {
+                if(Ready(ctx) && host!.Created(*output,feature,parameters)){
+                    Recovery.Created(*output);
+                    log("SodiumNR · 已接收 DLSS 创建参数");
+                }
+            }
             catch(Exception e){Fail(e.Message);}
         }
         return result;
@@ -77,7 +83,12 @@ internal sealed unsafe class StandaloneBridge : IDisposable
     {
         using var lease=callbacks.Enter();
         if(!lease.Entered)return release!.OriginalDisposeSafe(handle);
-        try { if(!closing && started && forwarding==null)host!.Releasing(handle); }
+        try {
+            if(!closing && started && forwarding==null){
+                Recovery.Released(handle);
+                host!.Releasing(handle);
+            }
+        }
         catch(Exception e){Fail(e.Message);}
         return release!.Original(handle);
     }
@@ -120,7 +131,10 @@ internal sealed unsafe class StandaloneBridge : IDisposable
                     seenInput=true;
                     log("SodiumNR · 已收到游戏 DLSS 评估");
                 }
-                if(host!.BeginEvaluation())return host.Evaluate(ctx,handle,parameters,&Forward,(nint)(&call));
+                if(host!.BeginEvaluation()){
+                    Recovery.Observe(handle);
+                    return host.Evaluate(ctx,handle,parameters,&Forward,(nint)(&call));
+                }
             }
         }
         catch(Exception e){Fail(e.Message);}

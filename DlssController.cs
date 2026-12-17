@@ -123,6 +123,15 @@ internal sealed unsafe class DlssController : IDisposable
     private long selectCallsAtApply;
     private long? verifyApplyAt;
     private bool forceRecreate = true;
+    private volatile bool recoverNrCreate;
+
+    public void RecoverNrCreate()
+    {
+        if (!HooksOk) return;
+        recoverNrCreate = true;
+        RequestHistoryReset("SodiumNR capture create flags");
+        ApplyNow("SodiumNR capture create flags");
+    }
     private readonly Sharpener sharpener;
     private string pendingApplyReason = "startup";
     private volatile bool historyResetPending;
@@ -246,13 +255,14 @@ internal sealed unsafe class DlssController : IDisposable
                 *(byte*)(dlss + DlssUseRezoScale) = 0;
             }
 
-            if (this.forceRecreate && this.config.Enabled && cfg != null && cfg[CfgUpscaleType] == 2)
+            if ((this.recoverNrCreate || (this.forceRecreate && this.config.Enabled)) && cfg != null && cfg[CfgUpscaleType] == 2)
             {
                 // Same trick the game uses in its own failure path: invalidate the committed block so
                 // SelectMode sees a change, releases the feature and creates it again (with our preset).
                 this.forceRecreate = false;
+                this.recoverNrCreate = false;
                 *(uint*)(dlss + DlssCommittedDisplay) = 0xFFFFFFFF;
-                this.log.Enqueue("forcing DLSS feature re-creation (startup / preset change)");
+                this.log.Enqueue("forcing DLSS feature re-creation (startup / preset / NR)");
             }
 
             if (active)
