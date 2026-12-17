@@ -13,6 +13,7 @@ internal static class ModuleInventory
     internal static string Identify(string name,string origin,string metadata)
     {
         name=name.ToLowerInvariant();
+        if(name=="sodiumlightapi.dll"||metadata.Contains("SodiumLight",StringComparison.OrdinalIgnoreCase))return "SodiumLight";
         if(name.Contains("reshade")||metadata.Contains("reshade",StringComparison.OrdinalIgnoreCase))return "ReShade";
         if(name.Contains("renodx")||name.EndsWith(".addon64")||name.EndsWith(".addon"))return "图形插件";
         if(name.StartsWith("rtsshooks")||name.StartsWith("discordhook")||name.StartsWith("gameoverlayrenderer")||
@@ -49,6 +50,8 @@ internal static class ModuleInventory
             status.AppendLine($"进程运行 {(DateTime.Now-process.StartTime).TotalMinutes:F1} 分钟 · 私有内存 {process.PrivateMemorySize64/1048576} MiB · 工作集 {process.WorkingSet64/1048576} MiB · 句柄 {process.HandleCount} · 线程 {process.Threads.Count}");
             if(game.Length>0)status.AppendLine($"游戏目录中存在 ReShade.ini · {File.Exists(Path.Combine(game,"ReShade.ini"))}");
         }catch(Exception e){status.AppendLine($"进程信息不完整 · {e.GetType().Name}");}
+        try{status.AppendLine("特效宿主 · "+LightwardenHost.Capture().Description);}
+        catch(Exception e){status.AppendLine("无法读取特效宿主 · "+e.GetType().Name);}
         status.AppendLine("图形相关模块候选（版本信息来自磁盘）");
         int errors=0;
         try{

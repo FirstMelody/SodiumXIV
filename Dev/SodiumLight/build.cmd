@@ -14,4 +14,5 @@ if not exist res\shaders\mipmap_cs_5_0.cso fxc /nologo /T cs_5_0 /Fo res\shaders
 cmake -S . -B ..\build -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 1
 cmake --build ..\build --parallel 8 -- -k 20 || exit /b 1
 copy /y ..\build\ReShade64.dll ..\SodiumLight.dll || exit /b 1
+link /nologo /dll /noentry /machine:x64 /Brepro /def:..\SodiumLightApi.def /out:..\SodiumLightApi.dll || exit /b 1
 python "%~dp0package.py" || exit /b 1

@@ -42,3 +42,25 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
         print(log[-2000:])
         raise RuntimeError(f'Lightwarden smoke test failed, exit {child.returncode}')
     print('Verified the packaged DX11 host, add-on bindings, overlay, effects and shader isolation.')
+
+    # A partial installation must still let the program create a DXGI factory.
+    api = stage / 'SodiumLightApi.dll'
+    saved = api.with_suffix('.bak')
+    api.rename(saved)
+    subprocess.run([stage / 'Smoke.exe', 'missing'], cwd=stage, timeout=30, check=True)
+    saved.rename(api)
+    print('Verified DXGI forwarding when the optional API DLL is missing.')
+
+    # Optionally exercise the real full add-on build. Only copy it into this
+    # disposable test directory. Never modify the supplied binary or game.
+    if os.environ.get('LW_RESHADE_DLL'):
+        (shaders / 'Unrelated.fx').unlink()
+        shutil.copyfile(os.environ['LW_RESHADE_DLL'], stage / 'd3d11.dll')
+        shutil.copyfile(stage / 'SodiumLight.ini', stage / 'ReShade.ini')
+        subprocess.run([stage / 'Smoke.exe'], cwd=stage, timeout=65, check=True)
+        proxy = (stage / 'SodiumLight.log').read_text(encoding='utf-8', errors='replace')
+        external = (stage / 'ReShade.log').read_text(encoding='utf-8', errors='replace')
+        if ('forwarding DXGI only (route 2)' not in proxy or 'Registering hooks' in proxy or
+                'Loading add-on' in proxy or 'found 78 bridge uniform(s) in 11 effect(s)' not in external):
+            raise RuntimeError('Expected only the external ReShade to own rendering')
+        print('Verified static dual imports, DXGI forwarding and a single external effect runtime.')

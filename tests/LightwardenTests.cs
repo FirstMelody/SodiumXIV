@@ -95,7 +95,7 @@ internal static class LightwardenTests
                 (_,_)=>throw new Exception("private install edited ReShade.ini"),CancellationToken.None,approved).GetAwaiter().GetResult();
             if(fresh.Inspect().Mode!=offer)throw new Exception("missing dedicated host option");
             try{InstallHost(LightwardenSetup.Host.ReShade);throw new Exception("missing consent");}catch(IOException){}
-            foreach(var name in new[]{"dxgi.dll","d3d11.dll","ReShade64.dll","GShade.ini","SodiumLightPreset.ini"}){
+            foreach(var name in new[]{"dxgi.dll","d3d11.dll","ReShade64.dll","GShade.ini","SodiumLightPreset.ini","SodiumLightApi.dll"}){
                 var path=Path.Combine(clean,name);
                 File.WriteAllText(path,"mine");
                 try{InstallHost(offer);throw new Exception("ignored existing "+name);}catch(InvalidOperationException){}
@@ -107,6 +107,24 @@ internal static class LightwardenTests
             if(result.Mode!=LightwardenSetup.Host.SodiumLight||!result.Complete||File.Exists(Path.Combine(clean,"ReShade.ini")))
                 throw new Exception($"dedicated host install {result} {result.Block}");
             InstallHost(result.Mode);
+            var foreignIni=Path.Combine(clean,"ReShade.ini");
+            var foreignProxy=Path.Combine(clean,"d3d11.dll");
+            File.WriteAllText(foreignIni,output);
+            File.WriteAllText(foreignProxy,"external");
+            var external=fresh.Inspect(new(2,"d3d11.dll"));
+            if(external.Mode!=LightwardenSetup.Host.ReShade||!external.Complete||
+               !external.ToString().Contains("仅转发 DXGI")||!external.ToString().Contains("d3d11.dll"))
+                throw new Exception("active external host routing");
+            if(!fresh.Inspect(new(2,"d3d11.dll",true)).Block.Contains("Full Add-On Support")||
+               !fresh.Inspect(new(1,"ReShade64.dll",false,true)).Block.Contains("多个")||
+               fresh.Inspect(new(3)).Block==""||fresh.Inspect(new(4)).Block==""||fresh.Inspect(new(5)).Block=="")
+                throw new Exception("invalid host should block configuration");
+            File.Delete(foreignProxy);
+            if(fresh.Inspect(new(1)).Mode!=LightwardenSetup.Host.SodiumLight)
+                throw new Exception("stale ReShade.ini should not override active host");
+            if(fresh.Inspect(new(-2)).Block=="")throw new Exception("legacy host warning");
+            File.Delete(foreignIni);
+            Console.WriteLine("PASS ReShade precedence, limited add-on warning, multiple hosts and missing API");
             using var hostZip=new ZipArchive(resource);
             foreach(var entry in hostZip.Entries){
                 using var stream=entry.Open();

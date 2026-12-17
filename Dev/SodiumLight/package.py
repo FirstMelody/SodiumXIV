@@ -24,5 +24,6 @@ with ZipFile(out / 'SodiumLight.zip', 'w', compression=ZIP_DEFLATED) as z:
     for name in ['SodiumLight.ini', 'SodiumLightPreset.ini']:
         z.write(here / name, name)
     z.writestr('SodiumLight-Notices.txt', notice)
+    z.write(out / 'SodiumLightApi.dll', 'SodiumLightApi.dll')
     z.write(dll, 'dxgi.dll')
 print('SodiumLight SHA-256', sha256(dll.read_bytes()).hexdigest())

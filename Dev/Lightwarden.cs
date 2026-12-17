@@ -166,7 +166,7 @@ public sealed partial class Plugin
                     if(Primary(offer?"安装 SodiumLight 和原版 Lightwarden":$"安装或修复兼容配置 · {LightwardenSetup.Version}"))lwConfirm=status.Mode;
                 }else{
                     ImGui.TextWrapped("从作者 GitHub 下载原版光照组件和特效。缺少卫月端时安装原版插件，缺少 ReShade.fxh 时从官方补齐。保留现有二进制文件，不安装额外 FSR 库。");
-                    if(offer)ImGui.TextWrapped("将向游戏目录新增 dxgi.dll、SodiumLight 配置和许可文件。下次启动游戏时自动加载，不能与其他 ReShade 或 GShade 共用。");
+                    if(offer)ImGui.TextWrapped("将新增 dxgi.dll、SodiumLightApi.dll、配置和许可文件。下次启动时若检测到外部宿主，SodiumLight 只转发 DXGI。请勿在游戏运行中切换宿主。");
                     if(!dedicated)ImGui.TextWrapped("退出游戏后由一次性助手备份并配置 ReShade 搜索路径、反向深度和效果加载。");
                     ImGui.TextWrapped("已有的 Lightwarden 配置会关闭超分接管与 HDR，开启 UI 前特效并保留透明度。需要重启游戏。");
                     if(Primary("确认下载并配置"))StartLightwarden();

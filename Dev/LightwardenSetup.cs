@@ -22,7 +22,7 @@ internal sealed class LightwardenSetup(string game,string sodium)
     internal static readonly Package Header=new("https://raw.githubusercontent.com/crosire/reshade-shaders/fd0022170615ce0d8162d219bff07232fa6dd84f/Shaders/ReShade.fxh",4250,"6DABFBBAF968C3871905D2EA17F96572FF7B1CEC01310B5D0E5252B66B30174F");
 
     internal enum Host { ReShade, OfferSodiumLight, SodiumLight }
-    static readonly string[] HostFiles=["SodiumLight.ini","SodiumLightPreset.ini","SodiumLight-Notices.txt","dxgi.dll"];
+    static readonly string[] HostFiles=["SodiumLight.ini","SodiumLightPreset.ini","SodiumLight-Notices.txt","SodiumLightApi.dll","dxgi.dll"];
     static readonly string[] OtherHosts=["d3d11.dll","ReShade64.dll","GShade64.dll","GShade.ini","d3d9.dll","dinput8.dll"];
     static readonly string[] Proxies=[..OtherHosts,..HostFiles,"SodiumLight.log"];
     static readonly bool Bundled=typeof(LightwardenSetup).Assembly.GetManifestResourceInfo("SodiumLight.zip")!=null;
@@ -39,12 +39,18 @@ internal sealed class LightwardenSetup(string game,string sodium)
         }
         return false;
     }
-    Host DetectHost(out string conflict){
+    Host DetectHost(LightwardenHost live,out string conflict){
         conflict="";
+        if(live.Multiple)conflict="存在多个特效宿主，请退出游戏后只保留一个";
+        else if(live.Limited)conflict="当前 ReShade 可能缺少完整附加组件支持，请改用 Full Add-On Support 版并重启";
+        else if(live.Forwarding&&live.External=="")conflict="SodiumLight 已让位但未找到活动宿主，请检查游戏目录中的代理和 SodiumLightApi.dll，然后重启游戏";
+        if(live.External!=""||live.Forwarding||live.Multiple)return Host.ReShade;
         var proxy=Path.Combine(game,"dxgi.dll");
         if(File.Exists(proxy)&&System.Diagnostics.FileVersionInfo.GetVersionInfo(proxy).ProductName=="SodiumLight"){
             var other=OtherHosts.FirstOrDefault(name=>Path.Exists(Path.Combine(game,name)));
             if(other!=null)conflict=$"发现 {other} 与 SodiumLight 并存，请先检查重复加载";
+            else if(live.Route==-2||!File.Exists(Path.Combine(game,"SodiumLightApi.dll")))
+                conflict="SodiumLight 为旧版或接口库缺失，请退出游戏后更新专用宿主";
             return Host.SodiumLight;
         }
         if(!Bundled||File.Exists(Path.Combine(game,"ReShade.ini")))return Host.ReShade;
@@ -84,15 +90,16 @@ internal sealed class LightwardenSetup(string game,string sodium)
         }
     }
 
-    internal sealed record Status(int Files,bool Standard,bool Configured,string Block,string Warning,Host Mode){
+    internal sealed record Status(int Files,bool Standard,bool Configured,string Block,string Warning,Host Mode,LightwardenHost Live){
         internal bool Complete=>Files==Resources.Length&&Standard&&Configured&&Block==""&&Warning=="";
-        public override string ToString()=>$"{(Mode==Host.ReShade?"ReShade":Mode==Host.SodiumLight?"SodiumLight":"可安装 SodiumLight")} · 资源 {Files}/{Resources.Length} · ReShade.fxh {(Standard?"已安装":"缺失")} · 深度与路径 {(Configured?"已配置":"待配置")}";
+        public override string ToString()=>$"{Live.Description} · {(Mode==Host.ReShade?"ReShade 配置":Mode==Host.SodiumLight?"SodiumLight 配置":"可安装 SodiumLight")} · 资源 {Files}/{Resources.Length} · ReShade.fxh {(Standard?"已安装":"缺失")} · 深度与路径 {(Configured?"已配置":"待配置")}";
     }
 
-    internal Status Inspect(){
+    internal Status Inspect(LightwardenHost? snapshot=null){
         int files=Resources.Count(name=>File.Exists(Path.Combine(game,name)));
         string block="",warning="";
-        var mode=DetectHost(out var collision);
+        var live=snapshot??LightwardenHost.Capture();
+        var mode=DetectHost(live,out var collision);
         var path=Ini(mode);
         var ini=File.Exists(path)?Read(path):"";
         var configured=ini.Length>0&&ReShadeSettings.ReShade(ini)==ini;
@@ -105,7 +112,7 @@ internal sealed class LightwardenSetup(string game,string sodium)
         else if(collision!="")block=collision;
         else if(mode==Host.SodiumLight&&(!configured||!File.Exists(Path.Combine(game,"SodiumLightPreset.ini"))))
             block="专用宿主的预设或深度配置不完整，请退出游戏后恢复 SodiumLight 配置";
-        else if(mode==Host.ReShade&&ini.Length==0)block="请先安装并启动支持完整附加组件的 ReShade";
+        else if(mode==Host.ReShade&&ini.Length==0)block=live.External!=""?"外部宿主已加载，未找到游戏目录的 ReShade.ini，请检查其配置路径":"请先安装并启动支持完整附加组件的 ReShade";
         else if(ini.Split('\n').Any(line=>line.TrimStart().StartsWith("DisabledAddons=",StringComparison.OrdinalIgnoreCase)&&
             (line.Contains("Generic Depth",StringComparison.OrdinalIgnoreCase)||line.Contains("Lightwarden",StringComparison.OrdinalIgnoreCase))))
             block="请在 ReShade 中启用 Generic Depth 和 Lightwarden";
@@ -117,7 +124,7 @@ internal sealed class LightwardenSetup(string game,string sodium)
             }
         }
         if(File.Exists(Profile))LightwardenConfig.Profile(Read(Profile),out warning);
-        return new(files,File.Exists(Standard),configured,block,warning,mode);
+        return new(files,File.Exists(Standard),configured,block,warning,mode,live);
     }
 
     static async Task<byte[]> Fetch(HttpClient http,Package package,CancellationToken ct){

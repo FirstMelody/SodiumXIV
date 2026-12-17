@@ -27,8 +27,37 @@ s=cut(original(p),'// Register modules to hook','reshade::log::message(reshade::
             reshade::hooks::register_module(get_system_path() / L"dxgi.dll");
             ''')
 s=cut(s,'#if RESHADE_ADDON >= 2\n\t\t\t// It is not safe','\n\t\t}\n\t\tbreak;\n\tcase DLL_PROCESS_DETACH:')
-put(p,s.replace('ReShade.ini','SodiumLight.ini').replace("Initializing crosire's ReShade","Initializing SodiumLight based on ReShade")+
-    '\nextern "C" __declspec(dllexport) unsigned SodiumLightVersion() { return 1; }\n')
+# Only advertise the add-on ABI when SodiumLight owns rendering.
+# Forwarders are generated from the pinned SDK, excluding the unsupported GUI.
+api = re.findall(r'^RESHADE_API_LIBRARY_DECL \w+ ReShade(\w+)\(', original('include/reshade.hpp'), re.M)
+api = [name for name in api if 'Overlay' not in name] + ['Version']
+if len(api) != 15:
+    raise RuntimeError('Unexpected ReShade ABI')
+put('../SodiumLightApi.def', 'LIBRARY SodiumLightApi\nEXPORTS\n'+
+    ''.join(f'    ReShade{name}=dxgi.Sodium{name}\n' for name in api))
+private_api = ''.join(f'#define ReShade{name} Sodium{name}\n' for name in api)
+put('include/reshade.hpp', '#ifdef RESHADE_API_LIBRARY_EXPORT\n'+private_api+'#endif\n'+original('include/reshade.hpp'))
+put('source/addon.cpp', '// SodiumLight private API\n'+original('source/addon.cpp'))
+s=s.replace('const char *ReShadeVersion', 'const char *SodiumVersion')
+route = Path(__file__).with_name('Route.hpp').read_text(encoding='utf-8-sig')
+s=s.replace('#ifndef RESHADE_TEST_APPLICATION', route+'\n#ifndef RESHADE_TEST_APPLICATION')
+s=cut(s, '// Check if another ReShade instance', '#ifndef NDEBUG', r'''if (!select_route(true))
+            {
+                // Register only the forwarding table, no function or vtable hooks.
+                reshade::hooks::register_export_module(get_system_path() / L"dxgi.dll");
+                break;
+            }
+''')
+put(p,s.replace('ReShade.ini','SodiumLight.ini').replace("Initializing crosire's ReShade","Initializing SodiumLight based on ReShade"))
+p='source/dxgi/dxgi.cpp'
+s='extern bool sodium_light_active();\n'+original(p)
+for name, args in [('CreateDXGIFactory','riid, ppFactory'), ('CreateDXGIFactory1','riid, ppFactory'),
+                   ('CreateDXGIFactory2','Flags, riid, ppFactory')]:
+    i=s.index('\n{',s.index('extern "C" HRESULT WINAPI '+name+'('))+2
+    s=s[:i]+f'\n\tif (!sodium_light_active()) return reshade::hooks::call({name})({args});'+s[i:]
+put(p,s)
+for p in ['source/d3d11/d3d11.cpp','source/d3d11/d3d11on12.cpp']:
+    put(p,'extern bool sodium_light_active();\n'+original(p).replace('if (g_in_dxgi_runtime)','if (g_in_dxgi_runtime || !sodium_light_active())'))
 p='source/ini_file.cpp'
 put(p,original(p).replace('ReShade.ini','SodiumLight.ini'))
 p='source/runtime_manager.cpp'
@@ -63,7 +92,7 @@ p='examples/09-depth/generic_depth_addon.cpp'
 s=cut(original(p),'static void draw_settings_overlay','void register_addon_depth()')
 put(p,s.replace('#include <imgui.h>', '#include <cassert>').replace('reshade::register_overlay(nullptr, draw_settings_overlay);',''))
 p='source/addon_manager.cpp'
-s=original(p).replace('if (path.extension() != L".addon" &&','if (_wcsicmp(path.filename().c_str(), L"Lightwarden.addon64") != 0) continue;\n\t\tif (path.extension() != L".addon" &&')
+s="// SodiumLight private API\n"+original(p).replace('if (path.extension() != L".addon" &&','if (_wcsicmp(path.filename().c_str(), L"Lightwarden.addon64") != 0) continue;\n\t\tif (path.extension() != L".addon" &&')
 s=cut(s,'\t{\taddon_info &info = addon_loaded_info.emplace_back();\n\t\tinfo.name = "Effect Runtime Sync"','#endif')
 put(p,s.replace('\tunregister_addon_effect_runtime_sync();',''))
 p='res/exports.def'
@@ -72,12 +101,14 @@ put(p,'EXPORTS\n'+s[s.index('\t; d3d11.dll'):s.index('\t; d3d12.dll')]+s[s.index
 put('res/version.h','''#define VERSION_MAJOR 6
 #define VERSION_MINOR 8
 #define VERSION_REVISION 0
-#define VERSION_BUILD 1
-#define VERSION_STRING_FILE "6.8.0.1"
+#define VERSION_BUILD 2
+#define VERSION_STRING_FILE "6.8.0.2"
 #define VERSION_STRING_PRODUCT "6.8.0 SodiumLight"
 ''')
 p='res/resource.rc'
-put(p,'#ifndef _WIN64\n#define _WIN64\n#endif\n#include <winresrc.h>\n#include "resource.h"\n'+'\n'.join(line for line in original(p).splitlines()
+# Include the version in the generated source as well as the header. Some
+# MSVC/Ninja installations miss RC header changes in incremental builds.
+put(p,'// '+Path('res/version.h').read_text().split('VERSION_STRING_FILE ')[1].splitlines()[0]+'\n#ifndef _WIN64\n#define _WIN64\n#endif\n#include <winresrc.h>\n#include "resource.h"\n'+'\n'.join(line for line in original(p).splitlines()
     if line.startswith(('IDR_COPY_PS ','IDR_FULLSCREEN_VS ','IDR_MIPMAP_CS ')))+'\n#include "version.rc2"\n')
 p='res/version.rc2'
 put(p,original(p).replace('"ReShade"','"SodiumLight"').replace('"crosire"','"SodiumXIV"').replace("crosire's ReShade post-processing injector for 64-bit","SodiumLight DX11 (ReShade compatible)").replace("ReShade64.dll","SodiumLight.dll"))

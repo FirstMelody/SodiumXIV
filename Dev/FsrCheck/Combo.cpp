@@ -559,7 +559,7 @@ int main(int argc,char** argv){
         bool fx=observe||replay||mode=="layers-history"||mode=="layers"||mode=="layers-intel";
         if(fx&&!layers::connect(sc.Get())){printf("ReShade not registered\n");return 101;}
         if(fx){
-            auto event=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(GetModuleHandleW(L"dxgi.dll"),"ReShadeRegisterEvent"));
+            auto event=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(layers::host,"ReShadeRegisterEvent"));
             if(!event)return 105;
             event(75,reinterpret_cast<void*>(&simulateLateUi));
         }

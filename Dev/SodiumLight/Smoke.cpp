@@ -5,6 +5,7 @@
 #include <reshade.hpp>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 using Microsoft::WRL::ComPtr;
 using namespace reshade;
 static unsigned total, active, finished, overlays, techniques;
@@ -73,7 +74,22 @@ static int run(HWND wnd) {
     unregister_addon(GetModuleHandleW(nullptr));
     return frames==210 && total==16 && finished==180 && overlays==180 && techniques==1980 ? 0 : 4;
 }
-int main(int argc, char **) {
+int main(int argc, char **argv) {
+    // Require both imports during process startup. A duplicate ReShadeVersion
+    // used to terminate the process with STATUS_DLL_INIT_FAILED before main.
+    const auto proxy=GetModuleHandleW(L"dxgi.dll");
+    if(!proxy || GetProcAddress(proxy,"ReShadeVersion") || GetProcAddress(proxy,"ReShadeRegisterAddon"))return 6;
+    const auto route=reinterpret_cast<const volatile LONG *>(GetProcAddress(proxy,"SodiumLightRoute"));
+    const bool external=GetProcAddress(GetModuleHandleW(L"d3d11.dll"),"ReShadeVersion")!=nullptr;
+    if(!route || (external && *route!=2))return 7;
+    {
+        ComPtr<IDXGIFactory1> factory;
+        CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+    }
+    if(argc==2 && strcmp(argv[1],"missing")==0)
+        return *route==4 && !GetModuleHandleW(L"SodiumLightApi.dll") ? 0 : 9;
+    if(*route!=(external?2:1) || !!GetModuleHandleW(L"SodiumLightApi.dll")==external)return 8;
+    printf("DXGI route=%ld external=%d\n",*route,external);
     for (int i=0;i<(argc>1?3:1);++i) {
         HWND wnd=CreateWindowW(L"STATIC", L"SodiumLight test", WS_POPUP,0,0,960,544,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
         if(!wnd)return 5;
