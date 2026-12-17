@@ -52,7 +52,7 @@ internal sealed class LightInventory
             var name=fields[0];
             var mode=fields[2];
             if(!(mode=="existing" || (mode=="paused"&&Reno.Contains(name)) ||
-                (mode=="changed"&&(name==Ini||name==Profile)) ||
+                (mode=="changed"&&(name==Ini||name=="SodiumLight.ini"||name==Profile)) ||
                 (mode=="created"&&(Resources.Contains(name)||Host.Contains(name)||name==Header||name==Control||name.StartsWith(Plugin,StringComparison.Ordinal)))))
                 throw new InvalidDataException("光照清单条目无效");
             entries.Add(name,(paths[name],fields[1],mode,fields[3]));
@@ -83,9 +83,19 @@ internal sealed class LightInventory
     }
     internal void Changed(string name,byte[] before){
         var path=paths[name];
-        var original=entries.TryGetValue(name,out var prev)&&prev.mode=="changed"&&prev.hash==Digest(before)
-            ?prev.original:Convert.ToBase64String(before);
-        entries[name]=(path,Hash(path),"changed",original);
+        // Old manifests have only the pre-install bytes. Keep the actual merge
+        // too, since add-ons may disappear or be renamed before uninstall.
+        if(entries.TryGetValue(name,out var prev)&&prev.mode=="changed"){
+            var parts=prev.original.Split(':');
+            var first=Convert.FromBase64String(parts[0]);
+            if(prev.hash==Digest(before))before=first;
+            else if(name!=Profile)before=ReShadeSettings.RestoreUnchangedKeys(first,before,
+                parts.Length>1?Convert.FromBase64String(parts[1]):null)??before;
+        }
+        var applied=File.ReadAllBytes(path);
+        var original=Convert.ToBase64String(before);
+        if(name!=Profile)original+=":"+Convert.ToBase64String(applied);
+        entries[name]=(path,Digest(applied),"changed",original);
     }
     internal void Save(){
         Safe(file);
@@ -140,11 +150,13 @@ internal sealed class LightInventory
                 }
                 if(!File.Exists(path))continue;
                 byte[] restore=null;
-                if(item.mode=="changed")restore=Convert.FromBase64String(item.original);
+                var parts=item.original.Split(':');
+                if(item.mode=="changed")restore=Convert.FromBase64String(parts[0]);
                 var current=Hash(path);
                 if(current!=item.hash){
-                    if(pair.Key!=Ini||restore==null){preserved++;continue;}
-                    restore=ReShadeSettings.RestoreUnchangedKeys(restore,File.ReadAllBytes(path));
+                    if((pair.Key!=Ini&&pair.Key!="SodiumLight.ini")||restore==null){preserved++;continue;}
+                    restore=ReShadeSettings.RestoreUnchangedKeys(restore,File.ReadAllBytes(path),
+                        parts.Length>1?Convert.FromBase64String(parts[1]):null);
                     if(restore==null){preserved++;continue;}
                 }
                 string copy=Path.Combine(backup,"saved-"+undo.Count+"-"+Path.GetFileName(path));

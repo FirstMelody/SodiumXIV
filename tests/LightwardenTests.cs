@@ -133,8 +133,26 @@ internal static class LightwardenTests
             Unchanged();
             var rest=Path.Combine(game,"ReShadeEffectShaderToggler.addon64");
             File.WriteAllText(rest,"test");
-            try{Install();throw new Exception("ignored REST");}catch(InvalidOperationException){}
+            var unrelatedFile=Path.Combine(game,"REST-Client.addon64");
+            File.WriteAllText(unrelatedFile,"test");
+            if(setup.Inspect() is not {Block:"",AddonHint:"需停用 · ReShadeEffectShaderToggler.addon64"})
+                throw new Exception("REST preview");
+            const string unrelated="Other,, Name@other.addon64,Lightwarden Tools,Lightwarden@other.addon64";
+            var mixed=input.Replace("=Other","="+unrelated+",Generic Depth,Old@Lightwarden.addon64,@SodiumLightControl.addon64");
+            var plan=ReShadeAddons.Check(game,mixed,false,true);
+            if(plan.Enable.Count!=3||plan.Disable.Count!=1||!plan.Render().Contains(unrelated+",ReShadeEffectShaderToggler@")||
+                ReShadeAddons.Check(game,plan.Render(),false,true).Pending||
+                ReShadeAddons.Check(game,mixed,true,false).Enable.Count!=2||
+                ReShadeAddons.Check(game,mixed,true,false).Disable.Count!=0)
+                throw new Exception("required, disabled, escaped, dedicated, or lookalike add-ons");
+            var noSection="[GENERAL]\n[OTHER]\nDisabledAddons=Generic Depth\n";
+            var withSection=ReShadeAddons.Check(game,noSection,false,true);
+            if(withSection.Enable.Count!=0||ReShadeAddons.Restore(noSection,withSection.Render(),withSection.Render())!=noSection)
+                throw new Exception("unrelated section");
+            try{ReShadeAddons.Check(game,input+"[ADDON]\n",false,true);throw new Exception("duplicate ADDON");}catch(InvalidDataException){}
+            try{ReShadeAddons.Check(game,input.Replace("=Other","=Other\r\nAddonPath=Elsewhere"),false,true);throw new Exception("unexpected add-on path");}catch(InvalidDataException){}
             File.Delete(rest);
+            File.Delete(unrelatedFile);
             try{Install(true);throw new Exception("edited live profile");}catch(IOException){}
             Unchanged();
             var conflict=Path.Combine(game,"Lightwarden.addon64");
@@ -230,6 +248,20 @@ internal static class LightwardenTests
                     throw new Exception("corrupt payload "+entry.Name);
             }
             Console.WriteLine("PASS dedicated host opt-in, proxy conflicts, fresh installation and repair");
+            var sodiumIni=Path.Combine(clean,"SodiumLight.ini");
+            var sodiumBase=File.ReadAllText(sodiumIni);
+            File.AppendAllText(sodiumIni,"\n[ADDON]\nDisabledAddons=Generic Depth,KeepDisabled\n");
+            File.WriteAllText(foreignIni,input);
+            if(fresh.Inspect() is not {Block:"",Configured:false,AddonHint:"需启用 · Generic Depth"})
+                throw new Exception("single add-on guidance");
+            fresh.Manage("addons",(g,b,action)=>{
+                if(action!="sodium")throw new Exception("targeted wrong host");
+                ReShadeSettings.Apply(g,b,true);
+            });
+            if(!fresh.Inspect().Complete||File.ReadAllText(foreignIni)!=input||!File.ReadAllText(sodiumIni).Contains("DisabledAddons=KeepDisabled"))
+                throw new Exception("private host repair");
+            File.Delete(foreignIni);
+            File.WriteAllText(sodiumIni,sodiumBase);
             var fx=Path.Combine(clean,"reshade-shaders","Shaders","Lightwarden_Finish.fx");
             var api=Path.Combine(clean,"SodiumLightApi.dll");
             var archive="Lightwarden-1.208.4.zip";
@@ -277,6 +309,29 @@ internal static class LightwardenTests
             own.Inventory().Remove(root.CreateSubdirectory("external-remove").FullName);
             if(File.Exists(controller)||!File.Exists(original)||File.ReadAllText(externalIni)!=input+"UserEdit=true\r\n")throw new Exception("borrowed components or ReShade keys");
             Console.WriteLine("PASS adoption, legacy controls, ReShade rollback without losing unrelated edits");
+            var names=new[]{"REST.addon","BetterShadows.addon64","KeepUI.addon64",LightInventory.Reno[0],LightInventory.Reno[1]};
+            foreach(var name in names)File.WriteAllText(Path.Combine(ext,name),"unchanged");
+            File.WriteAllText(externalIni,input.Replace("=Other","=Other,Generic Depth,@Lightwarden.addon64,Keep UI@KeepUI.addon64"));
+            own.Install(http,true,()=>false,_=>{},ReShadeSettings.Apply,CancellationToken.None).GetAwaiter().GetResult();
+            var configured=File.ReadAllText(externalIni);
+            if(!own.Inspect().Complete||!configured.Contains("Keep UI@KeepUI.addon64")||
+               names.Any(name=>!configured.Contains("@"+name)||File.ReadAllText(Path.Combine(ext,name))!="unchanged"))
+                throw new Exception("install must configure conflicts without moving DLLs");
+            File.WriteAllText(externalIni,configured.Replace("=Other","=Other,SodiumXIV Light Controls,UserA"));
+            own.Manage("addons",(g,b,action)=>{
+                if(action!="configure")throw new Exception("external repair route");
+                File.AppendAllText(externalIni,"OnExit=1\r\n");
+                ReShadeSettings.Apply(g,b);
+            });
+            if(!own.Inspect().Complete)throw new Exception("one-click repair");
+            File.WriteAllText(externalIni,File.ReadAllText(externalIni).Replace("=Other","=Other,UserB"));
+            own.Inventory().Remove(root.CreateSubdirectory("addon-remove").FullName);
+            var reverted=File.ReadAllText(externalIni);
+            if(!reverted.Contains("Generic Depth")||!reverted.Contains("@Lightwarden.addon64")||!reverted.Contains("SodiumXIV Light Controls")||
+                !reverted.Contains("UserA")||!reverted.Contains("UserB")||!reverted.Contains("OnExit=1")||!reverted.Contains("Keep UI@KeepUI.addon64")||
+                reverted.Contains("@REST.addon")||reverted.Contains("BetterShadows")||reverted.Contains("renodx-dlss5"))
+                throw new Exception("lost changes during add-on rollback: "+reverted);
+            Console.WriteLine("PASS selective add-on repair, conflict suppression, late edits and uninstall");
             var reno=Path.Combine(clean,LightInventory.Reno[0]);
             var bridge=Path.Combine(clean,LightInventory.Reno[1]);
             File.WriteAllText(reno,"addon"); File.WriteAllText(bridge,"bridge");

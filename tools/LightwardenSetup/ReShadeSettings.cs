@@ -9,35 +9,42 @@ namespace FramePerfect;
 
 internal static class ReShadeSettings
 {
-    internal static void Apply(string game,string backup)
+    internal static void Apply(string game,string backup)=>Apply(game,backup,false);
+    internal static void Apply(string game,string backup,bool dedicated,bool settingsOnly=false)
     {
-        string path=Path.Combine(game,"ReShade.ini");
-        if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new IOException("不支持链接配置");
+        string name=dedicated?"SodiumLight.ini":LightInventory.Ini;
+        string path=Path.Combine(game,name);
+        LightInventory.Safe(path);
         var inventory=new LightInventory(game,Directory.GetParent(backup)!.FullName);
         var encoding=new UTF8Encoding(false,true);
         var data=File.ReadAllBytes(path);
         string old=encoding.GetString(data).TrimStart('\uFEFF');
-        string next=ReShade(old);
+        string next=dedicated?old:ReShade(old);
+        if(!settingsOnly){
+            if(!File.Exists(Path.Combine(game,"Lightwarden.addon64")))throw new IOException("未找到 Lightwarden.addon64");
+            var plan=ReShadeAddons.Check(game,next,dedicated,File.Exists(Path.Combine(game,LightInventory.Control)));
+            if(plan.Pending)next=plan.Render();
+        }
         if(old==next)return;
         Directory.CreateDirectory(backup);
         string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
-            File.WriteAllText(temp,next,encoding);
-            File.Copy(path,Path.Combine(backup,"ReShade.ini"));
+            File.WriteAllText(temp,next,new UTF8Encoding(data.Length>=3&&data[0]==239&&data[1]==187&&data[2]==191));
+            File.Copy(path,Path.Combine(backup,name));
             if(!data.SequenceEqual(File.ReadAllBytes(path)))throw new IOException("配置已更改，请重试");
             File.Replace(temp,path,null);
-            try{inventory.Changed(LightInventory.Ini,data);inventory.Save();}
-            catch{File.Copy(Path.Combine(backup,"ReShade.ini"),path,true);throw;}
+            try{inventory.Changed(name,data);inventory.Save();}
+            catch{File.Copy(Path.Combine(backup,name),path,true);throw;}
         }finally{if(File.Exists(temp))File.Delete(temp);}
     }
 
     // ReShade may have saved unrelated changes during shutdown. Undo only
     // keys whose current values still match the exact merge we wrote.
-    internal static byte[]? RestoreUnchangedKeys(byte[] original,byte[] current){
+    internal static byte[]? RestoreUnchangedKeys(byte[] original,byte[] current,byte[]? applied=null){
         var utf=new UTF8Encoding(false,true);
         try{
             var before=utf.GetString(original).TrimStart('\uFEFF');
-            var merged=ReShade(before);
+            var merged=applied==null?ReShade(before):utf.GetString(applied).TrimStart('\uFEFF');
             var now=utf.GetString(current);
             var sep=now.Contains("\r\n")?"\r\n":"\n";
             string[] Lines(string s)=>s.Replace("\r\n","\n").Split('\n');
@@ -60,6 +67,7 @@ internal static class ReShadeSettings
                 if(initial.TryGetValue(key.Key,out int old))c[index]=a[old];else remove.Add(index);
             }
             var result=string.Join(sep,c.Where((_,i)=>!remove.Contains(i)));
+            if(applied!=null)result=ReShadeAddons.Restore(before,merged,result);
             return result==now?null:utf.GetBytes(result);
         }catch(ArgumentException){return null;}catch(InvalidDataException){return null;}
     }

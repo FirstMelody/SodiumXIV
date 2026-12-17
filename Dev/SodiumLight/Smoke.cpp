@@ -80,11 +80,11 @@ static int run(HWND wnd) {
     swprintf_s(name,L"Local\\SodiumXIV.Light.%lu",GetCurrentProcessId());
     HANDLE file=OpenFileMappingW(FILE_MAP_ALL_ACCESS,FALSE,name);
     if(!file)return 10;
-    auto c=static_cast<DWORD*>(MapViewOfFile(file,FILE_MAP_ALL_ACCESS,0,0,352));
+    auto c=static_cast<DWORD*>(MapViewOfFile(file,FILE_MAP_ALL_ACCESS,0,0,360));
     if(!c || c[0]!=0x584C5753 || c[1]!=layout)return 11;
     const float original=exposure;
     const bool dedicated=GetModuleHandleW(L"SodiumLightApi.dll")!=nullptr;
-    if(c[13]!=(dedicated?1u:0u))return 14;
+    if(c[13]!=(dedicated?1u:0u)||c[88]!=(dedicated?0u:1u))return 14;
     *reinterpret_cast<HWND*>(c+8)=wnd;
     if(groupsTest){
         if(dedicated || c[15]!=0x31475846)return 15;
@@ -99,6 +99,11 @@ static int run(HWND wnd) {
             if(!effects||active!=12||techniques!=4*(mode==1?11:mode==2?1:12))return 16;
             if(mode && (!(mode&1)!=(a==0) || !(mode&2)!=(b==0) || (mode==3)!=!!(c[81]&1)))return 17;
         }
+        *reinterpret_cast<UINT64*>(c+86)=GetTickCount64();
+        InterlockedExchange(reinterpret_cast<LONG*>(c+89),1);
+        CHECK(sc->Present(0,0));
+        if(c[89]!=2)return 18;
+        printf("ReShade overlay request accepted\n");
         UnmapViewOfFile(c); CloseHandle(file);
         unregister_addon(GetModuleHandleW(nullptr));
         return 0;

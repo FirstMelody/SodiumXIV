@@ -32,9 +32,12 @@ struct Channel {
     DWORD overlap;
     float lwMs, userMs;
     UINT64 measured, heartbeat;
+    DWORD overlayVersion;
+    volatile LONG openOverlay;
 };
 static_assert(offsetof(Channel, values) == 64);
 static_assert(offsetof(Channel, mix)==320 && offsetof(Channel, heartbeat)==344);
+static_assert(offsetof(Channel, openOverlay)==356);
 static HANDLE file;
 static Channel *channel;
 static std::mutex guard;
@@ -127,8 +130,18 @@ static void destroyed(Runtime *rt){
 }
 static void presetChanged(Runtime *rt,const char *){invalidate(rt);}
 static void present(Runtime *rt){
-    std::lock_guard lock(guard);
+    std::unique_lock lock(guard);
     auto &c=*channel;
+    if(!privateHost && c.openOverlay==1 && c.window && c.window==reinterpret_cast<UINT64>(rt->get_hwnd()) &&
+       rt->get_device()->get_api()==reshade::api::device_api::d3d11 && InterlockedCompareExchange(&c.openOverlay,0,1)==1){
+        // open_overlay can invoke other add-ons. Don't hold our FX lock across it.
+        const bool fresh=GetTickCount64()-c.heartbeat<1500;
+        lock.unlock();
+        const bool opened=fresh && rt->open_overlay(true,reshade::api::input_source::mouse);
+        lock.lock();
+        if(channel!=&c)return;
+        InterlockedCompareExchange(&c.openOverlay,opened?2:-1,0);
+    }
     applyMaster(rt,c);
     if(owner && owner!=rt)return;
     const LONG seq=InterlockedCompareExchange(&c.seq,0,0);
@@ -179,6 +192,8 @@ __declspec(dllexport) bool AddonInit(HMODULE self, HMODULE){
     auto route=reinterpret_cast<const volatile LONG*>(GetProcAddress(GetModuleHandleW(L"dxgi.dll"),"SodiumLightRoute"));
     privateHost=route && *route==1 && GetModuleHandleW(L"SodiumLightApi.dll");
     channel->masterVersion=privateHost?1:0;
+    channel->overlayVersion=privateHost?0:1;
+    channel->openOverlay=0;
     channel->reserved=0x31475846; // FXG1
     channel->magic=0x584C5753;
     if(!privateHost){

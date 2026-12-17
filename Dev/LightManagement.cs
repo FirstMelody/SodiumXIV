@@ -52,7 +52,7 @@ internal sealed partial class LightwardenSetup
     static bool Preview(string name,string hash)=>name switch{
         "dxgi.dll"=>hash=="2968C7885BA8DB36DECCDA81DABEB7F1FA50B1A0D3836A463C688AD9961DA9BD",
         "SodiumLightApi.dll"=>hash=="B33383A847884307B728D6076858C753003A2CBB74B80660A6EFCE5EAF516F45",
-        Controller=>hash is PreviousControl or "65EC6B11FFDC012BF54ABEA4A00603430AEBA8787212D3EC4CCD9C6B2B714399",
+        Controller=>PreviousControl(hash),
         _=>false
     };
     IEnumerable<string> LegacyFiles(){
@@ -83,11 +83,13 @@ internal sealed partial class LightwardenSetup
             queue(game,NextBackup(),action);
             return;
         }
-        if(action=="configure"){
+        if(action is "configure" or "addons"){
             var status=Inspect();
-            if(status.Mode!=Host.ReShade||status.Block!=""||status.Configured)throw new IOException("请重新检查 ReShade 状态");
-            CheckPath(game,Ini(Host.ReShade));
-            queue(game,NextBackup(),action);
+            bool allowed=action=="addons"?status.CanRepairAddons:status.Mode==Host.ReShade&&status.AddonHint=="";
+            if(!allowed||status.Block!=""||status.Configured)
+                throw new IOException("请重新检查光照配置");
+            CheckPath(game,Ini(status.Mode));
+            queue(game,NextBackup(),action=="configure"?"settings":status.Mode==Host.SodiumLight?"sodium":"configure");
             return;
         }
         if(action=="pause"||action=="adopt"){

@@ -159,8 +159,10 @@ public sealed partial class Plugin
             EditLook();
             lightPoll=0;
         }
-        if(hint!="")ImGui.TextWrapped(hint);
-        else if(enabled)ImGui.TextWrapped(lightMessage);
+        if(status is not {AddonHint.Length:>0}||LwBlock!=""){
+            if(hint!="")ImGui.TextWrapped(hint);
+            else if(enabled)ImGui.TextWrapped(lightMessage);
+        }
         if(!look.Enabled)return;
         if(lightLink==null)ImGui.TextDisabled("当前未生效，可先编辑预设。");
 

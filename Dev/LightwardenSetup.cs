@@ -41,22 +41,25 @@ internal sealed partial class LightwardenSetup(string game,string sodium,bool us
     static readonly string[] OtherHosts=["d3d11.dll","ReShade64.dll","GShade64.dll","GShade.ini","d3d9.dll","dinput8.dll"];
     static readonly string[] Proxies=[..OtherHosts,..HostFiles,"SodiumLight.log"];
     internal const string Controller="SodiumLightControl.addon64";
-    internal const string PreviousControl="4B8FDCC363FE439025D8CA3D8D6AC3EAEEF75385B24998EA56C2DAD5420E0D65";
+    const string LegacyControl="4B8FDCC363FE439025D8CA3D8D6AC3EAEEF75385B24998EA56C2DAD5420E0D65";
+    const string GroupsControl="65EC6B11FFDC012BF54ABEA4A00603430AEBA8787212D3EC4CCD9C6B2B714399";
+    static bool PreviousControl(string hash)=>hash is LegacyControl or GroupsControl;
     static readonly bool Bundled=typeof(LightwardenSetup).Assembly.GetManifestResourceInfo("SodiumLight.zip")!=null;
     static readonly string Payload=Bundled?"SodiumLight.zip":"SodiumLight.Controls.zip";
     internal bool BuiltIn {get;}=useControls&&typeof(LightwardenSetup).Assembly.GetManifestResourceInfo(Payload)!=null;
-    internal void StageController(Action<string,string,string> queue){
+    internal void StageController(Action<string,string,string,string> queue){
         using var guard=LockChanges();
         var current=Path.Combine(game,Controller);
         CheckPath(game,current);
-        if(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(current)))!=PreviousControl)
+        var oldHash=LightInventory.Hash(current);
+        if(!PreviousControl(oldHash)||oldHash==EmbeddedHashes.Value[Controller])
             throw new IOException("控制组件版本未知，已保留原文件");
         var backup=Directory.CreateDirectory(Path.Combine(Backups,DateTime.Now.ToString("yyyyMMdd-HHmmss-ffff"))).FullName;
         var next=Path.Combine(backup,"controller.new");
         using var stream=typeof(LightwardenSetup).Assembly.GetManifestResourceStream(Payload)!;
         using var zip=new ZipArchive(stream);
         zip.GetEntry(Controller)!.ExtractToFile(next);
-        queue(game,backup,Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(next))));
+        queue(game,backup,oldHash,LightInventory.Hash(next));
     }
     internal void AddControls(){
         if(!BuiltIn)throw new InvalidOperationException("缺少内置控制组件");
@@ -167,17 +170,20 @@ internal sealed partial class LightwardenSetup(string game,string sodium,bool us
     }
 
     internal sealed record Status(int Files,bool Standard,bool Configured,string Block,string Warning,Host Mode,LightwardenHost Live,bool MissingControls){
+        internal string AddonHint {get;init;}="";
         internal bool IncompleteHost {get;init;}
         internal string Invalid {get;init;}="";
         internal bool OldController {get;init;}
         internal bool InstalledThisSession {get;init;}
         internal bool CanAddControls=>Invalid==""&&MissingControls&&Files==Resources.Length&&Standard&&Mode!=Host.OfferSodiumLight;
         internal bool Installed=>!IncompleteHost&&Invalid==""&&!MissingControls&&Files==Resources.Length&&Standard&&Mode!=Host.OfferSodiumLight;
+        internal bool CanRepairAddons=>Installed&&AddonHint!=""&&Block=="";
         internal bool Complete=>Installed&&Configured&&Block==""&&Warning=="";
         internal string Guidance(bool pending,bool unloaded){
             if(Block!="")return Block;
             if(CanAddControls&&(Configured||pending))return "请先补齐控制组件";
             if(pending)return "请完整退出游戏后重启";
+            if(AddonHint!="")return AddonHint;
             if(!Complete)return "请安装或修复组件";
             if(!unloaded)return "";
             if(InstalledThisSession)return "请完整退出游戏后重启";
@@ -194,21 +200,18 @@ internal sealed partial class LightwardenSetup(string game,string sodium,bool us
         var path=Ini(mode);
         var ini=File.Exists(path)?Read(path):"";
         var configured=ini.Length>0&&ReShadeSettings.ReShade(ini)==ini;
-        var conflict=Directory.EnumerateFiles(game).Select(Path.GetFileName).FirstOrDefault(name=>
-            name!=null&&(name.EndsWith(".addon64",StringComparison.OrdinalIgnoreCase)||name.EndsWith(".addon",StringComparison.OrdinalIgnoreCase))&&
-            (name.Contains("EffectShaderToggler",StringComparison.OrdinalIgnoreCase)||name.StartsWith("REST.",StringComparison.OrdinalIgnoreCase)||
-             name.Contains("BetterShadows",StringComparison.OrdinalIgnoreCase)||name.Contains("KeepUI",StringComparison.OrdinalIgnoreCase)||
-             LightInventory.Reno.Contains(name,StringComparer.OrdinalIgnoreCase)||name.Contains("renodx-dlss5",StringComparison.OrdinalIgnoreCase)));
-        if(conflict!=null)block=$"请先停用冲突组件 {conflict} 并重启游戏";
-        else if(collision!="")block=collision;
+        string hint="";
+        if(collision!="")block=collision;
         else if(mode==Host.SodiumLight&&((!configured&&!CanRestoreHostFile("SodiumLight.ini"))||
             (!File.Exists(Path.Combine(game,"SodiumLightPreset.ini"))&&!CanRestoreHostFile("SodiumLightPreset.ini"))))
             block="专用宿主的预设或深度配置不完整，请退出游戏后恢复 SodiumLight 配置";
         else if(mode==Host.ReShade&&ini.Length==0)block=live.External!=""?"外部宿主已加载，未找到游戏目录的 ReShade.ini，请检查其配置路径":"请先安装并启动支持完整附加组件的 ReShade";
-        else if(ini.Split('\n').Any(line=>line.TrimStart().StartsWith("DisabledAddons=",StringComparison.OrdinalIgnoreCase)&&
-            (line.Contains("Generic Depth",StringComparison.OrdinalIgnoreCase)||line.Contains("Lightwarden",StringComparison.OrdinalIgnoreCase)||
-             (BuiltIn&&line.Contains("SodiumXIV Light Controls",StringComparison.OrdinalIgnoreCase)))))
-            block="请在 ReShade 中启用 Generic Depth、Lightwarden 和已安装的 SodiumXIV Light Controls";
+        else if(ini.Length>0){
+            try{
+                hint=ReShadeAddons.Check(game,ini,mode!=Host.ReShade,BuiltIn||File.Exists(Path.Combine(game,Controller))).Hint;
+                configured&=hint=="";
+            }catch(InvalidDataException e){block=e.Message;}
+        }
         if(Directory.Exists(Managed)){
             foreach(var dir in Directory.EnumerateDirectories(Managed)){
                 if(!File.Exists(Path.Combine(dir,"Lightwarden.dll")))continue;
@@ -218,11 +221,13 @@ internal sealed partial class LightwardenSetup(string game,string sodium,bool us
         }
         if(!BuiltIn&&File.Exists(Profile))LightwardenConfig.Profile(Read(Profile),out warning);
         var controller=Path.Combine(game,Controller);
+        var controlHash=BuiltIn&&File.Exists(controller)?CachedHash(controller):"";
         return new(files,File.Exists(Standard),configured,block,warning,mode,live,BuiltIn&&!File.Exists(controller)){
+            AddonHint=hint,
             IncompleteHost=mode==Host.SodiumLight&&HostFiles.Any(name=>name!="SodiumLight-Notices.txt"&&!File.Exists(Path.Combine(game,name))),
             Invalid=Integrity(mode),
-            OldController=BuiltIn&&Bundled&&File.Exists(controller)&&new FileInfo(controller).Length==162816&&
-                Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(controller)))==PreviousControl,
+            OldController=(controlHash==LegacyControl||mode==Host.ReShade&&controlHash==GroupsControl)&&
+                controlHash!=EmbeddedHashes.Value[Controller],
             InstalledThisSession=BuiltIn&&(File.GetCreationTimeUtc(controller)>=Started||
                 File.GetCreationTimeUtc(Path.Combine(game,"Lightwarden.addon64"))>=Started)
         };
@@ -404,7 +409,7 @@ internal sealed partial class LightwardenSetup(string game,string sodium,bool us
             if(pluginMoved)foreach(var name in PluginFiles)inventory.Track(LightInventory.Plugin+name,true);
             foreach(var change in restored)inventory.Changed(LightInventory.Profile,File.ReadAllBytes(change.copy));
             inventory.Save();
-            if(approved==Host.ReShade&&!current.Configured){
+            if((approved==Host.ReShade&&!current.Configured)||current.AddonHint!=""){
                 try{configure(game,backup);}
                 catch{prior.Save();throw;}
             }

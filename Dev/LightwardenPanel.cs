@@ -50,7 +50,10 @@ public sealed partial class Plugin
         panelEnabled=null;
         setUserOnly=null;
         if(master!=null){
-            if(externalPanel)master.Write(320,0);
+            if(externalPanel){
+                master.Write(320,0);
+                if(master.Capacity>=360&&master.ReadInt32(352)==1)master.Write(356,0);
+            }
             master.Write(56,0);
             master.Dispose();
             master=null;
@@ -113,6 +116,10 @@ public sealed partial class Plugin
     }
     private void DrawEffectGroups(){
         if(master==null)return;
+        if(master.Capacity>=360&&master.ReadInt32(352)==1){
+            if(ImGui.Button("打开 ReShade 面板"))master.Write(356,1);
+            if(master.ReadInt32(356)==-1){ImGui.SameLine();ImGui.TextDisabled("未能打开 ReShade 面板");}
+        }
         int selected=panelEnabled?.Invoke()==true?mix-1:1;
         if(Segments("reshadeMix",["仅 LW","仅用户滤镜","叠加"],ref selected)){
             mix=selected+1;
@@ -131,6 +138,11 @@ public sealed partial class Plugin
         }
     }
     private void DrawLightingTab(){
+        if(lwStatus is {AddonHint.Length:>0}&&LwBlock==""){
+            DrawAddonRepair();
+            if(lwProgress.StartsWith("未完成"))ImGui.TextWrapped(lwProgress);
+            if(lwResult.Contains("失败"))ImGui.TextWrapped(lwResult);
+        }
         if(lwLoaded){DrawLightLook(lwStatus);return;}
         if(panelDraw!=null){
             panelDrawn=panelVisible=true;

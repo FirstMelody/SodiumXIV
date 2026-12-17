@@ -4,8 +4,7 @@ using System.IO;
 
 namespace FramePerfect;
 
-// ReShade writes its cached settings during shutdown. Only merge the five
-// approved keys into the final file after the initiating process is gone.
+// ReShade flushes its cached settings on shutdown. Re-read the final INI.
 internal static class Program
 {
     private static int Main(string[] args){
@@ -33,6 +32,11 @@ internal static class Program
                     case "remove":result=inventory.Remove(backup);break;
                     case "pause":inventory.ToggleReno(true);result="RenoDX 已停用";break;
                     case "resume":inventory.ToggleReno(false);result="RenoDX 已恢复";break;
+                    case "sodium":
+                    case "settings":
+                        ReShadeSettings.Apply(args[2],backup,args[4]=="sodium",args[4]=="settings");
+                        result="已修复光照配置";
+                        break;
                     default:throw new IOException("未知操作");
                 }
                 File.WriteAllText(log,result);

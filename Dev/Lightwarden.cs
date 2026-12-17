@@ -40,7 +40,7 @@ public sealed partial class Plugin
         return "";
     }
     private long lwNext;
-    private string LwReport()=>$"Lightwarden · {lwStatus} · {lightMessage} · 卫月端 {lwVersion??"未检测到"} · {LwBlock} {lwStatus?.Warning} {lwError} {lwLive} {lwConflict} {lwResult} · ReShade 帧中特效底图刷新 {fg?.MidframeCopies??0}";
+    private string LwReport()=>$"Lightwarden · {lwStatus} · {lightMessage} · 卫月端 {lwVersion??"未检测到"} · {LwBlock} {lwStatus?.AddonHint} {lwStatus?.Warning} {lwError} {lwLive} {lwConflict} {lwResult} · ReShade 帧中特效底图刷新 {fg?.MidframeCopies??0}";
 
     private void ScanLightwarden(){
         try{
@@ -91,8 +91,8 @@ public sealed partial class Plugin
         }catch(Exception){return "已加载，状态暂不可用";}
     }
 
-    private static void QueueReShadeSetup(string game,string backup)=>QueueReShadeSetup(game,backup,null);
-    private static void QueueReShadeSetup(string game,string backup,string? controlHash){
+    private static void QueueReShadeSetup(string game,string backup,string action)=>QueueReShadeSetup(game,backup,action,null);
+    private static void QueueReShadeSetup(string game,string backup,string action,string? newHash){
         using var resource=typeof(Plugin).Assembly.GetManifestResourceStream("SodiumReShadeSetup.exe")
             ??throw new IOException("找不到 ReShade 配置助手");
         Directory.CreateDirectory(backup);
@@ -103,11 +103,8 @@ public sealed partial class Plugin
             UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,WorkingDirectory=backup,
             ArgumentList={current.Id.ToString(),current.StartTime.ToUniversalTime().Ticks.ToString(),game,backup}
         };
-        if(controlHash is "remove" or "pause" or "resume")start.ArgumentList.Add(controlHash);
-        else if(controlHash!=null&&controlHash!="configure"){
-            start.ArgumentList.Add(LightwardenSetup.PreviousControl);
-            start.ArgumentList.Add(controlHash);
-        }
+        if(action!="configure")start.ArgumentList.Add(action);
+        if(newHash!=null)start.ArgumentList.Add(newHash);
         using var helper=System.Diagnostics.Process.Start(start)??throw new IOException("无法启动配置助手");
         var ready=helper.StandardOutput.ReadLineAsync();
         if(!ready.Wait(TimeSpan.FromSeconds(10))||ready.Result!="ready"){
@@ -129,7 +126,8 @@ public sealed partial class Plugin
             try{
                 using var http=DllUpdater.CreateClient();
                 http.DefaultRequestHeaders.Accept.Clear();
-                await lwSetup.Install(http,known,()=>lwLoaded,s=>lwProgress=s,QueueReShadeSetup,token,approved);
+                await lwSetup.Install(http,known,()=>lwLoaded,s=>lwProgress=s,
+                    (game,backup)=>QueueReShadeSetup(game,backup,approved==LightwardenSetup.Host.ReShade?"configure":"sodium"),token,approved);
                 if(lwSetup.BuiltIn)Interlocked.Exchange(ref lightInstalled,1);
                 lwProgress=lwSetup.BuiltIn?"":approved!=LightwardenSetup.Host.ReShade
                     ?"请重启游戏，在卫月中启用 Lightwarden，输入 /lightwarden 加载官方预设。"
@@ -140,19 +138,40 @@ public sealed partial class Plugin
         });
     }
 
+    private void DrawAddonRepair(){
+        if(lwStatus is not {AddonHint.Length:>0} status||LwBlock!="")return;
+        if(lwResult=="等待退出"){ImGui.TextColored(Warn,"退出游戏后修复 · 请重启游戏");return;}
+        ImGui.TextWrapped(status.AddonHint);
+        if(lwRunning||!status.CanRepairAddons)return;
+        if(ImGui.Button("一键修复附加组件")){
+            lwRunning=true;
+            lwProgress="";
+            lwConfirm=null;
+            _=Task.Run(()=>{
+                try{
+                    lwSetup.Manage("addons",QueueReShadeSetup);
+                    lwResult="等待退出";
+                }catch(Exception ex){lwProgress="未完成 · "+ex.Message;}
+                finally{scanRequested=true;lwRunning=false;}
+            });
+        }
+        ImGui.SameLine();
+        ImGui.TextDisabled("需重启游戏");
+    }
+
     private void DrawManagement(){
         if(lwManagement is not {} m)return;
         if(m.Registered)ImGui.TextDisabled($"托管 {m.Created} · 复用 {m.Borrowed}"+(m.Paused?" · RenoDX 已停用":""));
         if(m.Drift!="")ImGui.TextColored(Warn,m.Drift);
         if(lwStatus is {Invalid.Length:>0} st)ImGui.TextColored(Warn,"校验不符 · "+Path.GetFileName(st.Invalid));
         if(lwRunning)return;
-        if(lwResult=="等待退出"){ImGui.TextColored(Warn,"等待退出游戏");return;}
+        if(lwResult=="等待退出"){ImGui.TextColored(Warn,"等待退出 · 请重启游戏");return;}
         if(lwResult.StartsWith("已解除管理")||lwResult.StartsWith("RenoDX"))ImGui.TextDisabled(lwResult);
         void Button(string key,string text){
             if(ImGui.Button(text))lwAction=key;
         }
         if(m.HasReShade||m.Reno||lwStatus is {Files:>0})Button("adopt",m.Registered?"登记新增组件":"接管已有组件");
-        if(m.HasReShade&&lwStatus is {Mode:LightwardenSetup.Host.ReShade,Configured:false,Block:""})
+        if(m.HasReShade&&lwStatus is {Mode:LightwardenSetup.Host.ReShade,Configured:false,Block:"",AddonHint:""})
             Button("configure","配置 ReShade");
         if(m.Repairable!="")Button("repair","备份并修复资源");
         if(m.Legacy)Button("legacy","迁移旧版 SodiumLight");
@@ -206,6 +225,7 @@ public sealed partial class Plugin
         var status=lwStatus;
         DrawManagement();
         if(lwAction!=null||lwResult=="等待退出")return;
+        DrawAddonRepair();
         if(lwSetup.BuiltIn){
             if(!lwRunning&&status is {CanAddControls:true}&&(status.Configured||lwResult=="等待退出")&&LwBlock==""&&lwError==""){
                 if(Primary("补装控制组件",19)){
@@ -256,7 +276,8 @@ public sealed partial class Plugin
                     quality.Save();
                 }
             }
-            if(status is {Invalid:""}&&(!status.OldController||!status.Complete)&&LwBlock==""&&lwError==""&&(!lwLoaded||status.Warning=="")&&lwResult!="等待退出"){
+            if(status is {Invalid:""}&&(!status.CanRepairAddons||status.Warning!="")&&
+                (!status.OldController||!status.Complete)&&LwBlock==""&&lwError==""&&(!lwLoaded||status.Warning=="")&&lwResult!="等待退出"){
                 bool offer=status.Mode==LightwardenSetup.Host.OfferSodiumLight;
                 if(lwConfirm!=status.Mode){
                     if(Primary(lwSetup.BuiltIn?(offer?"安装内置光照和 SodiumLight":"安装或修复光照"):offer?"安装 SodiumLight 和原版 Lightwarden":$"安装或修复兼容配置 · {LightwardenSetup.Version}",20))lwConfirm=status.Mode;
@@ -271,7 +292,7 @@ public sealed partial class Plugin
         }
         if(lwProgress.Length!=0)ImGui.TextWrapped(lwProgress);
         if(lwResult.Contains("失败")||lwResult.Contains("未完成"))ImGui.TextWrapped(lwResult);
-        if(LwBlock==""&&lwSetup.BuiltIn&&status!=null&&(LightInstalled||lwResult=="等待退出")){
+        if(LwBlock==""&&lwSetup.BuiltIn&&status is {AddonHint:""}&&(LightInstalled||lwResult=="等待退出")){
             var hint=status.Guidance(lwResult=="等待退出",NrModule("Lightwarden.addon64")==0||NrModule(LightwardenSetup.Controller)==0);
             if(hint!="")ImGui.TextWrapped(lwResult=="等待退出"?"等待重启游戏":hint);
         }
