@@ -112,7 +112,7 @@ internal static class NrLabels
         Add("NRSourceEncoding","输入色彩编码");
         group="亮度与归一化";
         Add("NRDiffuseWhiteNits","漫反射白点（尼特）");
-        Add("NRDisplayPedestal","显示黑电平基准");
+        Add("NRDisplayPedestal","HDR 暗部偏移修正");
         Add("NRLinearUnitNits","线性单位亮度（尼特）");
         Add("NRNormAttackStops","增亮响应（档）");
         Add("NRNormCutAware","检测镜头切换");
@@ -120,8 +120,8 @@ internal static class NrLabels
         Add("NRNormReleaseStops","回落响应（档）");
         Add("NRNormSlewStops","每步变化上限（档）");
         Add("NRPaperWhiteScale","纸白亮度比例");
-        Add("NRPQCalibration","感知量化校准");
-        Add("NRSdrBlackRestore","标准动态范围黑位恢复");
+        Add("NRPQCalibration","PQ 亮度校准");
+        Add("NRSdrBlackRestore","SDR 黑位恢复");
         group="显示输出";
         Add("NRDirectFinalWrite","直接写入最终画面");
         Add("NRPresentEncoding","输出色彩编码");

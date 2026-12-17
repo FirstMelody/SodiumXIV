@@ -199,6 +199,8 @@ public sealed partial class Plugin
                 "NRTransferMode" or "NRTransferStrength" or "NRColorStrength" or "NRChromaClamp" or
                 "NRStyleHighlightGuard" or "NRNeuralFloorGuard"=>"色彩迁移与保护",
                 "NRCostMeter" or "NRGpuTimers"=>"性能统计",
+                "NRSdrBlackRestore" or "NRDisplayPedestal" or "NRPQCalibration" or
+                "NRDiffuseWhiteNits" or "NRPaperWhiteScale"=>"黑位与亮度",
                 _=>x.Label.Group
             };
             if(group!=next){
@@ -210,14 +212,16 @@ public sealed partial class Plugin
                         -1=>"当前模型不匹配或资源不可用，保留原始权重",
                         1=>"等待首次模型加载",2=>"自定义权重已载入",3=>"权重已修改，等待重载",_=>"当前使用原始权重"});
                 }
+                if(x.Key=="NRSdrBlackRestore")ImGui.TextColored(Subtle,"按 NR 输入格式生效。PQ 校准只影响 PQ 编码的 HDR 输入");
                 if(x.Key=="NRLookMode")ImGui.TextColored(Subtle,"开启风格模式后，下方风格参数生效");
             }
             ImGui.PushID(key);
             try{
                 string[]? choices=x.Key switch {
-                    "NRPass2Style" or "NRPass3Style" or "NRPass4Style"=>["默认","自然","电影"],
+                    "NRStyle" or "NRPass2Style" or "NRPass3Style" or "NRPass4Style"=>["运行库自动","自然","电影"],
                     "NRPreset"=>["默认","预设 1","预设 2","预设 3"],
-                    "NRStyle"=>["默认","自然","电影"],
+                    "NRSdrBlackRestore"=>["自动（近黑区域）","所有区域","平滑过渡","关闭"],
+                    "NRDisplayPedestal"=>["自动","始终开启","平滑自动","关闭"],
                     "NRDetailStability"=>["自动（推荐）","关闭","始终开启"],
                     "NRLookStabilize"=>["关闭","静态","运动"],
                     "NRLookUpsample"=>["自动","边缘感知","经典","边缘感知（区域输入）"],
