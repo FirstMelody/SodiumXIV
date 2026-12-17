@@ -586,7 +586,7 @@ struct Engine {
         requestDual=unified&&!useNv&&!useIntel&&!dualFailed&&
             (choice==1||(choice==0&&!hasLayers&&mode==0));
         uiOpen=uiEnded=uiBgTaken=uiUnsafe=resolved=false;offscreen.Reset();
-        uiAccepted=uiRejected=0;
+        uiAccepted=uiRejected=effectsDepth=0;
         ready=true;return 0;
     }
     ID3D11Texture2D* sceneSource{}; // only used for identity checks
@@ -842,11 +842,16 @@ struct Engine {
         uiState=uiFallback?uiWhy:mode==0?6:1;
         return !uiFallback;
     }
+    // Mid-frame ReShade groups (e.g. Lightwarden) may blend fullscreen
+    // triangles into the scene. Do not replay those as game HUD draws.
+    unsigned effectsDepth{};
+    std::atomic<UINT64> effectCopies{};
     void afterLateEffects(ID3D11View* view){
         if(!sceneSource||!view||uiAccepted)return;
         ComPtr<ID3D11Resource> res;view->GetResource(&res);
         if(res.Get()!=sceneSource)return;
         ctx->CopyResource(offscreen?hud.pre.Get():sceneDestination(),res.Get());
+        effectCopies.fetch_add(1,std::memory_order_relaxed);
     }
     ID3D11Texture2D* sceneDestination()const{return sceneInMask?compositor.maskFx.scene.Get():input[5].image.Get();}
     int differenceScene(ID3D11Resource* source){
@@ -1658,21 +1663,29 @@ struct Engine {
     }
 };
 static thread_local bool replaying{};
+static void onEarlyEffects(void* runtime){
+    if(replaying||!runtime)return;
+    std::unique_lock fx(fxLock,std::try_to_lock);
+    if(fx&&fxEngine&&runtime==fxEngine->runtime&&GetCurrentThreadId()==fxEngine->renderThread)
+        ++fxEngine->effectsDepth;
+}
 static void onLateEffects(void* runtime,UINT64 rtv){
-    if(replaying||!rtv)return;
+    if(replaying)return;
     std::unique_lock fx(fxLock,std::try_to_lock);
     if(fx&&fxEngine&&runtime==fxEngine->runtime&&GetCurrentThreadId()==fxEngine->renderThread){
+        if(fxEngine->effectsDepth&&--fxEngine->effectsDepth)return;
+        if(!rtv)return;
         replaying=true;
         fxEngine->afterLateEffects(reinterpret_cast<ID3D11View*>(rtv));
         replaying=false;
     }
 }
-static const bool lateEffectsHooked=(layers::lateEffects=&onLateEffects,true);
+static const bool lateEffectsHooked=(layers::earlyEffects=&onEarlyEffects,layers::lateEffects=&onLateEffects,true);
 static bool onDraw(void* cmd,int indexed,UINT count,UINT instances,UINT first,INT offset,UINT firstInst){
     const DWORD owner=g_uiPhase.load(std::memory_order_relaxed);
     if(!owner||owner!=GetCurrentThreadId()||replaying||!cmd)return false;
     std::unique_lock fx(fxLock,std::try_to_lock);
-    if(!fx||!fxEngine||fxEngine->renderThread!=owner||cmd!=fxEngine->commands)return false;
+    if(!fx||!fxEngine||fxEngine->renderThread!=owner||cmd!=fxEngine->commands||fxEngine->effectsDepth)return false;
     // reshade::api::api_object::get_native() is the first virtual function.
     auto native=(*reinterpret_cast<UINT64(***)(void*)>(cmd))[0](cmd);
     auto c=reinterpret_cast<ID3D11DeviceContext*>(native);
@@ -1758,6 +1771,7 @@ API unsigned detail(Engine* e){return e?e->error.load():0;}
 API void uiSetMode(int mode){g_uiMode=mode<0||mode>2?0:mode;}
 API void fsrUiMode(int mode){g_fsrUi=mode<0||mode>3?0:mode;}
 API int uiStatus(Engine* e){return e?e->uiState.load():-1;}
+API UINT64 effectCopies(Engine* engine){return engine?engine->effectCopies.load():0;}
 API UINT64 uiSamples(Engine* engine){return engine?engine->sampleStats.load():0;}
 // Called by the plugin right before it frees this library.
 API void detachLayers(){layers::detach();}

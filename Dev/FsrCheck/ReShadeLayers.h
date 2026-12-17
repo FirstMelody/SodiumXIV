@@ -13,9 +13,11 @@ struct Frame {
     }
 };
 inline thread_local Frame current;
+inline void (*earlyEffects)(void* runtime)=nullptr;
 inline void beginEffects(void* runtime,void* cmd,UINT64,UINT64){
     auto& s=current;
-    if(!s.back||s.runtime)return;
+    if(!s.back){if(earlyEffects)earlyEffects(runtime);return;}
+    if(s.runtime)return;
     s.runtime=runtime;s.commands=cmd;
     if(s.before)s.context->CopyResource(s.before.Get(),s.back.Get());
 }

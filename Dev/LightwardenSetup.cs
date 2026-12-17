@@ -1,0 +1,225 @@
+﻿using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace FramePerfect;
+
+// Keep the two upstream archives paired. Never patch, overwrite or redistribute a vendor binary.
+internal sealed class LightwardenSetup(string game,string sodium)
+{
+    internal const string Version="1.208.4";
+    internal const string Repo="https://raw.githubusercontent.com/hbyunjoe/FFXIV-Lightwarden/main/repo.json";
+    const string Release="https://github.com/hbyunjoe/FFXIV-Lightwarden/releases/download/v"+Version+"/";
+    const string ShaderDir="reshade-shaders/Shaders/", TextureDir="reshade-shaders/Textures/";
+    static readonly string[] Effects=["Bloom","Diffusion","DoF","Finish","Grade","Halation","Lens","LensFlare","Light","MotionBlur","Tonemap"];
+    static readonly string[] Resources=["Lightwarden.addon64",TextureDir+"Lightwarden_LUT.png",TextureDir+"Lightwarden_LensDirt.png",
+        ..Effects.Select(name=>ShaderDir+"Lightwarden_"+name+".fx")];
+    static readonly string[] PluginFiles=["Lightwarden.dll","Lightwarden.deps.json","Lightwarden.json","LICENSE.txt","NOTICE.txt"];
+    internal sealed record Package(string Url,int Size,string Hash);
+    internal static readonly Package Render=new(Release+"Lightwarden-"+Version+".zip",45762746,"7F154AC2F76BD31B734D105FCCE148C2F17421E0A66CAF27CEB811BD0A360635");
+    internal static readonly Package Plugin=new(Release+"latest.zip",770967,"372B97C8A513209ADBAF7FCDF0DF22645164C7B6EA107B0DF89E7A621A3A6B27");
+    internal static readonly Package Header=new("https://raw.githubusercontent.com/crosire/reshade-shaders/fd0022170615ce0d8162d219bff07232fa6dd84f/Shaders/ReShade.fxh",4250,"6DABFBBAF968C3871905D2EA17F96572FF7B1CEC01310B5D0E5252B66B30174F");
+
+    string Ini=>Path.Combine(game,"ReShade.ini");
+    string Standard=>Path.Combine(game,ShaderDir+"ReShade.fxh");
+    string Configs=>Directory.GetParent(sodium)!.FullName;
+    string Profile=>Path.Combine(Configs,"Lightwarden.json");
+    string Installed=>Path.Combine(Directory.GetParent(Configs)!.FullName,"installedPlugins");
+    string Managed=>Path.Combine(Installed,"Lightwarden");
+    internal string Backups=>Path.Combine(sodium,"LightwardenBackup");
+    internal string LastResult(){
+        if(!Directory.Exists(Backups))return "";
+        var last=Directory.EnumerateDirectories(Backups).OrderDescending(StringComparer.Ordinal)
+            .Select(d=>Path.Combine(d,"setup.log")).FirstOrDefault(File.Exists);
+        if(last==null||new FileInfo(last).Length>2048)return "";
+        var result=Read(last);
+        return result=="等待退出"&&!File.Exists(Path.Combine(Backups,"pending.lock"))?"上次配置未完成，请重试":result;
+    }
+    static readonly UTF8Encoding Utf8=new(false,true);
+    static string Read(string file)=>Utf8.GetString(File.ReadAllBytes(file)).TrimStart('\uFEFF');
+    static bool IsLink(string path)=>(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0;
+    static void CheckPath(string root,string path)
+    {
+        var relative=Path.GetRelativePath(root,path);
+        if(Path.IsPathRooted(relative)||relative.StartsWith(".."))throw new IOException("目标超出安装目录");
+        foreach(var part in relative.Split(Path.DirectorySeparatorChar)){
+            root=Path.Combine(root,part);
+            if(new FileInfo(root).LinkTarget!=null||((Directory.Exists(root)||File.Exists(root))&&IsLink(root)))
+                throw new IOException($"不会通过链接写入 {part}");
+        }
+    }
+
+    internal sealed record Status(int Files,bool Standard,bool Configured,string Block,string Warning){
+        internal bool Complete=>Files==Resources.Length&&Standard&&Configured&&Block==""&&Warning=="";
+        public override string ToString()=>$"资源 {Files}/{Resources.Length} · ReShade.fxh {(Standard?"已安装":"缺失")} · 深度与路径 {(Configured?"已配置":"待配置")}";
+    }
+
+    internal Status Inspect(){
+        int files=Resources.Count(name=>File.Exists(Path.Combine(game,name)));
+        string block="",warning="";
+        var ini=File.Exists(Ini)?Read(Ini):"";
+        var conflict=Directory.EnumerateFiles(game).Select(Path.GetFileName).FirstOrDefault(name=>
+            name!=null&&(name.EndsWith(".addon64",StringComparison.OrdinalIgnoreCase)||name.EndsWith(".addon",StringComparison.OrdinalIgnoreCase))&&
+            (name.Contains("EffectShaderToggler",StringComparison.OrdinalIgnoreCase)||name.StartsWith("REST.",StringComparison.OrdinalIgnoreCase)||
+             name.Contains("BetterShadows",StringComparison.OrdinalIgnoreCase)||name.Contains("KeepUI",StringComparison.OrdinalIgnoreCase)||
+             name.Contains("renodx-dlss5",StringComparison.OrdinalIgnoreCase)));
+        if(conflict!=null)block=$"请先停用冲突组件 {conflict} 并重启游戏";
+        else if(ini.Length==0)block="请先安装并启动支持完整附加组件的 ReShade";
+        else if(ini.Split('\n').Any(line=>line.TrimStart().StartsWith("DisabledAddons=",StringComparison.OrdinalIgnoreCase)&&
+            (line.Contains("Generic Depth",StringComparison.OrdinalIgnoreCase)||line.Contains("Lightwarden",StringComparison.OrdinalIgnoreCase))))
+            block="请在 ReShade 中启用 Generic Depth 和 Lightwarden";
+        if(Directory.Exists(Managed)){
+            foreach(var dir in Directory.EnumerateDirectories(Managed)){
+                if(!File.Exists(Path.Combine(dir,"Lightwarden.dll")))continue;
+                var v=Path.GetFileName(dir);
+                if(v!=Version&&v!=Version+".0")block=$"存在卫月端 {v}，已保留原版。请使用匹配版本的渲染包。";
+            }
+        }
+        if(File.Exists(Profile))LightwardenConfig.Profile(Read(Profile),out warning);
+        return new(files,File.Exists(Standard),ini.Length>0&&ReShadeSettings.ReShade(ini)==ini,block,warning);
+    }
+
+    static async Task<byte[]> Fetch(HttpClient http,Package package,CancellationToken ct){
+        using var response=await http.GetAsync(package.Url,HttpCompletionOption.ResponseHeadersRead,ct);
+        response.EnsureSuccessStatusCode();
+        if(response.Content.Headers.ContentLength is long size&&size!=package.Size)throw new InvalidDataException("下载长度不符");
+        using var stream=await response.Content.ReadAsStreamAsync(ct);
+        var bytes=new byte[package.Size];
+        await stream.ReadExactlyAsync(bytes,ct);
+        if(await stream.ReadAsync(new byte[1],ct)!=0||Convert.ToHexString(SHA256.HashData(bytes))!=package.Hash)
+            throw new InvalidDataException("官方文件 SHA-256 校验失败");
+        return bytes;
+    }
+
+    static async Task Unpack(HttpClient http,Package package,string prefix,string[] names,string stage,CancellationToken ct){
+        using var zip=new ZipArchive(new MemoryStream(await Fetch(http,package,ct)));
+        foreach(var name in names){
+            ct.ThrowIfCancellationRequested();
+            var entry=zip.GetEntry(prefix+name)??throw new InvalidDataException("缺少 "+name);
+            var target=Path.Combine(stage,name);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            entry.ExtractToFile(target);
+        }
+    }
+
+    internal async Task Install(HttpClient http,bool knownPlugin,Func<bool> loaded,Action<string> progress,Action<string,string> configure,CancellationToken cancellation)
+    {
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromMinutes(10));
+        var ct=timeout.Token;
+        using var guard=new FileStream(Path.Combine(sodium,"lightwarden.lock"),FileMode.OpenOrCreate,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
+        if(!File.Exists(Path.Combine(game,"ffxiv_dx11.exe")))throw new IOException("未找到游戏目录");
+        if(Directory.Exists(Backups)){
+            try{
+                using var pending=new FileStream(Path.Combine(Backups,"pending.lock"),FileMode.OpenOrCreate,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
+            }catch(IOException){throw new IOException("已安排配置，请退出游戏后再启动");}
+        }
+        var status=Inspect();
+        if(status.Block!="")throw new InvalidOperationException(status.Block);
+        if(status.Warning!=""&&loaded())throw new IOException("请先在卫月中停用 Lightwarden，再应用兼容配置");
+        bool installPlugin=!knownPlugin&&(!Directory.Exists(Managed)||!Directory.EnumerateFileSystemEntries(Managed).Any());
+        if(installPlugin&&(!Directory.Exists(Installed)||!Path.GetFileName(Configs).Equals("pluginConfigs",StringComparison.OrdinalIgnoreCase)))
+            throw new IOException("未识别卫月安装目录，请先通过卫月安装 Lightwarden");
+        string stage=Path.Combine(sodium,"lw-"+Guid.NewGuid().ToString("N"));
+        var render=Path.Combine(stage,"resources");
+        var plugin=Path.Combine(stage,"control");
+        bool pluginMoved=false;
+        var created=new List<string>();
+        var restored=new List<(string file,string copy)>();
+        var backup=Path.Combine(Backups,DateTime.Now.ToString("yyyyMMdd-HHmmss-ffff"));
+        void Change(string file,Func<string,string> transform){
+            var old=Read(file);
+            var next=transform(old);
+            if(next==old)return;
+            Directory.CreateDirectory(backup);
+            var copy=Path.Combine(backup,Path.GetFileName(file));
+            var temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try{
+                File.WriteAllText(temp,next,Utf8);
+                if(old!=Read(file))throw new IOException("配置刚刚发生变化，请重试");
+                File.Copy(file,copy);
+                File.Replace(temp,file,null);
+                restored.Add((file,copy));
+            }finally{if(File.Exists(temp))File.Delete(temp);}
+        }
+        try{
+            progress("正在下载并校验官方渲染包…");
+            await Unpack(http,Render,"Lightwarden-"+Version+"/game folder/",Resources,render,ct);
+            var names=Resources.ToList();
+            if(!File.Exists(Standard)){
+                progress("正在补齐 ReShade.fxh…");
+                File.WriteAllBytes(Path.Combine(render,ShaderDir+"ReShade.fxh"),await Fetch(http,Header,ct));
+                names.Add(ShaderDir+"ReShade.fxh");
+            }
+            if(installPlugin){
+                progress("正在校验官方卫月插件…");
+                await Unpack(http,Plugin,"",PluginFiles,plugin,ct);
+                var manifest=Path.Combine(plugin,"Lightwarden.json");
+                var json=JsonNode.Parse(Read(manifest))!.AsObject();
+                json["InstalledFromUrl"]=Repo;
+                json["WorkingPluginId"]=Guid.NewGuid();
+                File.WriteAllText(manifest,json.ToJsonString(),Utf8);
+            }
+            progress("正在检查冲突并备份配置…");
+            ct.ThrowIfCancellationRequested();
+            var current=Inspect();
+            if(current.Block!="")throw new IOException(current.Block);
+            if(current.Warning!=""&&loaded())throw new IOException("请先在卫月中停用 Lightwarden，再应用兼容配置");
+            CheckPath(game,Ini);
+            CheckPath(Configs,Profile);
+            if(installPlugin){
+                CheckPath(Installed,Managed);
+                if((Directory.Exists(Managed)&&Directory.EnumerateFileSystemEntries(Managed).Any())||loaded())
+                    throw new IOException("插件列表发生变化，请刷新");
+            }
+            foreach(var name in names){
+                var dest=Path.Combine(game,name);
+                CheckPath(game,dest);
+                if(!File.Exists(dest))continue;
+                using var a=File.OpenRead(dest);
+                using var b=File.OpenRead(Path.Combine(render,name));
+                if(!SHA256.HashData(a).SequenceEqual(SHA256.HashData(b)))
+                    throw new IOException($"保留现有 {name}，与官方 {Version} 不同，请先统一版本");
+            }
+            ct.ThrowIfCancellationRequested();
+            foreach(var name in names){
+                var dest=Path.Combine(game,name);
+                if(File.Exists(dest))continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                var temp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
+                try{
+                    File.Copy(Path.Combine(render,name),temp);
+                    File.Move(temp,dest);
+                    created.Add(dest);
+                }finally{if(File.Exists(temp))File.Delete(temp);}
+            }
+            if(current.Warning!=""){
+                if(loaded())throw new IOException("请先停用 Lightwarden");
+                Change(Profile,s=>LightwardenConfig.Profile(s,out _));
+            }
+            if(installPlugin){
+                Directory.CreateDirectory(Managed);
+                Directory.Move(plugin,Path.Combine(Managed,Version));
+                pluginMoved=true;
+            }
+            if(!current.Configured)configure(game,backup);
+        }catch(Exception error){
+            var failures=new List<Exception>();
+            if(pluginMoved){
+                try{Directory.Move(Path.Combine(Managed,Version),plugin);}catch(Exception ex){failures.Add(ex);}
+            }
+            foreach(var (file,copy) in restored.AsEnumerable().Reverse()){
+                try{File.Copy(copy,file,true);}catch(Exception ex){failures.Add(ex);}
+            }
+            foreach(var path in created.AsEnumerable().Reverse()){
+                try{File.Delete(path);}catch(Exception ex){failures.Add(ex);}
+            }
+            if(failures.Count!=0)throw new AggregateException("未能完整回滚，请检查备份",failures.Prepend(error));
+            throw;
+        }finally{
+            try{if(Directory.Exists(stage))Directory.Delete(stage,true);}
+            catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+    }
+}

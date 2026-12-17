@@ -755,10 +755,26 @@ int main(int argc,char** argv){
                             float altered[]={.55f,.5f,.45f,1};
                             if(i<120)ctx->ClearRenderTargetView(color.Get(),altered);
                             if(i>=160){
-                                // Shader Toggler finishes on the game target before UI.
+                                // A Lightwarden-style effect before UI must never enter the mask.
+                                const auto prev=e->effectCopies.load();
+                                layers::beginEffects(e->runtime,e->commands,UINT64(color.Get()),0);
+                                if(e->effectsDepth!=1)return 191;
+                                const auto before=e->uiAccepted;
+                                ctx->OMSetRenderTargets(1,color.GetAddressOf(),nullptr);
+                                ctx->OMSetBlendState(hudBlend.Get(),nullptr,~0u);
+                                ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                                ctx->VSSetShader(hudVs.Get(),nullptr,0);
+                                ctx->PSSetShader(hudPs.Get(),nullptr,0);
+                                ctx->Draw(3,0);
+                                ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                                if(e->uiAccepted!=before)return 194;
+                                layers::beginEffects(e->runtime,e->commands,0,0);
+                                layers::finishEffects(e->runtime,e->commands,0,0);
+                                if(e->effectsDepth!=1)return 192;
                                 ctx->ClearRenderTargetView(color.Get(),bg);
                                 layers::finishEffects(e->runtime,e->commands,UINT64(color.Get()),0);
                                 layers::finishEffects(e->runtime,e->commands,UINT64(motion.Get()),0);
+                                if(e->effectsDepth||e->effectCopies.load()!=prev+1)return 193;
                             }
                             D3D11_VIEWPORT vp{float(badge.left),float(badge.top),36,24,0,1};
                             ctx->RSSetViewports(1,&vp);

@@ -75,6 +75,7 @@ public sealed partial class Plugin : IDalamudPlugin
         this.pi = pi;
         this.commands = commands;
         var dir = pi.GetPluginConfigDirectory();
+        lwSetup=new(AppContextGameDir(),dir);
         cache = new(Path.Combine(dir, "DLSS"));
         Directory.CreateDirectory(cache.Root);
         log = new FileLog(dir);
@@ -114,7 +115,7 @@ public sealed partial class Plugin : IDalamudPlugin
             if(dlss?.HooksOk==true)ResumeNrRoute(nrHandoff);
             Refresh();
             mainCommand=commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
-                HelpMessage="打开设置。xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留常驻 Flip，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗，report 导出诊断包。"
+                HelpMessage="打开设置。xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留常驻 Flip，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗，lw 光照兼容，report 导出诊断包。"
             });
             legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
             pi.UiBuilder.OpenMainUi += Toggle;
@@ -171,16 +172,18 @@ public sealed partial class Plugin : IDalamudPlugin
         long now=Environment.TickCount64;
         if(!scanRequested&&now<nextScan)return;
         scanRequested=false;
+        ReadLightwardenPlugin();
         nextScan=now+15000;
         scan=Task.Run(()=>{
             var local=Directory.GetDirectories(cache.Root).Select(p=>Path.GetFileName(p)!)
                 .Where(v=>Version.TryParse(v,out var n)&&n.ToString()==v&&File.Exists(cache.PathFor(v)))
                 .OrderByDescending(v=>Version.Parse(v)).ToArray();
+            ScanLightwarden();
             return new LibrarySnapshot(runtime.Version,runtime.Saved,local,changed?null:Snapshot());
         });
     }
 
-    private void Toggle() { visible = !visible; confirmRestore=false; if (visible&&page==2) Refresh(); }
+    private void Toggle() { visible = !visible; confirmRestore=lwConfirm=false; if (visible&&page==2) Refresh(); }
     private void UpdateTrial(Dalamud.Plugin.Services.IFramework _) { trial.Tick(); UpdateQuality(); }
     private void Draw()
     {
@@ -395,6 +398,7 @@ public sealed partial class Plugin : IDalamudPlugin
         if((fg?.Rtx==true||saved!="")&&ImGui.CollapsingHeader("DLSS 下载、安装与恢复"))DrawDlssLibrary();
         if(error.Length>0)ImGui.TextWrapped(error);
         if(log.Failure is {} failure)ImGui.TextWrapped("日志写入失败 · "+failure);
+        DrawLightwarden();
         DrawRuntimeStatus();
     }
     private void CheckLibraries(bool all=true)

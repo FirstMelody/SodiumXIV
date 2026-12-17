@@ -18,6 +18,7 @@ public sealed partial class Plugin
     private void HandleCommand(string command,string args)
     {
         string action=args.Trim().ToLowerInvariant();
+        if(action is "lw" or "lightwarden"){visible=true;page=2;lwExpand=true;Refresh();return;}
         if(action=="report"){visible=true;page=2;StartReport();return;}
         if(action=="hud"){SetHud(!quality.ShowPerformance);return;}
         if(fg==null){Toggle();return;}

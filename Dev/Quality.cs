@@ -69,8 +69,10 @@ public sealed partial class Plugin
     }
     private CleanWindowCompat? cleanWindow;
     private int checkCapturePlugins=1;
-    private void OnActivePluginsChanged(IActivePluginsChangedEventArgs _) =>
+    private void OnActivePluginsChanged(IActivePluginsChangedEventArgs _){
         Interlocked.Exchange(ref checkCapturePlugins,1);
+        scanRequested=true;
+    }
 
     private unsafe void UpdateQuality()
     {
@@ -90,13 +92,14 @@ public sealed partial class Plugin
             if(pacing!=null)pacing.FrameStart();
             else fg.LimitOriginalFrame(quality);
             if(Interlocked.Exchange(ref checkCapturePlugins,0)!=0){
-                bool chill=pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName.Equals("ChillFrame",StringComparison.OrdinalIgnoreCase));
+                var plugins=pi.InstalledPlugins;
+                bool chill=plugins.Any(p=>p.IsLoaded && p.InternalName.Equals("ChillFrame",StringComparison.OrdinalIgnoreCase));
                 if(chill!=fg.ExternalPacing){
                     fg.ExternalPacing=chill;
                     Write(chill?"ChillFrame 已加载，Streamline 固定在输出线程等待":"ChillFrame 已卸载，恢复帧首调度");
                 }
-                fg.AcrylicLoaded=pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName=="AcrylicXIV");
-                bool loaded=pi.InstalledPlugins.Any(p=>p.IsLoaded && p.InternalName=="CleanWindow");
+                fg.AcrylicLoaded=plugins.Any(p=>p.IsLoaded && p.InternalName=="AcrylicXIV");
+                bool loaded=plugins.Any(p=>p.IsLoaded && p.InternalName=="CleanWindow");
                 if(loaded)cleanWindow??=new CleanWindowCompat(Write);
                 fg.SetCaptureConflict(cleanWindow?.Refresh(loaded)==false);
             }

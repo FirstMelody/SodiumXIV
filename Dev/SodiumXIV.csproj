@@ -7,6 +7,9 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../tools/LightwardenSetup/LightwardenSetup.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" />
+    <EmbeddedResource Include="../tools/LightwardenSetup/bin/$(Configuration)/net48/SodiumReShadeSetup.exe" LogicalName="SodiumReShadeSetup.exe" />
+    <Compile Include="../tools/LightwardenSetup/ReShadeSettings.cs" />
     <EmbeddedResource Include="../runtimes.json" LogicalName="runtimes.json" />
     <Reference Include="0Harmony">
       <HintPath>$(DalamudLibPath)0Harmony.dll</HintPath>

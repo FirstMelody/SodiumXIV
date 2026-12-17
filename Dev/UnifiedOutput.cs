@@ -455,7 +455,8 @@ internal sealed unsafe partial class FrameGeneration
     // ---- UI recognition: native UI mask (the game's HUD draws) or colour difference ----
     private delegate* unmanaged<int,void> uiSetMode;
     private delegate* unmanaged<nint,int> uiStatus;
-    private delegate* unmanaged<nint,ulong> uiSamples;
+    private delegate* unmanaged<nint,ulong> uiSamples,effectCopies;
+    internal long MidframeCopies;
     internal volatile string UiSampleText="";
     private delegate* unmanaged<int,void> fsrUiMode;
     private volatile int fsrUi;
@@ -473,6 +474,7 @@ internal sealed unsafe partial class FrameGeneration
     private int uiReported=-1;
     private void ReportUiStatus(){
         if(uiStatus==null||engine==0)return;
+        if(effectCopies!=null)Interlocked.Exchange(ref MidframeCopies,(long)effectCopies(engine));
         int s=uiStatus(engine);
         ulong stats=uiSamples==null?0:uiSamples(engine);
         UiSampleText=stats==0?"":Combined
@@ -556,6 +558,7 @@ internal sealed unsafe partial class FrameGeneration
         unifiedCloseAsync=(delegate* unmanaged<nint,nint>)NativeLibrary.GetExport(module,"unifiedCloseAsync");
         if(NativeLibrary.TryGetExport(module,"uiSetMode",out var mode))uiSetMode=(delegate* unmanaged<int,void>)mode;
         if(NativeLibrary.TryGetExport(module,"uiStatus",out var state))uiStatus=(delegate* unmanaged<nint,int>)state;
+        effectCopies=NativeLibrary.TryGetExport(module,"effectCopies",out var copies)?(delegate* unmanaged<nint,ulong>)copies:null;
         if(NativeLibrary.TryGetExport(module,"uiSamples",out var samples))uiSamples=(delegate* unmanaged<nint,ulong>)samples;
         nvReadyTiming=NativeLibrary.TryGetExport(module,"nvReadyTiming",out var readyTiming)
             ?(delegate* unmanaged<nint,ulong*,void>)readyTiming:null;
@@ -651,6 +654,7 @@ internal sealed unsafe partial class FrameGeneration
     }
     private void ResetUiSession(){
         afterEval=gotHud=sceneBound=candidatePending=drawPending=false;
+        Interlocked.Exchange(ref MidframeCopies,0);
         uiReported=-1;
         UiSampleText=UiStatusText=LayerStatus=HudReport="";
         hudRouter=default;
