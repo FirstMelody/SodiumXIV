@@ -99,6 +99,25 @@ internal static class CongestionTests
         for(int i=0;i<16;i++)Sample(0,0);
         if(b.Blocked||b.Width(3840)!=0)throw new Exception("missing adapter latched");
         Console.WriteLine("PASS RTX 5080 budget samples, staged NR limits, memory cooldown and missing telemetry");
+        // RTX 5060 report a73a475b: replay measured snapshots separately
+        // from synthetic sustained pressure. Values in the log are MiB.
+        var nv=new VideoBudget();
+        void Nv(int used,int limit,bool active=true)=>nv.Observe(now+=1000,(ulong)used<<20,(ulong)limit<<20,active);
+        Nv(5849,6157);
+        now+=33000;
+        Nv(6238,6173);
+        if(nv.Blocked)throw new Exception("sparse snapshots counted as continuous pressure");
+        Nv(6284,6260);
+        if(!nv.Blocked)throw new Exception("Streamline waited five over-budget samples");
+        for(int i=0;i<10;i++)Nv(4835,7127,false);
+        if(nv.Blocked)throw new Exception("VRAM did not recover");
+        for(int i=0;i<5;i++)Nv(15400,16000);
+        for(int i=0;i<4;i++)Nv(5849,6157,false);
+        Nv(5849,6157);Nv(5849,6157);
+        if(nv.Blocked)throw new Exception("false reserve trip");
+        Nv(5849,6157);
+        if(!nv.Blocked)throw new Exception("no headroom for Streamline Off");
+        Console.WriteLine("PASS RTX 5060 Streamline reserve, transient pressure, other engines and rearm");
     }
 
     static void CheckFocusAndUi(){

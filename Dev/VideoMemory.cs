@@ -72,7 +72,7 @@ internal sealed unsafe partial class FrameGeneration
         int before=budget.Level;
         bool blocked=budget.Blocked;
         var info=ReadBudget();
-        budget.Observe(now,info.CurrentUsage,info.Budget);
+        budget.Observe(now,info.CurrentUsage,info.Budget,DlssActive);
         if(fault)budget.Exhausted(now);
         uint width=bridge==null?0:budget.Width(target);
         if(bridge!=limitedBridge||budgetWidth!=width){
@@ -98,6 +98,6 @@ internal sealed unsafe partial class FrameGeneration
         if(session!=0||Combined)CloseCombined();
         if(Enabled)Set(false);
         LastRequest=OutputMode.Native;
-        ComboNote("显存不足，已暂停补帧，释放显存后可重新启用");
+        ComboNote("显存余量不足，已暂停补帧");
     }
 }

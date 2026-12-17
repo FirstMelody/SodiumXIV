@@ -209,9 +209,31 @@ struct Runtime {
         HRESULT hr=boundDevice->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&idle));
         if(FAILED(hr))return fail(hr);
         auto now=[](){return GetTickCount64();};
-        const auto deadline=now()+12000;
+        auto deadline=now()+12000;
+        const auto recoveryDeadline=now()+240000;
         auto delay=[](unsigned ms){Sleep(ms);};
         auto healthy=[&]{hr=boundDevice->GetDeviceRemovedReason();return SUCCEEDED(hr);};
+        auto retireStep=[&](auto operation){
+            auto result=retireUntil(operation,healthy,now,delay,deadline);
+            if(result!=sl::Result::eWarnOutOfVRAM||!healthy())return result;
+            retireResult=unsigned(result);
+            ComPtr<IDXGIFactory4> factory;
+            ComPtr<IDXGIAdapter3> adapter;
+            if(proxy&&SUCCEEDED(proxy.As(&factory)))
+                factory->EnumAdapterByLuid(adapterId,IID_PPV_ARGS(&adapter));
+            auto tight=[&]{
+                DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+                if(!adapter||FAILED(adapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info))||!info.Budget)
+                    return false;
+                return info.CurrentUsage+(320ull<<20)>info.Budget;
+            };
+            result=recoverBudget(operation,tight,healthy,now,delay,recoveryDeadline);
+            if(result==sl::Result::eOk){
+                retireResult=0;
+                deadline=now()+12000;
+            }
+            return result;
+        };
         auto drain=[&](UINT64 value){
             hr=queue->Signal(idle.Get(),value);
             if(FAILED(hr))return false;
@@ -222,7 +244,7 @@ struct Runtime {
         };
         if(!drain(1))return fail(hr);
         retirement=2;
-        auto result=retireUntil([&]{return fg.stop();},healthy,now,delay,deadline);
+        auto result=retireStep([&]{return fg.stop();});
         if(result!=sl::Result::eOk)return fail(unsigned(result));
         if(!drain(2))return fail(hr);
         retirement=3;
@@ -232,7 +254,7 @@ struct Runtime {
         if(fg.hasResources()){
             auto release=(PFun_slFreeResources*)GetProcAddress(module,"slFreeResources");
             if(!release)return fail(ERROR_PROC_NOT_FOUND);
-            result=retireUntil([&]{return release(sl::kFeatureDLSS_G,sl::ViewportHandle{0});},healthy,now,delay,deadline);
+            result=retireStep([&]{return release(sl::kFeatureDLSS_G,sl::ViewportHandle{0});});
             if(result!=sl::Result::eOk)return fail(unsigned(result));
             if(!drain(4))return fail(hr);
             fg.released();

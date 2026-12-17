@@ -1276,9 +1276,22 @@ struct Engine {
             // Plain output has no tag-time readiness check. Active FG already
             // queued the dependency or observed the completed producer fence.
             if(plainOutput)CHECK(queue->Wait(fence.Get(),frame*2-1));
-        }else if(fence->GetCompletedValue()<frame*2-1){
-            CHECK(fence->SetEventOnCompletion(frame*2-1,completed));
-            if(WaitForSingleObject(completed,500)!=WAIT_OBJECT_0)return -__LINE__;
+        }else{
+            const auto target=frame*2-1;
+            auto value=fence->GetCompletedValue();
+            if(value<target){
+                CHECK(fence->SetEventOnCompletion(target,completed));
+                // A paged-out producer can miss the first deadline. Keep the
+                // same registration, and never consume a stale event as a frame.
+                for(int i=0;i<2&&value<target;++i){
+                    DWORD result=WaitForSingleObject(completed,500);
+                    if(result==WAIT_FAILED){error=GetLastError();return -__LINE__;}
+                    value=fence->GetCompletedValue();
+                }
+                if(value<target){error=WAIT_TIMEOUT;return -1001;}
+                if(stopping)return -1001;
+            }
+            if(value==UINT64_MAX){error=b->GetDeviceRemovedReason();return -__LINE__;}
         }
 #ifdef FPCN_COMBO_TEST
         markTime(1);

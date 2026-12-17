@@ -85,6 +85,29 @@ int main(int argc,char** argv){
             calls=0;
             sodium::retireUntil([&]{++calls;return R::eWarnOutOfVRAM;},healthy,now,delay,12000);
             if(calls!=1)return 191;
+            // a73a475b: pressure eased almost three minutes after Off failed.
+            {
+                waited=0;calls=0;
+                auto recovered=sodium::recoverBudget([&]{
+                    ++calls;return waited<178000?R::eWarnOutOfVRAM:R::eOk;
+                },[&]{return waited<178000;},healthy,now,delay,240000);
+                if(recovered!=R::eOk||waited!=178000||calls!=12)return 192;
+            }
+            waited=0;calls=0;
+            auto hard=sodium::recoverBudget([&]{++calls;return R::eErrorInvalidState;},
+                []{return false;},healthy,now,delay,240000);
+            if(hard!=R::eErrorInvalidState||calls!=1)return 193;
+            waited=0;calls=0;
+            auto warning=[&]{++calls;return R::eWarnOutOfVRAM;};
+            sodium::recoverBudget(warning,[]{return false;},healthy,now,delay,240000);
+            if(calls!=4||waited!=4000)return 194;
+            waited=0;calls=0;
+            sodium::recoverBudget(warning,healthy,[&]{return waited<2000;},now,delay,240000);
+            if(calls||waited!=2000)return 195;
+            waited=0;
+            sodium::recoverBudget(warning,healthy,healthy,now,delay,240000);
+            if(calls!=15||waited>=240000)return 196;
+            puts("PASS: deferred VRAM recovery, lost device, sticky warning and time limit");
             puts("PASS: bounded Streamline VRAM retries, persistent warning and hard failure");
         }
         layers::Protection gate{true};

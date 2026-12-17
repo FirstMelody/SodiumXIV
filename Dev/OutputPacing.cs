@@ -6,7 +6,7 @@ namespace FramePerfect;
 // Levels are ceilings on inference width, never writes to the saved profile.
 internal sealed class VideoBudget
 {
-    int warm,hot,over,cool,safe;
+    int warm,hot,over,cool,safe,lowReserve;
     long last,blockedUntil;
     internal int Level {get;private set;}
     internal bool Blocked {get;private set;}
@@ -18,10 +18,10 @@ internal sealed class VideoBudget
         blockedUntil=now+10000;
         cool=safe=0;
     }
-    internal void Observe(long now,ulong usage,ulong budget){
-        if(last!=0&&now-last>2500)warm=hot=over=cool=safe=0;
+    internal void Observe(long now,ulong usage,ulong budget,bool streamline=false){
+        if(last!=0&&now-last>2500)warm=hot=over=cool=safe=lowReserve=0;
         if(budget==0){
-            warm=hot=over=cool=safe=0;
+            warm=hot=over=cool=safe=lowReserve=0;
             if(now-last>15000&&now>=blockedUntil){Blocked=false;Level=0;}
             return;
         }
@@ -30,11 +30,15 @@ internal sealed class VideoBudget
         warm=ratio>=.92?warm+1:0;
         hot=ratio>=.97?hot+1:0;
         over=usage>=budget?over+1:0;
+        // Streamline can reject even the Off call once the local budget is
+        // exhausted. Allow isolated spikes but keep room to retire its chain.
+        var free=budget-Math.Min(usage,budget);
+        lowReserve=streamline&&ratio>=.94&&free<=(320UL<<20)?lowReserve+1:0;
         safe=ratio<.90?safe+1:0;
         cool=ratio<.84?cool+1:0;
         if(over>0||hot>=2)Level=2;
         else if(warm>=3&&Level==0)Level=1;
-        if(over>=5&&!Blocked)Exhausted(now);
+        if(!Blocked&&(over>=5||lowReserve>=3||(streamline&&over>=2)))Exhausted(now);
         if(Blocked&&now>=blockedUntil&&safe>=5)Blocked=false;
         if(!Blocked&&cool>=20&&Level>0){Level--;cool=0;}
     }

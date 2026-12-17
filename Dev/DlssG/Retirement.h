@@ -3,7 +3,7 @@
 #include <sl_result.h>
 
 namespace sodium {
-// One deadline for the whole worker, below the managed host's 15 s limit.
+// Normal retirement stays below the managed host's 15 s limit.
 // Poll the same signal through a transient GPU stall. Never resubmit it or
 // replay a completed SDK operation. Device removal is not a completed fence.
 template<class Completed,class Healthy,class Now,class Delay>
@@ -29,5 +29,29 @@ sl::Result retireUntil(Operation operation,Healthy healthy,Now now,Delay delay,u
         result=operation();
     }
     return result;
+}
+
+// Keep the original worker, proxy and host lease while the local budget is
+// exhausted. Only repeat the unconfirmed SDK step. Never restart a GPU drain
+// or infer successful release from a change in the memory budget.
+template<class Operation,class Tight,class Healthy,class Now,class Delay>
+sl::Result recoverBudget(Operation operation,Tight tight,Healthy healthy,Now now,Delay delay,
+                         unsigned long long deadline){
+    using R=sl::Result;
+    unsigned attempts=0;
+    auto nextProbe=now()+15000;
+    while(now()+1000<deadline && healthy()){
+        delay(1000);
+        if(now()>=deadline||!healthy())break;
+        // A warning can clear without a large drop in DXGI usage. Probe
+        // occasionally even under pressure, but never loop on a sticky error.
+        bool pressure=tight();
+        if(pressure&&now()<nextProbe)continue;
+        auto result=operation();
+        if(result!=R::eWarnOutOfVRAM)return result;
+        if(!pressure&&++attempts>=4)break;
+        nextProbe=now()+15000;
+    }
+    return R::eWarnOutOfVRAM;
 }
 }

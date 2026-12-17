@@ -19,6 +19,8 @@ internal sealed unsafe partial class FrameGeneration
     private SafeWaitHandle? retiringWorker;
     private long retirementStarted;
     private bool retirementWarned;
+    internal bool WaitingForVram {get;private set;}
+    private long nextRetireProbe;
     private volatile bool retiringIntel;
     private long lastXeLLFailure;
     private bool cameraLogged;
@@ -88,12 +90,15 @@ internal sealed unsafe partial class FrameGeneration
         var elapsed=Environment.TickCount64-retirementStarted;
         uint result=retiringWorker.IsInvalid?uint.MaxValue:WaitForSingleObject(retiringWorker,0);
         if(result==0){
+            WaitingForVram=false;
             if(retiringStreamline&&!cancelledBeforeChain&&hostBusy!=null&&nvTiming!=null&&module!=0){
                 ulong* data=stackalloc ulong[2];
                 nvTiming(0,data);
-                if(data[1]!=0&&pendingMode is OutputMode.DlssFlip or OutputMode.CudaFlip){
-                    pendingMode=null;
-                    pendingTrial=false;
+                if(data[1]!=0){
+                    if(pendingMode is OutputMode.DlssFlip or OutputMode.CudaFlip){
+                        pendingMode=null;
+                        pendingTrial=false;
+                    }
                     DlssError=data[1]==0x27&&data[0] is 2 or 4
                         ?"显存不足，Streamline 未能安全释放，请重启游戏"
                         :$"Streamline 释放失败（阶段 {data[0]}，0x{data[1]:X}），已取消重新启用，请重启游戏";
@@ -120,6 +125,18 @@ internal sealed unsafe partial class FrameGeneration
             return true;
         }
         if(result==258&&retiringStreamline){
+            // A budget retry owns the old proxy. Continue showing the native
+            // game and keep the worker barrier across reloads and mode changes.
+            if(elapsed>=3000&&elapsed>=nextRetireProbe&&hostBusy!=null&&nvTiming!=null&&module!=0){
+                nextRetireProbe=elapsed+500;
+                ulong* data=stackalloc ulong[2];
+                nvTiming(0,data);
+                if(data[1]==0x27&&data[0] is 2 or 4&&!WaitingForVram){
+                    WaitingForVram=true;
+                    ComboNote($"显存不足，正在重试释放 Streamline（阶段 {data[0]}）");
+                }
+            }
+            if(WaitingForVram&&elapsed<255000)return true;
             if(elapsed>=HostWaitLimitMs&&pendingMode is OutputMode.DlssFlip or OutputMode.CudaFlip){
                 pendingMode=null;
                 pendingTrial=false;
@@ -696,6 +713,8 @@ internal sealed unsafe partial class FrameGeneration
     }
     private void Retire(nint old){
         retirementStarted=Environment.TickCount64;
+        nextRetireProbe=0;
+        WaitingForVram=false;
         retirementWarned=false;
         retiringWorker=new SafeWaitHandle(unifiedCloseAsync(old),true);
     }
@@ -1052,6 +1071,7 @@ internal sealed unsafe partial class FrameGeneration
             }
             int rc=PlainFrames?unifiedPlain(engine,(void*)sessionSource):(IntelActive||DlssActive)?SubmitIntel():unifiedSubmit(engine,(void*)sessionSource);
             if(rc==-3122)Interlocked.Exchange(ref budgetFault,1);
+            else if(rc==-1001)return; // Owner poll handles bounded stall recovery.
             else if(DlssActive&&(rc is -3104 or -3105))ComboFail(RecordSupportFailure(rc));
             else if(rc<0)ComboFail($"取帧失败 {rc}");
             else if(rc==0){
