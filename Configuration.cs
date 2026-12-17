@@ -86,6 +86,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool DlssPromptSeen { get; set; }
     public string RuntimePromptKey { get; set; } = "";
     public string LightPromptVersion { get; set; } = "";
+    public bool NrPromptSeen { get; set; }
     public int StreamlinePromptSeen { get; set; }
     public bool ShowPerformance { get; set; } = true;
     public bool CompactPerformance { get; set; }

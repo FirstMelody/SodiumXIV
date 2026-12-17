@@ -242,7 +242,9 @@ public sealed partial class Plugin : IDalamudPlugin
         // A dismissal on an older GPU must not suppress a new dependency.
         promptKey=wantFsr||wantIntel||wantXeFg?$"{fg.AdapterName}|{wantFsr}|{wantIntel}|{wantXeFg}":"";
         offerLight=lwSetup.BuiltIn&&lwStatus!=null&&!LightInstalled&&quality.LightPromptVersion!=BuildVersion;
-        offerRuntimes=offerLight||offerStreamline||offerDlss||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
+        offerNr=fg.Rtx&&!quality.NrPromptSeen&&NrInstaller.Select(fg.AdapterName)!=NrInstaller.Variant.Unknown&&
+            !NrInstaller.Installed(NrRoot)&&!HasExternalNr;
+        offerRuntimes=offerNr||offerLight||offerStreamline||offerDlss||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
         if(promptKey=="")quality.RuntimePromptKey="";
     }
     private static bool GameUiHidden() => GameGui.GameUiHidden || ClientState.IsGPosing ||
@@ -336,6 +338,11 @@ public sealed partial class Plugin : IDalamudPlugin
                     if(sl.Compatible)ImGui.TextWrapped(ThirdPartyWarning);
                     if(wantStreamline)ImGui.TextWrapped("仅安装到插件配置目录。完成后请完全重启游戏。");
                 }
+                if(offerNr){
+                    var variant=NrInstaller.Select(fg.AdapterName);
+                    Switch("可选 · "+NrDescription(variant),ref wantNr);
+                    if(wantNr&&variant==NrInstaller.Variant.Fp16)DrawNrWarning();
+                }
                 if(offerLight){
                     Switch("可选 · Lightwarden 光照与后期",ref wantLight);
                     if(wantLight)ImGui.TextWrapped("将打开安装确认页。渲染包约 44 MB，安装后需重启游戏。");
@@ -343,8 +350,10 @@ public sealed partial class Plugin : IDalamudPlugin
                 ImGui.Separator();
                 bool installAmd=wantFsr&&!amd.Installed,installIntel=wantIntel&&!intel.Installed;
                 bool installFg=wantXeFg&&!fg.Rtx&&!xeFg.Installed;
-                if((wantLight||wantDlss||installAmd||installIntel||installFg||wantStreamline)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy&&!xeFg.Busy&&!sl.Busy){
+                if((wantNr||wantLight||wantDlss||installAmd||installIntel||installFg||wantStreamline)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy&&!xeFg.Busy&&!sl.Busy){
+                    ImGui.BeginDisabled(wantNr&&!acceptNr&&NrInstaller.Select(fg.AdapterName)==NrInstaller.Variant.Fp16);
                     if(Primary("下载并安装")){
+                        if(wantNr)StartNrInstall(fg);
                         if(wantDlss)Install(null,DllUpdater.Compatible);
                         if(installAmd)amd.InstallCompatible();
                         if(installIntel)intel.InstallCompatible();
@@ -356,6 +365,7 @@ public sealed partial class Plugin : IDalamudPlugin
                         if(wantLight){lwExpand=true;lwConfirm=lwStatus?.Mode;}
                         open=false;
                     }
+                    ImGui.EndDisabled();
                     ImGui.SameLine();
                 }
                 if(ImGui.Button("稍后再说"))open=false;
@@ -365,6 +375,7 @@ public sealed partial class Plugin : IDalamudPlugin
         if(!open){
             offerRuntimes=false;
             quality.RuntimePromptKey=promptKey;
+            if(offerNr){quality.NrPromptSeen=true;acceptNr=false;}
             if(offerLight)quality.LightPromptVersion=BuildVersion;
             if(offerDlss)quality.DlssPromptSeen=true;
             if(offerStreamline)quality.StreamlinePromptSeen=promptFamily;
@@ -405,6 +416,10 @@ public sealed partial class Plugin : IDalamudPlugin
             }
         }
         if((fg?.Rtx==true||saved!="")&&ImGui.CollapsingHeader("DLSS 下载、安装与恢复"))DrawDlssLibrary();
+        if(fg is {AdapterReady:true,Rtx:true} gen){
+            if(expandNr){ImGui.SetNextItemOpen(true);expandNr=false;}
+            if(ImGui.CollapsingHeader("DLSS NR · 神经渲染"))DrawNrDownload(gen);
+        }
         if(error.Length>0)ImGui.TextWrapped(error);
         if(log.Failure is {} failure)ImGui.TextWrapped("日志写入失败 · "+failure);
         DrawLightwarden();
@@ -578,6 +593,8 @@ public sealed partial class Plugin : IDalamudPlugin
         if(mainCommand)cleanup.Run(()=>commands.RemoveHandler("/sodium"));
         if(legacyCommand)cleanup.Run(()=>commands.RemoveHandler("/fpcn"));
         if(initialized)cleanup.Run(RestoreOrHandOff);
+        nrCancel?.Cancel();
+        nrCancel?.Dispose();
         reportCancel.Cancel();
         reportCancel.Dispose();
         cleanup.Run(DisposeLightLook);

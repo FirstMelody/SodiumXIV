@@ -1,5 +1,18 @@
 # DLSS 5 Neural Rendering 接入评估
 
+## SodiumNR 独立版
+
+带有 NR 下载入口的版本可在首次运行时勾选，也可在「超分 → 神经渲染」或「运行库与状态 → DLSS NR」补装。仅安装到插件配置目录的 `SodiumNR` 子目录，不需要 ReShade。首次安装默认关闭，请先在游戏中启用 DLSS，再在超分页打开 NR。
+
+安装器从 [v0.16.2 的附件](https://github.com/FirstMelody/SodiumXIV/releases/tag/v0.16.2) 获取 `SodiumNR.dll` 和许可声明。以下两个推理库按显卡二选一，安装后均命名为 `nvngx_dlssnr.dll`。如果游戏目录已有匹配的推理库，就直接复制。安装器会校验每个附件的长度和 SHA-256，并保留已有设置。
+
+| 显卡 | 推理库 | 无缓存总下载量 |
+| --- | --- | ---: |
+| GeForce RTX 50 | 310.8.0，校验 NVIDIA 数字签名 | 160.30 MiB |
+| GeForce RTX 20、30、40 | ShortFuse 310.9.16，第三方未签名 FP16 版，需自行确认风险 | 265.51 MiB |
+
+不要同时启用外置 RenoDX NR。仅在本机有匹配的旧版 RenoDX 插件时迁移色度、亮度、噪声三个方向的校准数据。基础推理不需要这些数据。
+
 ## 外置实验版
 
 本版使用 RenoDX Generic 10.8 自带的 DX11 桥。Sodium 检测实验配置和已加载的插件，暂停 XeSS 替换，保留原 DLSS 通道，并提供历史重置。实际推理由 RenoDX 负责。面板中模块已加载不等于推理成功。
