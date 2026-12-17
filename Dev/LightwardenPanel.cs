@@ -45,41 +45,29 @@ public sealed partial class Plugin
         panelVisible=false;
         panelDraw?.Invoke(false);
     }
-    private void ReleaseLightingPanel(){
+    private void ReleaseLightingPanel(bool keepControl=false){
         var instance=fullPanel;
         panelEnabled=null;
         setUserOnly=null;
-        if(master!=null){
-            if(lastMaster!=0){
-                if(externalPanel){
-                    master.Write(320,0);
-                    if(master.Capacity>=360&&master.ReadInt32(352)==1)master.Write(356,0);
-                }else if(master.ReadInt32(56)==lastMaster){
-                    // A zero restores the host's previous (often enabled) preset.
-                    // Keep dedicated effects off until another panel takes over.
-                    master.Write(56,lwLoaded?0:2);
-                }
-            }
-            master.Dispose();
-            master=null;
-            lastMaster=0;
-        }
-        externalPanel=false;
         panelDraw=null;
         fullPanel=null;
         panelVisible=false;
-        instance?.Dispose();
+        try{
+            if(master==null)return;
+            if(keepControl){UpdateMaster();return;}
+            try{LightMaster.Release(master,externalPanel,lastMaster,lwLoaded);}
+            finally{
+                master.Dispose();
+                master=null;
+                lastMaster=0;
+                externalPanel=false;
+            }
+        }finally{instance?.Dispose();}
     }
     private void UpdateMaster(){
-        if(master==null||panelEnabled==null)return;
-        if(externalPanel){
-            int flags=(panelEnabled()?mix:2)|(panelVisible?8:0);
-            master.Write(344,Environment.TickCount64);
-            if(lastMaster!=flags){master.Write(320,flags);lastMaster=flags;}
-            return;
-        }
-        int state=panelEnabled()?1:2;
-        if(lastMaster!=state){master.Write(56,state);lastMaster=state;}
+        if(master==null)return;
+        bool active=LightEnabled&&panelEnabled?.Invoke()==true;
+        lastMaster=LightMaster.Publish(master,externalPanel,active,mix,panelVisible,lastMaster);
     }
 
     private bool SharedHost=>lwStatus is {Mode:LightwardenSetup.Host.ReShade,Live:{External.Length:>0,Multiple:false,Limited:false}};
@@ -88,33 +76,37 @@ public sealed partial class Plugin
     private void AttachLightingPanel(){
         if(fullPanel!=null||panelFailure!=""||lwLoaded||!FullPanelAvailable)return;
         try{
+            var shared=SharedHost;
+            if(master==null){
+                using var map=MemoryMappedFile.OpenExisting(@"Local\SodiumXIV.Light."+Environment.ProcessId,MemoryMappedFileRights.ReadWrite);
+                master=map.CreateViewAccessor(0,0);
+                if(master.ReadUInt32(0)!=0x584C5753||master.ReadInt32(52)!=(shared?0:1))
+                    throw new InvalidDataException("请更新 SodiumLight 控制组件并重启游戏");
+                if(shared&&(master.ReadUInt32(60)!=0x31475846||master.Capacity<352)){
+                    master.Dispose();master=null;legacyControls=true;
+                    return;
+                }
+                externalPanel=shared;
+                master.Write(32,lightWindow);
+                UpdateMaster();
+            }
+            if(!LightEnabled)return;
             var host=typeof(Plugin).Assembly;
             if(panelAssembly==null){
                 using var stream=host.GetManifestResourceStream(PanelResource)!;
                 panelAssembly=AssemblyLoadContext.GetLoadContext(host)!.LoadFromStream(stream);
             }
             var create=panelAssembly.GetType("Lightwarden.Plugin",true)!.GetMethod("CreatePanel",BindingFlags.Static|BindingFlags.Public)!;
-            using var map=MemoryMappedFile.OpenExisting(@"Local\SodiumXIV.Light."+Environment.ProcessId,MemoryMappedFileRights.ReadWrite);
-            master=map.CreateViewAccessor(0,0);
-            var shared=SharedHost;
-            if(master.ReadUInt32(0)!=0x584C5753||master.ReadInt32(52)!=(shared?0:1))
-                throw new InvalidDataException("请更新 SodiumLight 控制组件并重启游戏");
-            if(shared&&(master.ReadUInt32(60)!=0x31475846||master.Capacity<352)){
-                master.Dispose();master=null;legacyControls=true;
-                return;
-            }
-            externalPanel=shared;
-            master.Write(32,lightWindow);
             object?[] args=[pi,(Action)OpenLighting,null,null,(Func<(float,int)>)LightPerformanceSample,shared,null];
             fullPanel=(IDisposable)create.Invoke(null,args)!;
             panelDraw=(Action<bool>)args[2]!;
             panelEnabled=(Func<bool>)args[3]!;
             setUserOnly=(Action<bool>)args[6]!;
-            if(shared&&mix==2)setUserOnly(true);
+            setUserOnly(false);
             UpdateMaster();
             Write("Lightwarden · 已接入独立中文控制面板 1.208.4");
         }catch(Exception e){
-            ReleaseLightingPanel();
+            ReleaseLightingPanel(keepControl:lastMaster!=0);
             panelFailure="光照控制器未启动 · "+e.GetBaseException().Message;
             Write("Lightwarden · "+e);
         }
@@ -125,10 +117,14 @@ public sealed partial class Plugin
             if(ImGui.Button("打开 ReShade 面板"))master.Write(356,1);
             if(master.ReadInt32(356)==-1){ImGui.SameLine();ImGui.TextDisabled("未能打开 ReShade 面板");}
         }
-        int selected=panelEnabled?.Invoke()==true?mix-1:1;
+        if(!LightEnabled||panelEnabled==null)return;
+        int selected=panelEnabled()?mix-1:1;
         if(Segments("reshadeMix",["仅 LW","仅用户滤镜","叠加"],ref selected)){
-            mix=selected+1;
-            setUserOnly?.Invoke(mix==2);
+            if(selected==1)SetLightEnabled(false);
+            else{
+                mix=selected+1;
+                setUserOnly?.Invoke(false);
+            }
         }
         long stamp=master.ReadInt64(336);
         if(stamp>0&&Environment.TickCount64-stamp is >=0 and <1500)
@@ -143,6 +139,12 @@ public sealed partial class Plugin
         }
     }
     private void DrawLightingTab(){
+        if(lwLoaded){DrawLightLook(lwStatus);return;}
+        if(lightLook!=null){
+            bool enabled=LightEnabled;
+            if(Switch("启用 Lightwarden",ref enabled,"##lwMaster"))SetLightEnabled(enabled);
+        }
+        if(lightSaveError!="")ImGui.TextWrapped(lightSaveError);
         if(lwStatus is {NeedsHost:true} missing){
             ImGui.TextWrapped(missing.Guidance(lwResult=="等待退出",true));
             if(!lwRunning&&lwResult!="等待退出"&&ImGui.Button("补装 SodiumLight")){
@@ -155,18 +157,17 @@ public sealed partial class Plugin
             if(lwProgress.StartsWith("未完成"))ImGui.TextWrapped(lwProgress);
             if(lwResult.Contains("失败"))ImGui.TextWrapped(lwResult);
         }
-        if(lwLoaded){DrawLightLook(lwStatus);return;}
-        if(panelDraw!=null){
+        if(externalPanel)DrawEffectGroups();
+        if(LightEnabled&&panelDraw!=null){
             panelDrawn=panelVisible=true;
-            if(externalPanel)DrawEffectGroups();
-            panelDraw(!externalPanel||mix!=2);
+            panelDraw(true);
             return;
         }
         if(panelFailure!="")ImGui.TextWrapped(panelFailure);
-        else if(!FullPanelAvailable){
+        else if(LightEnabled&&!FullPanelAvailable){
             if(legacyControls)ImGui.TextDisabled("兼容模式 · 请更新控制组件");
             DrawLightLook(lwStatus);
-        }else ImGui.TextWrapped(lightMessage.Length>0?lightMessage:"正在连接光照控制器…");
+        }else if(LightEnabled)ImGui.TextWrapped(lightMessage.Length>0?lightMessage:"正在连接光照控制器…");
         if(ImGui.Button("管理光照组件")){page=2;lwExpand=true;Refresh();}
     }
 }

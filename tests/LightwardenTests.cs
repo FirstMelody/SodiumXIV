@@ -24,7 +24,10 @@ internal static class LightwardenTests
         var temp=Directory.CreateTempSubdirectory();
         try{
             string path=Path.Combine(temp.FullName,"LightLook.json");
+            if(LightLook.Load(path).MasterEnabled)throw new Exception("new install enabled LW");
+            File.WriteAllText(path,"""{"Enabled":true,"Managed":true}""");
             var look=LightLook.Load(path);
+            if(look.MasterEnabled)throw new Exception("old installer enabled LW");
             look.Style(2);
             var share=look.Export();
             var imported=LightLook.Load(path);
@@ -39,11 +42,41 @@ internal static class LightwardenTests
             look.Set(bloom,1);
             if(look.Current["Bloom.LW_ConvBloom_Light"]!=0)throw new Exception("double bloom");
             look.Slots[0]=new(look.Current);
-            look.Enabled=true;
+            look.MasterEnabled=true;
             look.Save(path);
             var restored=LightLook.Load(path);
-            if(!restored.Enabled||restored.Slots[0]!["DoF.Lightwarden_DoF"]!=1||LightLook.Effects!=51)
+            if(!restored.MasterEnabled||restored.Slots[0]!["DoF.Lightwarden_DoF"]!=1||LightLook.Effects!=51)
                 throw new Exception("look save");
+            restored.MasterEnabled=false;
+            restored.Save(path);
+            restored=LightLook.Load(path);
+            if(restored.MasterEnabled||restored.Slots[0]!["DoF.Lightwarden_DoF"]!=1)
+                throw new Exception("master off did not persist or lost preset");
+            using(var channel=MemoryMappedFile.CreateNew(null,360))
+            using(var view=channel.CreateViewAccessor()){
+                view.Write(56,1); // older dedicated controller starts with the preset active
+                int last=0;
+                for(int i=0;i<32;i++){
+                    last=LightMaster.Publish(view,false,false,3,false,last);
+                    if(view.ReadInt32(56)!=2)throw new Exception("LW cold boot / off");
+                    last=LightMaster.Publish(view,false,true,3,true,last);
+                    if(view.ReadInt32(56)!=1)throw new Exception("LW resume");
+                }
+                LightMaster.Release(view,false,last,false);
+                if(view.ReadInt32(56)!=2)throw new Exception("LW unloaded enabled");
+                LightMaster.Release(view,false,2,true);
+                if(view.ReadInt32(56)!=0)throw new Exception("LW standalone handoff");
+                view.Write(56,42);
+                last=LightMaster.Publish(view,true,false,3,false,0);
+                if(view.ReadInt32(320)!=2||view.ReadInt64(344)==0)throw new Exception("user filter isolation");
+                last=LightMaster.Publish(view,true,true,3,true,last);
+                if(view.ReadInt32(320)!=11)throw new Exception("combined filters");
+                last=LightMaster.Publish(view,true,false,1,false,last);
+                if(view.ReadInt32(320)!=2)throw new Exception("user filters lost");
+                LightMaster.Release(view,true,last,false);
+                if(view.ReadInt32(320)!=0||view.ReadInt32(56)!=42)throw new Exception("shared host changed");
+            }
+            Console.WriteLine("PASS Lightwarden master, migration, 32 toggles, saved off, external isolation and handoff");
             using var game=MemoryMappedFile.CreateNew(null,4096);
             using var control=MemoryMappedFile.CreateNew(null,320);
             using var b=game.CreateViewAccessor();

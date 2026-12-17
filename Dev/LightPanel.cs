@@ -13,7 +13,8 @@ public sealed partial class Plugin
     private string lightClipboardMessage="";
     private Dictionary<string,float>? lightClipboardUndo;
     private bool lightChanged=true,lightVerified,lightUnloaded;
-    private int lightInstalled,lightCheckPlugins=1,lightSlot;
+    private int lightCheckPlugins=1,lightSlot;
+    private bool LightEnabled=>lightLook?.MasterEnabled==true;
     private long lightSaveAt,lightPoll,lightStatusAt,lightWindow;
     private Task<(bool Single,bool Valid,long Window)>? lightProbe;
 
@@ -23,8 +24,16 @@ public sealed partial class Plugin
         try{lightLook=LightLook.Load(lightPath);}
         catch(Exception e){lightSaveError="未读取内置光照配置，原文件已保留 · "+e.Message;}
     }
-    private void EditLook(bool activate=false){
-        if(activate)lightLook!.Enabled=true;
+    private void SetLightEnabled(bool enabled){
+        if(lightLook==null||LightEnabled==enabled)return;
+        lightLook.MasterEnabled=enabled;
+        EditLook();
+        SaveLightLook();
+        lightPoll=0;
+        panelFailure="";
+        Write($"Lightwarden · 内置总开关 {(enabled?"开启":"关闭")}");
+    }
+    private void EditLook(){
         lightLook!.Managed=true;
         lightSaveAt=Environment.TickCount64+450;
         lightChanged=true;
@@ -40,7 +49,6 @@ public sealed partial class Plugin
         ReleaseLightingPanel();
         lightLink?.Dispose();
         lightLink=null;
-        if(lightLook!=null&&Interlocked.Exchange(ref lightInstalled,0)!=0)EditLook(true);
         SaveLightLook();
     }
     private void StopLightLink(string message){
@@ -70,18 +78,18 @@ public sealed partial class Plugin
         if(lightLook==null||shuttingDown!=0)return;
         try{
             var now=Environment.TickCount64;
-            if(Interlocked.Exchange(ref lightInstalled,0)!=0)EditLook(true);
             if(lightSaveAt!=0&&now>=lightSaveAt)SaveLightLook();
             if(Interlocked.Exchange(ref lightCheckPlugins,0)!=0){
                 ReadLightwardenPlugin();
                 lightPoll=0;
             }
-            if(lwStatus==null||!LightInstalled||lwLoaded||(!FullPanelAvailable&&!lightLook.Enabled&&!lightLook.Managed)){
+            if(lwStatus==null||!LightInstalled||lwLoaded||(!FullPanelAvailable&&!LightEnabled&&!lightLook.Managed)){
                 StopLightLink(lwLoaded?"原版卫月插件正在控制，内置调节已暂停":"内置调节已关闭");
                 return;
             }
             if(LwBlock!=""){StopLightLink(LwBlock);return;}
-            if(fullPanel!=null&&(!FullPanelAvailable||externalPanel!=SharedHost))ReleaseLightingPanel();
+            if(master!=null&&(!FullPanelAvailable||externalPanel!=SharedHost))ReleaseLightingPanel();
+            if(!LightEnabled&&fullPanel!=null)ReleaseLightingPanel(keepControl:true);
             if(lightProbe is {IsCompleted:true} check){
                 lightProbe=null;
                 var (single,valid,window)=check.GetAwaiter().GetResult();
@@ -115,9 +123,9 @@ public sealed partial class Plugin
                     lightProbe=Task.Run(()=>ProbeLighting(verify));
                 }
             }
-            if(fullPanel!=null){UpdateMaster();return;}
+            if(master!=null){UpdateMaster();return;}
             if(lightLink==null)return;
-            if(!lightLook.Enabled){
+            if(!LightEnabled){
                 lightLink.Suspend(lightLook,lightChanged);
                 lightChanged=false;
                 return;
@@ -143,27 +151,20 @@ public sealed partial class Plugin
     }
 
     private void DrawLightLook(LightwardenSetup.Status? status){
-        if(lightSaveError!="")ImGui.TextWrapped(lightSaveError);
-        if(lightLook is not {} look)return;
         if(lwLoaded){
             ImGui.TextDisabled("原版 Lightwarden 已接管");
             if(ImGui.Button("在卫月中查看 Lightwarden"))pi.OpenPluginInstallerTo(searchText:"Lightwarden");
             return;
         }
+        if(lightLook is not {} look)return;
         var pending=lwResult=="等待退出";
         var hint=lwRunning?lwProgress:lwError!=""?lwError:LwBlock!=""?LwBlock:
             status?.Guidance(pending,lightUnloaded)??"正在检测光照组件…";
-        bool enabled=look.Enabled;
-        if(Switch("启用内置光照",ref enabled,"##lwEnabled")){
-            look.Enabled=enabled;
-            EditLook();
-            lightPoll=0;
-        }
         if(status is not {AddonHint.Length:>0}||LwBlock!=""){
             if(hint!="")ImGui.TextWrapped(hint);
-            else if(enabled)ImGui.TextWrapped(lightMessage);
+            else if(LightEnabled)ImGui.TextWrapped(lightMessage);
         }
-        if(!look.Enabled)return;
+        if(!LightEnabled)return;
         if(lightLink==null)ImGui.TextDisabled("当前未生效，可先编辑预设。");
 
         if(ImGui.Button("自然##lw")){look.Style(0);EditLook();}

@@ -41,7 +41,7 @@ public sealed partial class Plugin
         return "";
     }
     private long lwNext;
-    private string LwReport()=>$"Lightwarden · {lwStatus} · {lightMessage} · 卫月端 {lwVersion??"未检测到"} · {LwBlock} {lwStatus?.AddonHint} {lwStatus?.Warning} {lwError} {lwLive} {lwConflict} {lwResult} · ReShade 帧中特效底图刷新 {fg?.MidframeCopies??0}";
+    private string LwReport()=>$"Lightwarden · 内置总开关 {LightEnabled} · 面板 {fullPanel!=null} · 兼容控制 {lightLink!=null} · {lwStatus} · {lightMessage} · 卫月端 {lwVersion??"未检测到"} · {LwBlock} {lwStatus?.AddonHint} {lwStatus?.Warning} {lwError} {lwLive} {lwConflict} {lwResult} · ReShade 帧中特效底图刷新 {fg?.MidframeCopies??0}";
 
     private void ScanLightwarden(){
         try{
@@ -130,7 +130,6 @@ public sealed partial class Plugin
                 http.DefaultRequestHeaders.Accept.Clear();
                 await lwSetup.Install(http,known,()=>lwLoaded,s=>lwProgress=s,
                     (game,backup)=>QueueReShadeSetup(game,backup,approved==LightwardenSetup.Host.ReShade?"configure":"sodium"),token,approved);
-                if(lwSetup.BuiltIn)Interlocked.Exchange(ref lightInstalled,1);
                 lwProgress=lwSetup.BuiltIn?"":approved!=LightwardenSetup.Host.ReShade
                     ?"请重启游戏，在卫月中启用 Lightwarden，输入 /lightwarden 加载官方预设。"
                     :"原版文件已就绪。请完整退出游戏，等待配置合并后再启动，在卫月中启用 Lightwarden，首次输入 /lightwarden 加载官方预设。";
@@ -278,7 +277,6 @@ public sealed partial class Plugin
                     _=Task.Run(()=>{
                         try{
                             lwSetup.AddControls();
-                            Interlocked.Exchange(ref lightInstalled,1);
                             lwProgress="";
                         }catch(Exception e){lwProgress="未完成 · "+e.Message;}
                         finally{scanRequested=true;lwRunning=false;}

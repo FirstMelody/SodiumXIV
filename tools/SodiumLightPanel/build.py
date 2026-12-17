@@ -141,6 +141,13 @@ for p in src.glob('*.cs'):
         s=s.replace('    }\n\n    private volatile bool loaded;', '        } catch { try { Dispose(); } catch {} throw; }\n    }\n\n    private volatile bool loaded;')
         s=s[:s.index('        PluginInterface.UiBuilder.OpenMainUi += Open;')]+s[s.index('        Log.Information($"Lightwarden: reader:'):]
         s=re.sub(r'^.*(?:windows\.Draw;|OpenMainUi -= Open|OpenConfigUi -= Open|Commands\.RemoveHandler|private bool commandShortAdded;).*\n','',s,flags=re.M)
+        # SodiumXIV owns the one persistent switch, before this panel is even created.
+        start=s.index('            var changed = Ui.Checkbox("Enable Lightwarden", ref c.Enabled);')
+        end=s.index('changed |= Ui.Checkbox("Keep effects on through fades##hold"',start)
+        s=s[:start]+'            var changed = '+s[end+len('changed |= '):]
+        # Disposal may happen in an earlier callback in the same framework tick.
+        assert s.count('        try { UpdateFrame(framework); }')==1
+        s=s.replace('        try { UpdateFrame(framework); }','        if (!loaded) return;\n        try { UpdateFrame(framework); }')
         # The private runtime gates FX directly without changing the saved techniques.
         s=s.replace('(GameOwnNow ? 8u : 0u)','0u')
         s=s.replace('if (savedConfig == null) config.FirstLook = 1;', 'if (savedConfig == null) { config.FirstLook = 1; config.ShowAllSettings = true; }')

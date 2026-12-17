@@ -2,6 +2,36 @@ using System.IO.MemoryMappedFiles;
 
 namespace FramePerfect;
 
+// The control channel can mute LW without constructing the scene controller.
+// Shared ReShade must keep its own effects enabled and its preset unchanged.
+internal static class LightMaster
+{
+    internal static int Publish(MemoryMappedViewAccessor view,bool shared,bool active,int mix,bool visible,int last){
+        int state;
+        if(shared){
+            state=(active?mix:2)|(visible?8:0);
+            view.Write(344,Environment.TickCount64);
+            if(state!=last)view.Write(320,state);
+        }else{
+            state=active?1:2;
+            if(state!=last)view.Write(56,state);
+        }
+        return state;
+    }
+
+    internal static void Release(MemoryMappedViewAccessor view,bool shared,int last,bool handoff){
+        if(last==0)return;
+        if(shared){
+            if(view.ReadInt32(320)!=last)return;
+            view.Write(320,0);
+            if(view.Capacity>=360&&view.ReadInt32(352)==1)view.Write(356,0);
+        }else if(view.ReadInt32(56)==last){
+            // Zero restores the original (often enabled) SodiumLight preset.
+            view.Write(56,handoff?0:2);
+        }
+    }
+}
+
 // Lightwarden 1.208.4. The renderer owns status fields in both blocks. Only
 // write documented input offsets and publish each block with its own sequence.
 internal sealed class LightLink : IDisposable

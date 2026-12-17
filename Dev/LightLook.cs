@@ -59,7 +59,8 @@ internal sealed class LightLook
         ]);
         All=list.ToArray();
     }
-    public bool Enabled {get;set;}
+    // Old installers set Enabled automatically, so it cannot represent an opt-in.
+    public bool MasterEnabled {get;set;}
     public bool Managed {get;set;}
     public Dictionary<string,float> Current {get;set;}=new();
     public Dictionary<string,float>?[] Slots {get;set;}=new Dictionary<string,float>?[3];
