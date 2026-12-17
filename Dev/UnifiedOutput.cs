@@ -420,8 +420,8 @@ internal sealed unsafe partial class FrameGeneration
     internal GpuLoad? GpuMonitor;
     internal float QueueCap=>pressure.Cap;
     internal float GpuCap=>pressure.Gpu.Cap;
-    private float UpdateScheduleStats(int missed,int locked,out double presentMs,out double workerMs){
-        presentMs=0;
+    private float UpdateScheduleStats(int missed,int locked,out double? presentMs,out double workerMs){
+        presentMs=null;
         uint peak;
         ulong packed=readCadence(engine,&peak);
         ulong count=packed&0xfffff;
@@ -889,7 +889,7 @@ internal sealed unsafe partial class FrameGeneration
                 pressure.Observe(balanceFsrQueue&&lastDisplay!=0,completed,busySkips,now-combinedSample);
                 int busy=busySkips;
                 int offered=submittedInputs+missed;
-                float service=UpdateScheduleStats(missed,locked,out double presentMs,out double workerMs);
+                float service=UpdateScheduleStats(missed,locked,out double? presentMs,out double workerMs);
                 if(frameCount!=0)ScheduleStats+=$" · Reflex 帧首 {earlyCount}/{frameCount}";
                 earlyCount=frameCount=0;
                 bool protect=balanceFsrQueue&&lastDisplay!=0&&InWorld&&!Paused&&submissions>completed;
@@ -900,7 +900,7 @@ internal sealed unsafe partial class FrameGeneration
                 if(gpu>=0)ScheduleStats+=$" · GPU {gpu}% {(sample!.Board?"NVML":"PDH")}";
                 if(GpuCap>0)ScheduleStats+=$" · GPU 保护 {GpuCap:F1} FPS";
                 if(previousCap!=GpuCap)log($"GPU 保护 · 原帧上限 {previousCap:F1} → {GpuCap:F1} · 利用率 {gpu} · 输入耗时 {service:F2} ms");
-                TrackDeficit(now,lastDisplay!=0?completed+missed:0,submissions);
+                TrackDeficit(now,lastDisplay!=0?offered:0,submissions);
                 Limiter.ObserveWindow(completed,submissions,missed);
                 double k=1000.0/(now-combinedSample);
                 if(IntelActive)ActiveXe=xeOptions==null?2:xeOptions(engine,0,0);
@@ -928,19 +928,23 @@ internal sealed unsafe partial class FrameGeneration
                 ScheduleStats+=$" · 输入重置 {inputResets} · 渲染 {renderW}×{renderH} · MV {sourceMx:F2}/{sourceMy:F2} → {usedMx:F2}/{usedMy:F2}";
                 inputResets=0;
                 if(pressure.Cap>0)ScheduleStats+=$" · 队列限速 {pressure.Cap:F1}";
-                if(trialRequested || DlssActive || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · XeSS 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')}");
-                // Exclude startup. Compare complete one-second windows only.
-                if(SlowGeneration(lastDisplay!=0&&submissions<completed+missed)){
+                if(trialRequested || DlssActive || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · XeSS 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')} · 原帧完成 {completed}/{offered}");
+                // A frame accepted late in this window may complete in the next.
+                // Compare submissions against actual offers, not completions + misses.
+                if(SlowGeneration(lastDisplay!=0&&submissions<offered)){
                     if(!FallBackToFlip()){
                         ComboFail("连续两秒提交帧数低于游戏输入");CloseCombined();
                     }
                     return;
                 }
+                // Give the optional two-window stop priority while it is counting.
+                // It cannot detect a source deficit masked by generated frames.
                 var recovery=congestion.Observe(now,now-combinedSample,
-                    !stopSlow&&!trialRequested&&lastDisplay!=0&&InWorld&&now>=Volatile.Read(ref AreaReadyAt)&&!Paused&&
-                    !pendingMode.HasValue&&GameForeground(),offered,submissions,busy,missed,presentMs,workerMs,DlssActive&&nvTiming!=null);
+                    !trialRequested&&lastDisplay!=0&&InWorld&&now>=Volatile.Read(ref AreaReadyAt)&&!Paused&&
+                    !pendingMode.HasValue&&GameForeground(),offered,completed,submissions,busy,missed,presentMs,workerMs,
+                    stopPending:slowSamples!=0);
                 if(recovery!=CongestionAction.None){
-                    log($"持续拥堵 · {recovery} · 输入 {offered} · 提交 {submissions} · 忙 {busy} · Present {presentMs:F2} ms · 队列 {workerMs:F2} ms");
+                    log($"持续拥堵 · {recovery} · 输入 {offered} · 原帧完成 {completed} · 提交 {submissions} · 忙 {busy}/{missed} · Present {presentMs?.ToString("F2")??"--"} ms · 队列 {workerMs:F2} ms");
                     if(recovery==CongestionAction.Drain&&unifiedRecover!=null&&unifiedRecover(session)==1){
                         Recovering=true;
                         SetComboPaused(true,now);

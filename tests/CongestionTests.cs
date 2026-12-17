@@ -3,6 +3,8 @@ namespace FramePerfect;
 internal static class CongestionTests
 {
     internal static void Run(){
+        ReplayFsr();
+        CheckOriginalThroughput();
         // Relative log times, offered frames, rounded submits/s, skips, busy skips, mean Present ms.
         // Two separate slow intervals, then the first samples after returning to the foreground.
         (int time,int inputs,int submitted,int missed,int busy,int present)[] replay=[
@@ -36,8 +38,9 @@ internal static class CongestionTests
                 var row=replay[i];
                 long ms=i==first?1000:row.time-replay[i-1].time;
                 time+=ms;
-                var action=policy.Observe(time,ms,true,row.inputs,(long)Math.Round(row.submitted*ms/1000.0),
-                    row.busy,row.missed,row.present,0,true);
+                long submitted=(long)Math.Round(row.submitted*ms/1000.0);
+                var action=policy.Observe(time,ms,true,row.inputs,submitted/2,submitted,
+                    row.busy,row.missed,row.present,0);
                 if(action==CongestionAction.None)continue;
                 if(actions.Count==0&&i!=first+4)throw new Exception("unexpected recovery time "+i);
                 actions.Add(action);
@@ -53,7 +56,7 @@ internal static class CongestionTests
         long now=90000;
         guard.Start(now);
         CongestionAction Sample(bool eligible=true,int busy=13,int submits=12,double present=120,int ms=1000,bool nv=true)
-            =>guard.Observe(now+=ms,ms,eligible,19,submits,busy,13,present,250,nv);
+            =>guard.Observe(now+=ms,ms,eligible,19,submits/2,submits,busy,13,nv?present:null,nv?15:250);
         for(int i=0;i<10;++i){
             if(Sample()!=0||Sample()!=0||Sample(false)!=0||Sample(busy:1)!=0||Sample(submits:38)!=0||
                 Sample(present:2)!=0||Sample(ms:3000)!=0)throw new Exception("false recovery");
@@ -62,5 +65,100 @@ internal static class CongestionTests
         for(int i=0;i<70;i++)if(Sample(submits:38)!=0)throw new Exception("stable session");
         if(Sample()!=0||Sample()!=0||Sample()!=CongestionAction.Drain)throw new Exception("recovery cooldown");
         Console.WriteLine("PASS congestion exclusions, worker latency fallback and rearm");
+    }
+
+    static void ReplayFsr(){
+        // 0.16.4, 21:20:53..21:21:17. The old log gives accepted inputs
+        // (HUD denominator), not realCount. Also replay a one-frame offset.
+        (int ms,int accepted,int busy,int fps,double worker)[] trace=[
+            (1048,8,8,15,195.79),(1016,8,7,14,245.75),(1035,7,9,16,251.01),
+            (1048,6,6,11,283.33),(1058,8,7,13,234.47),(1019,6,8,12,282.80),
+            (1040,7,6,13,287.92),(1019,7,7,14,284.78),(1010,4,5,10,283.18),
+            (1011,8,6,14,215.36),(1033,7,8,14,227.62),(1053,7,8,13,252.38),
+            (1050,7,8,13,224.15),(996,6,6,12,260.51),(1038,6,7,12,305.82),
+            (1035,7,6,14,311.21),(989,6,6,12,322.14),(1012,6,7,12,307.02),
+            (1019,6,7,12,305.33),(1008,7,6,14,303.00),(1000,6,7,12,300.67),
+            (1011,6,7,12,301.80),(1003,7,6,14,302.10),(1020,7,7,14,284.37),
+            (1000,7,7,14,272.62)
+        ];
+        foreach(int offset in new[]{0,1,-1}){
+            var policy=new OutputCongestion();
+            long now=90000;
+            policy.Start(now-7000);
+            var actions=new List<CongestionAction>();
+            for(int i=0;i<trace.Length;i++){
+                var r=trace[i];
+                var action=policy.Observe(now+=r.ms,r.ms,true,r.accepted+r.busy,r.accepted+offset,
+                    (long)Math.Round(r.fps*r.ms/1000.0),r.busy,r.busy,null,r.worker);
+                if(action==CongestionAction.None)continue;
+                if(actions.Count==0 && i!=2)throw new Exception("FSR recovery time");
+                actions.Add(action);
+                if(action==CongestionAction.Original)break;
+                policy.Start(now);
+            }
+            if(!actions.SequenceEqual(new[]{CongestionAction.Drain,CongestionAction.Rebuild,CongestionAction.Original}))
+                throw new Exception("FSR sustained queue rejects "+offset);
+        }
+        Console.WriteLine("PASS FSR 25-window replay with completion skew: Drain,Rebuild,Original");
+    }
+
+    static void CheckOriginalThroughput(){
+        var queue=new QueuePressure();
+        queue.Observe(true,6,7,1000);
+        if(queue.Cap!=0)throw new Exception("early low-rate cap");
+        queue.Observe(true,7,6,1000);
+        if(queue.Cap!=24 || queue.Limit(20)!=20)throw new Exception("lost queue floor or manual cap");
+        foreach(int factor in new[]{2,3,4}){
+            // AMD and Intel provide worker timing. Streamline (including
+            // CUDA XeFG) can stall in either Present or input retirement.
+            foreach(var (present,worker) in new (double?,double)[]{(null,110),(65,5),(2,200)}){
+                var policy=new OutputCongestion();
+                long now=90000;
+                policy.Start(now-5000);
+                for(int i=1;i<=3;i++){
+                    var result=policy.Observe(now+=1000,1000,true,14,7,7*factor,7,7,present,worker);
+                    if(result!=(i==3?CongestionAction.Drain:CongestionAction.None))throw new Exception("masked x"+factor);
+                }
+            }
+        }
+        var guard=new OutputCongestion();
+        long time=90000;
+        guard.Start(time-5000);
+        for(int i=0;i<10;i++){
+            // Two bad samples interrupted by pause/loading, missing inputs,
+            // fast processing, high throughput, or missing timing data.
+            foreach(var (eligible,offered,completed,busy,missed,delay) in new[]{
+                (false,14,7,7,7,250),(true,14,7,2,7,250),(true,14,7,7,7,32),
+                (true,60,30,30,30,120),(true,8,8,0,0,300),(true,14,7,7,7,0)}){
+                if(guard.Observe(time+=1000,1000,true,14,7,28,7,7,null,250)!=0 ||
+                   guard.Observe(time+=1000,1000,true,14,7,28,7,7,null,250)!=0 ||
+                   guard.Observe(time+=1000,1000,eligible,offered,completed,completed*4,busy,missed,null,delay)!=0)
+                    throw new Exception("false masked recovery");
+            }
+        }
+        CongestionAction LowRate(int ms=1000)=>guard.Observe(time+=ms,ms,true,8,4,16,4,4,null,240);
+        if(LowRate()!=0 || LowRate()!=0 || LowRate(3000)!=0 ||
+           LowRate()!=0 || LowRate()!=0 || LowRate()!=CongestionAction.Drain)
+            throw new Exception("low input rate and gap");
+        guard.Start(time);
+        for(int i=0;i<8;i++)if(LowRate()!=0)throw new Exception("early recovery retry");
+        if(LowRate()!=CongestionAction.Rebuild)throw new Exception("missing bounded retry");
+        guard.Rebuilt(time);
+        guard.Start(time);
+        for(int i=0;i<70;i++)
+            if(guard.Observe(time+=1000,1000,true,40,40,120,0,0,2,18)!=0)
+                throw new Exception("escalated after healthy resume");
+        if(LowRate()!=0 || LowRate()!=0 || LowRate()!=CongestionAction.Drain)
+            throw new Exception("masked recovery failed to rearm");
+        var manual=new OutputCongestion();
+        manual.Start(time-5000);
+        for(int i=1;i<=4;i++){
+            bool pending=i%2==1;
+            var action=manual.Observe(time+=1000,1000,true,13,pending?6:7,pending?12:14,
+                pending?7:6,pending?7:6,null,300,stopPending:pending);
+            if(action!=(i==4?CongestionAction.Drain:CongestionAction.None))
+                throw new Exception("alternating manual stop priority");
+        }
+        Console.WriteLine("PASS x2/x3/x4 original-frame pressure, NV timing and false positives");
     }
 }

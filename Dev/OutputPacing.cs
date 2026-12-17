@@ -51,7 +51,10 @@ internal sealed class QueuePressure
     }
     internal void Observe(bool eligible,long completed,int busy,long ms)
     {
-        if(!eligible||ms is <800 or >1600||completed<12){Reset();return;}
+        if(!eligible||ms is <800 or >1600||completed<=0){Reset();return;}
+        // At very low throughput hold the existing pacing floor while the
+        // recovery policy checks for a sustained stall. Never cap to 6 FPS.
+        if(completed<12 && busy<3){Reset();return;}
         if(busy>=3 && busy*10L>=completed+busy){
             stable=0;
             if(++overloaded<2)return;
@@ -122,15 +125,26 @@ internal sealed class OutputCongestion
         previous=0;
         eligibleAt=Math.Max(now+2500,lastAttempt+7000);
     }
-    internal CongestionAction Observe(long now,long ms,bool eligible,long inputs,long outputs,
-        int busy,int missed,double presentMs,double workerMs,bool hasPresent){
+    internal CongestionAction Observe(long now,long ms,bool eligible,long inputs,long completed,long outputs,
+        int busy,int missed,double? presentMs,double workerMs,bool stopPending=false){
         if(previous!=0&&now-previous is <800 or >1600)consecutive=0;
         previous=now;
-        bool stalled=eligible&&now>=eligibleAt&&ms is >=800 and <=1600&&inputs*1000>=10*ms&&
-            outputs>=0&&outputs*100<=inputs*85&&busy>=5&&busy*5L>=inputs*2&&busy*5L>=missed*4L&&
-            (hasPresent?presentMs>=55:workerMs>=100);
+        // A x2..x4 stream can submit as many frames as the game offers even
+        // when the worker loses half the originals. realCount advances once
+        // per completed input on every backend, independently of FG output.
+        bool outputDeficit=inputs*1000>=10*ms && busy>=5 && outputs*100<=inputs*85;
+        bool sourceDeficit=inputs*1000>=6*ms && busy>=3 &&
+            completed*1000<24*ms && completed*100<=inputs*65;
+        // NV Present can finish quickly while waiting for input reuse takes
+        // most of the frame. A missing timing sample is not a fast Present.
+        bool delayed=presentMs>=55 || workerMs>=(presentMs.HasValue?150:100);
+        bool stalled=eligible && now>=eligibleAt && ms is >=800 and <=1600 &&
+            completed>=0 && outputs>=0 && busy<=missed && missed<=inputs &&
+            busy*5L>=inputs*2 && busy*5L>=missed*4L && delayed && (outputDeficit||sourceDeficit);
         if(!stalled){consecutive=0;return CongestionAction.None;}
-        if(++consecutive<3)return CongestionAction.None;
+        // Alternating above/below the manual stop threshold must not clear
+        // persistent pressure. Defer action until the pending stop resolves.
+        if(++consecutive<3 || stopPending)return CongestionAction.None;
         consecutive=0;
         if(now-lastAttempt>60000)attempts=0;
         lastAttempt=now;
