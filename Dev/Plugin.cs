@@ -76,6 +76,7 @@ public sealed partial class Plugin : IDalamudPlugin
         this.commands = commands;
         var dir = pi.GetPluginConfigDirectory();
         lwSetup=new(AppContextGameDir(),dir);
+        InitLightLook(dir);
         cache = new(Path.Combine(dir, "DLSS"));
         Directory.CreateDirectory(cache.Root);
         log = new FileLog(dir);
@@ -184,7 +185,7 @@ public sealed partial class Plugin : IDalamudPlugin
     }
 
     private void Toggle() { visible = !visible; confirmRestore=false; lwConfirm=null; if (visible&&page==2) Refresh(); }
-    private void UpdateTrial(Dalamud.Plugin.Services.IFramework _) { trial.Tick(); UpdateQuality(); }
+    private void UpdateTrial(Dalamud.Plugin.Services.IFramework _) { trial.Tick(); UpdateQuality(); UpdateLightLook(); }
     private void Draw()
     {
         fg?.Drawn();
@@ -571,6 +572,7 @@ public sealed partial class Plugin : IDalamudPlugin
         if(initialized)cleanup.Run(RestoreOrHandOff);
         reportCancel.Cancel();
         reportCancel.Dispose();
+        cleanup.Run(DisposeLightLook);
         cleanup.Run(DisposeQuality);
         cleanup.Release(gpuLoad);
         cleanup.Release(presentation);

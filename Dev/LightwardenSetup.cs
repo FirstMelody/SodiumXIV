@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 namespace FramePerfect;
 
 // Keep the two upstream archives paired. Never patch, overwrite or redistribute a vendor binary.
-internal sealed class LightwardenSetup(string game,string sodium)
+internal sealed class LightwardenSetup(string game,string sodium,bool useControls=true)
 {
     internal const string Version="1.208.4";
     internal const string Repo="https://raw.githubusercontent.com/hbyunjoe/FFXIV-Lightwarden/main/repo.json";
@@ -25,7 +25,28 @@ internal sealed class LightwardenSetup(string game,string sodium)
     static readonly string[] HostFiles=["SodiumLight.ini","SodiumLightPreset.ini","SodiumLight-Notices.txt","SodiumLightApi.dll","dxgi.dll"];
     static readonly string[] OtherHosts=["d3d11.dll","ReShade64.dll","GShade64.dll","GShade.ini","d3d9.dll","dinput8.dll"];
     static readonly string[] Proxies=[..OtherHosts,..HostFiles,"SodiumLight.log"];
+    internal const string Controller="SodiumLightControl.addon64";
     static readonly bool Bundled=typeof(LightwardenSetup).Assembly.GetManifestResourceInfo("SodiumLight.zip")!=null;
+    static readonly string Payload=Bundled?"SodiumLight.zip":"SodiumLight.Controls.zip";
+    internal bool BuiltIn {get;}=useControls&&typeof(LightwardenSetup).Assembly.GetManifestResourceInfo(Payload)!=null;
+    internal void AddControls(){
+        if(!BuiltIn)throw new InvalidOperationException("缺少内置控制组件");
+        using var guard=new FileStream(Path.Combine(sodium,"lightwarden.lock"),FileMode.OpenOrCreate,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
+        var status=Inspect();
+        if(status.Block!=""||!status.CanAddControls)throw new IOException("安装环境已变化，请重新检测");
+        using var renderer=File.OpenRead(Path.Combine(game,"Lightwarden.addon64"));
+        if(Convert.ToHexString(SHA256.HashData(renderer))!=LightLink.RendererHash)
+            throw new IOException("请先确认光照渲染组件为官方 1.208.4");
+        using var stream=typeof(LightwardenSetup).Assembly.GetManifestResourceStream(Payload)!;
+        using var zip=new ZipArchive(stream);
+        var dest=Path.Combine(game,Controller);
+        CheckPath(game,dest);
+        var temp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            zip.GetEntry(Controller)!.ExtractToFile(temp);
+            File.Move(temp,dest);
+        }finally{if(File.Exists(temp))File.Delete(temp);}
+    }
     static bool ActiveInjector(){
         if(!OperatingSystem.IsWindows())return false;
         using var process=System.Diagnostics.Process.GetCurrentProcess();
@@ -49,7 +70,8 @@ internal sealed class LightwardenSetup(string game,string sodium)
         if(File.Exists(proxy)&&System.Diagnostics.FileVersionInfo.GetVersionInfo(proxy).ProductName=="SodiumLight"){
             var other=OtherHosts.FirstOrDefault(name=>Path.Exists(Path.Combine(game,name)));
             if(other!=null)conflict=$"发现 {other} 与 SodiumLight 并存，请先检查重复加载";
-            else if(live.Route==-2||!File.Exists(Path.Combine(game,"SodiumLightApi.dll")))
+            else if(live.Route==-2||!File.Exists(Path.Combine(game,"SodiumLightApi.dll"))||
+                (BuiltIn&&System.Diagnostics.FileVersionInfo.GetVersionInfo(proxy).FilePrivatePart<3))
                 conflict="SodiumLight 为旧版或接口库缺失，请退出游戏后更新专用宿主";
             return Host.SodiumLight;
         }
@@ -90,8 +112,9 @@ internal sealed class LightwardenSetup(string game,string sodium)
         }
     }
 
-    internal sealed record Status(int Files,bool Standard,bool Configured,string Block,string Warning,Host Mode,LightwardenHost Live){
-        internal bool Complete=>Files==Resources.Length&&Standard&&Configured&&Block==""&&Warning=="";
+    internal sealed record Status(int Files,bool Standard,bool Configured,string Block,string Warning,Host Mode,LightwardenHost Live,bool MissingControls){
+        internal bool CanAddControls=>MissingControls&&Files==Resources.Length&&Standard&&Mode!=Host.OfferSodiumLight;
+        internal bool Complete=>!MissingControls&&Files==Resources.Length&&Standard&&Configured&&Block==""&&Warning=="";
         public override string ToString()=>$"{Live.Description} · {(Mode==Host.ReShade?"ReShade 配置":Mode==Host.SodiumLight?"SodiumLight 配置":"可安装 SodiumLight")} · 资源 {Files}/{Resources.Length} · ReShade.fxh {(Standard?"已安装":"缺失")} · 深度与路径 {(Configured?"已配置":"待配置")}";
     }
 
@@ -114,8 +137,9 @@ internal sealed class LightwardenSetup(string game,string sodium)
             block="专用宿主的预设或深度配置不完整，请退出游戏后恢复 SodiumLight 配置";
         else if(mode==Host.ReShade&&ini.Length==0)block=live.External!=""?"外部宿主已加载，未找到游戏目录的 ReShade.ini，请检查其配置路径":"请先安装并启动支持完整附加组件的 ReShade";
         else if(ini.Split('\n').Any(line=>line.TrimStart().StartsWith("DisabledAddons=",StringComparison.OrdinalIgnoreCase)&&
-            (line.Contains("Generic Depth",StringComparison.OrdinalIgnoreCase)||line.Contains("Lightwarden",StringComparison.OrdinalIgnoreCase))))
-            block="请在 ReShade 中启用 Generic Depth 和 Lightwarden";
+            (line.Contains("Generic Depth",StringComparison.OrdinalIgnoreCase)||line.Contains("Lightwarden",StringComparison.OrdinalIgnoreCase)||
+             (BuiltIn&&line.Contains("SodiumXIV Light Controls",StringComparison.OrdinalIgnoreCase)))))
+            block="请在 ReShade 中启用 Generic Depth、Lightwarden 和已安装的 SodiumXIV Light Controls";
         if(Directory.Exists(Managed)){
             foreach(var dir in Directory.EnumerateDirectories(Managed)){
                 if(!File.Exists(Path.Combine(dir,"Lightwarden.dll")))continue;
@@ -123,8 +147,8 @@ internal sealed class LightwardenSetup(string game,string sodium)
                 if(v!=Version&&v!=Version+".0")block=$"存在卫月端 {v}，已保留原版。请使用匹配版本的渲染包。";
             }
         }
-        if(File.Exists(Profile))LightwardenConfig.Profile(Read(Profile),out warning);
-        return new(files,File.Exists(Standard),configured,block,warning,mode,live);
+        if(!BuiltIn&&File.Exists(Profile))LightwardenConfig.Profile(Read(Profile),out warning);
+        return new(files,File.Exists(Standard),configured,block,warning,mode,live,BuiltIn&&!File.Exists(Path.Combine(game,Controller)));
     }
 
     static async Task<byte[]> Fetch(HttpClient http,Package package,CancellationToken ct){
@@ -166,7 +190,7 @@ internal sealed class LightwardenSetup(string game,string sodium)
         if(status.Block!="")throw new InvalidOperationException(status.Block);
         if(status.Mode!=approved)throw new IOException("宿主发生变化，请重新确认安装方式");
         if(status.Warning!=""&&loaded())throw new IOException("请先在卫月中停用 Lightwarden，再应用兼容配置");
-        bool installPlugin=!knownPlugin&&(!Directory.Exists(Managed)||!Directory.EnumerateFileSystemEntries(Managed).Any());
+        bool installPlugin=!BuiltIn&&!knownPlugin&&(!Directory.Exists(Managed)||!Directory.EnumerateFileSystemEntries(Managed).Any());
         if(installPlugin&&(!Directory.Exists(Installed)||!Path.GetFileName(Configs).Equals("pluginConfigs",StringComparison.OrdinalIgnoreCase)))
             throw new IOException("未识别卫月安装目录，请先通过卫月安装 Lightwarden");
         string stage=Path.Combine(sodium,"lw-"+Guid.NewGuid().ToString("N"));
@@ -200,11 +224,13 @@ internal sealed class LightwardenSetup(string game,string sodium)
                 File.WriteAllBytes(Path.Combine(render,ShaderDir+"ReShade.fxh"),await Fetch(http,Header,ct));
                 names.Add(ShaderDir+"ReShade.fxh");
             }
-            if(approved==Host.OfferSodiumLight){
-                using var payload=typeof(LightwardenSetup).Assembly.GetManifestResourceStream("SodiumLight.zip")
+            if(BuiltIn||approved==Host.OfferSodiumLight){
+                using var payload=typeof(LightwardenSetup).Assembly.GetManifestResourceStream(Payload)
                     ??throw new IOException("缺少专用宿主");
                 using var zip=new ZipArchive(payload);
-                foreach(var file in HostFiles){
+                var add=approved==Host.OfferSodiumLight?HostFiles.ToList():new List<string>();
+                if(BuiltIn)add.Insert(0,Controller);
+                foreach(var file in add){
                     var entry=zip.GetEntry(file)??throw new InvalidDataException("缺少 "+file);
                     entry.ExtractToFile(Path.Combine(render,file));
                     names.Add(file);

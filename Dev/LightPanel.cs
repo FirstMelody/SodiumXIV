@@ -1,0 +1,187 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Game.ClientState.Conditions;
+
+namespace FramePerfect;
+
+public sealed partial class Plugin
+{
+    private LightLook? lightLook;
+    private LightLink? lightLink;
+    private string lightPath="",lightMessage="",lightSaveError="";
+    private bool lightChanged=true,lightVerified;
+    private int lightInstalled,lightCheckPlugins=1,lightSlot;
+    private long lightSaveAt,lightPoll,lightStatusAt,lightWindow;
+    private Task<(bool Single,bool Valid,long Window)>? lightProbe;
+
+    private void InitLightLook(string dir){
+        if(!lwSetup.BuiltIn)return;
+        lightPath=Path.Combine(dir,"LightLook.json");
+        try{lightLook=LightLook.Load(lightPath);}
+        catch(Exception e){lightSaveError="未读取内置光照配置，原文件已保留 · "+e.Message;}
+    }
+    private void EditLook(bool activate=false){
+        if(activate)lightLook!.Enabled=true;
+        lightSaveAt=Environment.TickCount64+450;
+        lightChanged=true;
+        if(lightLink==null)lightPoll=0;
+    }
+    private void SaveLightLook(){
+        if(lightSaveAt==0)return;
+        lightSaveAt=0;
+        try{lightLook?.Save(lightPath);lightSaveError="";}
+        catch(Exception e){lightSaveError="光照配置未保存 · "+e.Message;}
+    }
+    private void DisposeLightLook(){
+        lightLink?.Dispose();
+        lightLink=null;
+        if(lightLook!=null&&Interlocked.Exchange(ref lightInstalled,0)!=0)EditLook(true);
+        SaveLightLook();
+    }
+    private void StopLightLink(string message){
+        lightLink?.Dispose();
+        lightLink=null;
+        lightMessage=message;
+    }
+
+    private static (bool Single,bool Valid,long Window) ProbeLighting(bool verify){
+        using var self=Process.GetCurrentProcess();
+        var games=Process.GetProcessesByName("ffxiv_dx11");
+        try{
+            if(games.Length!=1||games[0].Id!=self.Id)return (false,false,0);
+        }finally{foreach(var p in games)p.Dispose();}
+        var window=self.MainWindowHandle;
+        if(verify){
+            var path=Path.Combine(AppContextGameDir(),"Lightwarden.addon64");
+            using var file=File.OpenRead(path);
+            if(Convert.ToHexString(SHA256.HashData(file))!=LightLink.RendererHash)return (true,false,0);
+        }
+        return (true,true,window);
+    }
+
+
+    private unsafe void UpdateLightLook(){
+        if(lightLook==null||shuttingDown!=0)return;
+        try{
+            var now=Environment.TickCount64;
+            if(Interlocked.Exchange(ref lightInstalled,0)!=0)EditLook(true);
+            if(lightSaveAt!=0&&now>=lightSaveAt)SaveLightLook();
+            if(Interlocked.Exchange(ref lightCheckPlugins,0)!=0){
+                ReadLightwardenPlugin();
+                lightPoll=0;
+            }
+            if(!lightLook.Enabled||lwLoaded){
+                StopLightLink(lwLoaded?"原版卫月插件正在控制，内置调节已暂停":"内置调节已关闭");
+                return;
+            }
+            if(lightProbe is {IsCompleted:true} check){
+                lightProbe=null;
+                var (single,valid,window)=check.GetAwaiter().GetResult();
+                if(!single){StopLightLink("多开时已暂停内置光照，避免写入其他游戏窗口");return;}
+                if(!valid){StopLightLink("渲染组件与官方 1.208.4 校验值不同，已暂停");return;}
+                if(window==0){StopLightLink("等待游戏窗口");return;}
+                lightVerified=true;
+                if(lightWindow!=window)StopLightLink("重新匹配游戏窗口");
+                lightWindow=window;
+                if(lightLink==null&&!lwLoaded){
+                    lightLink=LightLink.Open(window);
+                    lightChanged=true;lightStatusAt=0;
+                }
+            }
+            if(now>=lightPoll){
+                lightPoll=now+2500;
+                ReadLightwardenPlugin();
+                if(lwLoaded){StopLightLink("原版卫月插件已接管");return;}
+                if(NrModule("Lightwarden.addon64")==0||NrModule(LightwardenSetup.Controller)==0){
+                    lightVerified=false;
+                    StopLightLink("等待渲染与控制组件。安装完成后请重启游戏。");
+                    return;
+                }
+                if(lightProbe==null){
+                    var verify=!lightVerified;
+                    lightProbe=Task.Run(()=>ProbeLighting(verify));
+                }
+            }
+            if(lightLink==null)return;
+            var manager=FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CameraManager.Instance();
+            var scene=manager==null?null:manager->CurrentCamera;
+            var camera=scene==null?null:scene->RenderCamera;
+            var mode=ClientState.IsGPosing?2:Condition[ConditionFlag.WatchingCutscene]||
+                Condition[ConditionFlag.OccupiedInCutSceneEvent]||Condition[ConditionFlag.WatchingCutscene78]?1:0;
+            lightLink.Tick(lightLook,lightChanged,camera==null?0:camera->FoV,camera==null?0:camera->AspectRatio,
+                camera==null?0:camera->NearPlane,mode);
+            lightChanged=false;
+            if(now>=lightStatusAt){
+                lightStatusAt=now+1000;
+                var post=(lightLink.Post&255) switch{1=>"UI 前",2=>"帧尾",3=>"REST 冲突",7=>"输出链冲突",_=>"等待 UI 识别"};
+                lightMessage=$"内置控制 · 后期参数 {lightLink.Matched}/{LightLook.Effects} · {(lightLink.SceneAlive?"场景已连接":"等待场景反馈")} · {post}";
+                if(lightLink.Matched==0)lightMessage+=" · 等待特效，请检查效果路径及预设";
+            }
+        }catch(Exception e){
+            StopLightLink(e is FileNotFoundException?"等待渲染组件建立通信":e.Message);
+            lightPoll=Environment.TickCount64+2500;
+        }
+    }
+
+    private void DrawLightLook(){
+        if(lightSaveError!="")ImGui.TextWrapped(lightSaveError);
+        if(lightLook is not {} look)return;
+        if(lwLoaded){
+            ImGui.TextWrapped("原版 Lightwarden 卫月插件已接管。要用内置调节，请在卫月中停用它，无需卸载。");
+            return;
+        }
+        bool enabled=look.Enabled;
+        if(Switch("启用内置光照",ref enabled,"##lwEnabled")){
+            look.Enabled=enabled;
+            EditLook();
+        }
+        ImGui.TextWrapped(lightMessage);
+        if(!look.Enabled)return;
+        if(lightLink==null)ImGui.TextWrapped("可提前编辑预设。首次使用需安装渲染组件并重启游戏。");
+
+        if(ImGui.Button("自然##lw")){look.Style(0);EditLook();}
+        ImGui.SameLine();
+        if(ImGui.Button("轻量##lw")){look.Style(1);EditLook();}
+        ImGui.SameLine();
+        if(ImGui.Button("人像##lw")){look.Style(2);EditLook();}
+        ImGui.SameLine();
+        if(ImGui.Button($"预设槽 {lightSlot+1} ▾##lw"))ImGui.OpenPopup("lwSlots");
+        if(ImGui.BeginPopup("lwSlots")){
+            for(int i=0;i<3;i++)if(ImGui.Selectable($"预设槽 {i+1}"+(look.Slots[i]==null?"（空）":"")))lightSlot=i;
+            ImGui.EndPopup();
+        }
+        if(ImGui.Button("保存当前预设##lw")){look.Slots[lightSlot]=new(look.Current);EditLook();}
+        if(look.Slots[lightSlot] is {} saved){
+            ImGui.SameLine();
+            if(ImGui.Button("读取预设##lw")){look.Apply(saved);EditLook();}
+        }
+        foreach(var group in LightGroups){
+            if(!ImGui.TreeNode(group.Key+"##lw"))continue;
+            foreach(var key in group){
+                ImGui.PushID(key.Key);
+                var v=look.Current[key.Key];
+                bool edit=false;
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextColored(Subtle,key.Label);
+                ImGui.SameLine(11.8f*Em);
+                if(key.Kind=='T'){
+                    bool on=v!=0;
+                    edit=Switch(on?"已开":"已关",ref on,"##toggle");
+                    v=on?1:0;
+                }else if(key.Options is {} choices){
+                    ImGui.SetNextItemWidth(Math.Max(4*Em,Space-Em));
+                    if(ImGui.BeginCombo("##list",choices[(int)v])){
+                        for(int i=0;i<choices.Length;i++)if(ImGui.Selectable(choices[i],i==(int)v)){v=i;edit=true;}
+                        ImGui.EndCombo();
+                    }
+                }else edit=ValueSlider("##value",ref v,key.Min,key.Max,v.ToString("0.###"));
+                if(edit){look.Set(key,v);EditLook();}
+                ImGui.PopID();
+            }
+            ImGui.TreePop();
+        }
+        Section("渲染组件与兼容性");
+    }
+    private static readonly IGrouping<string,LightSetting>[] LightGroups=LightLook.All.GroupBy(x=>x.Group).ToArray();
+}

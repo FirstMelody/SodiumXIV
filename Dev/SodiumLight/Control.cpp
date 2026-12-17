@@ -1,0 +1,151 @@
+// SodiumXIV's optional, process-local ReShade add-on. Only access FX on the
+// runtime thread. Never retain ReShade variable/technique handles across frames.
+#include <windows.h>
+#include <reshade.hpp>
+#include <algorithm>
+#include <cmath>
+#include <mutex>
+
+using Runtime = reshade::api::effect_runtime;
+struct Setting { const char *file, *name; char kind; float low, high; };
+#include "Controls.inc"
+static_assert(std::size(settings) <= 64);
+
+struct Channel {
+    DWORD magic, version;
+    volatile LONG seq;
+    DWORD count;
+    ULONGLONG tick;
+    LONG ack;
+    DWORD matched;
+    UINT64 window;
+    UINT64 mask;
+    DWORD applied;
+    DWORD reserved[3];
+    float values[64];
+};
+static_assert(offsetof(Channel, values) == 64);
+static HANDLE file;
+static Channel *channel;
+static std::mutex guard;
+static Runtime *owner;
+static float initial[64], last[64];
+static UINT64 saved;
+static LONG generation;
+static ULONGLONG retry;
+
+static bool update(Runtime *rt, unsigned i, float value, bool restore) {
+    const auto &s = settings[i];
+    const UINT64 bit = 1ull<<i;
+    if (restore && !(saved & bit)) return false;
+    auto technique = reshade::api::effect_technique{};
+    auto uniform = reshade::api::effect_uniform_variable{};
+    float current;
+    if(s.kind=='T'){
+        technique=rt->find_technique(s.file,s.name);
+        if (!technique.handle) return false;
+        current=rt->get_technique_state(technique)?1.f:0.f;
+    }else{
+        uniform=rt->find_uniform_variable(s.file,s.name);
+        if (!uniform.handle) return false;
+        if(s.kind=='I'){
+            int v=0;
+            rt->get_uniform_value_int(uniform,&v,1);
+            current=static_cast<float>(v);
+        }else rt->get_uniform_value_float(uniform,&current,1);
+    }
+    if(restore){
+        if(current!=last[i])return false; // Preserve edits made by another owner.
+        value=initial[i];
+    }else{
+        if(!std::isfinite(value))return false;
+        value=std::clamp(value,s.low,s.high);
+        if(s.kind!='F')value=std::round(value);
+        if(!(saved & bit))initial[i]=current;
+        saved|=bit;
+        last[i]=value;
+    }
+    if(current!=value){
+        if(s.kind=='T')rt->set_technique_state(technique,value!=0);
+        else if(s.kind=='I'){
+            const int v=static_cast<int>(value);
+            rt->set_uniform_value_int(uniform,&v,1);
+        }else rt->set_uniform_value_float(uniform,&value,1);
+    }
+    return true;
+}
+
+static void reset(){
+    owner=nullptr; saved=0; generation=0; retry=0;
+    channel->matched=channel->applied=0;
+    channel->mask=0;
+    InterlockedExchange(&channel->ack,0);
+}
+static void invalidate(Runtime *rt){
+    std::lock_guard lock(guard);
+    if(rt==owner)reset();
+}
+static void presetChanged(Runtime *rt,const char *){invalidate(rt);}
+static void present(Runtime *rt){
+    std::lock_guard lock(guard);
+    auto &c=*channel;
+    if(owner && owner!=rt)return;
+    const LONG seq=InterlockedCompareExchange(&c.seq,0,0);
+    if(seq & 1)return;
+    const auto now=GetTickCount64();
+    const bool enabled=seq && c.tick && now-c.tick<1500 && c.count==std::size(settings);
+    if(!enabled){
+        if(owner){
+            for(unsigned i=0;i<std::size(settings);++i)update(rt,i,0,true);
+            reset();
+        }
+        return;
+    }
+    if(seq==generation && (retry==0 || now<retry))return;
+    if(rt->get_device()->get_api()!=reshade::api::device_api::d3d11 ||
+        (c.window && c.window!=reinterpret_cast<UINT64>(rt->get_hwnd())))return;
+    float values[64];
+    std::copy_n(c.values,std::size(settings),values);
+    if(seq!=InterlockedCompareExchange(&c.seq,0,0))return;
+    owner=rt;
+    generation=seq;
+    UINT64 mask=0;
+    unsigned count=0;
+    for(unsigned i=0;i<std::size(settings);++i){
+        if(update(rt,i,values[i],false)){mask|=1ull<<i; ++count;}
+    }
+    c.mask=mask;
+    c.matched=count;
+    c.applied++;
+    retry=count==std::size(settings)?0:now+1500;
+    InterlockedExchange(&c.ack,seq);
+}
+
+extern "C" {
+__declspec(dllexport) const char *NAME = "SodiumXIV Light Controls";
+__declspec(dllexport) bool AddonInit(HMODULE self, HMODULE){
+    if(!reshade::register_addon(self))return false;
+    wchar_t name[80];
+    swprintf_s(name,L"Local\\SodiumXIV.Light.%lu",GetCurrentProcessId());
+    file=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(Channel),name);
+    if(file)channel=static_cast<Channel*>(MapViewOfFile(file,FILE_MAP_ALL_ACCESS,0,0,sizeof(Channel)));
+    if(!channel){
+        if(file)CloseHandle(file);
+        reshade::unregister_addon(self);
+        return false;
+    }
+    channel->version=layout;
+    channel->magic=0x584C5753;
+    reshade::register_event<reshade::addon_event::reshade_present>(present);
+    reshade::register_event<reshade::addon_event::destroy_effect_runtime>(invalidate);
+    reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(invalidate);
+    reshade::register_event<reshade::addon_event::reshade_set_current_preset_path>(presetChanged);
+    return true;
+}
+__declspec(dllexport) void AddonUninit(HMODULE self, HMODULE){
+    reshade::unregister_addon(self);
+    std::lock_guard lock(guard);
+    if(channel){reset();UnmapViewOfFile(channel);channel=nullptr;}
+    if(file){CloseHandle(file);file=nullptr;}
+}
+}

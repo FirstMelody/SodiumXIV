@@ -1,7 +1,9 @@
 ﻿"""Generate the DX11-only build from the locked ReShade sources in Dev/obj."""
 from pathlib import Path
+from hashlib import sha256
 import re
 import subprocess
+import sys
 
 BASE = '18deaa52de0c425a78b329e9cb3c497281cd00ec'
 if subprocess.check_output(['git','rev-parse','HEAD']).decode().strip()!=BASE:
@@ -18,6 +20,17 @@ def put(name,text):
 def cut(text,start,end,replace=''):
     i=text.index(start)
     return text[:i]+replace+text[text.index(end,i):]
+
+controls = Path(__file__).with_name('Controls.txt').read_bytes()
+rows = []
+for line in controls.decode('utf-8-sig').splitlines():
+    effect, _, kind, name, _, low, high, *_ = line.split('|')
+    rows.append(f'    {{"Lightwarden_{effect}.fx", "{name}", \'{kind}\', {float(low)}f, {float(high)}f}},')
+layout = int.from_bytes(sha256(controls).digest()[:4], 'little')
+put('../Controls.inc', f'constexpr DWORD layout = {layout}u;\nconstexpr Setting settings[] = {{\n' + '\n'.join(rows) + '\n};\n')
+
+if sys.argv[1:] == ['controls-only']:
+    sys.exit(0)
 
 # DXGI shares COM wrappers between DirectX backends. Compile those, but
 # only register D3D11 and DXGI. The DX12 output and NR devices stay native.
@@ -92,7 +105,7 @@ p='examples/09-depth/generic_depth_addon.cpp'
 s=cut(original(p),'static void draw_settings_overlay','void register_addon_depth()')
 put(p,s.replace('#include <imgui.h>', '#include <cassert>').replace('reshade::register_overlay(nullptr, draw_settings_overlay);',''))
 p='source/addon_manager.cpp'
-s="// SodiumLight private API\n"+original(p).replace('if (path.extension() != L".addon" &&','if (_wcsicmp(path.filename().c_str(), L"Lightwarden.addon64") != 0) continue;\n\t\tif (path.extension() != L".addon" &&')
+s="// SodiumLight private API\n"+original(p).replace('if (path.extension() != L".addon" &&','if (_wcsicmp(path.filename().c_str(), L"Lightwarden.addon64") != 0 && _wcsicmp(path.filename().c_str(), L"SodiumLightControl.addon64") != 0) continue;\n\t\tif (path.extension() != L".addon" &&')
 s=cut(s,'\t{\taddon_info &info = addon_loaded_info.emplace_back();\n\t\tinfo.name = "Effect Runtime Sync"','#endif')
 put(p,s.replace('\tunregister_addon_effect_runtime_sync();',''))
 p='res/exports.def'
@@ -101,8 +114,8 @@ put(p,'EXPORTS\n'+s[s.index('\t; d3d11.dll'):s.index('\t; d3d12.dll')]+s[s.index
 put('res/version.h','''#define VERSION_MAJOR 6
 #define VERSION_MINOR 8
 #define VERSION_REVISION 0
-#define VERSION_BUILD 2
-#define VERSION_STRING_FILE "6.8.0.2"
+#define VERSION_BUILD 3
+#define VERSION_STRING_FILE "6.8.0.3"
 #define VERSION_STRING_PRODUCT "6.8.0 SodiumLight"
 ''')
 p='res/resource.rc'

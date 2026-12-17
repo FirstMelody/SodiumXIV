@@ -13,6 +13,10 @@ if ($WithSodiumLight) {
     if ($LASTEXITCODE -ne 0) { throw 'SodiumLight build failed' }
     $options += '-p:WithSodiumLight=true'
     $package = 'SodiumXIV-Light'
+} else {
+    & (Join-Path $root 'SodiumLight\build.cmd') controls-only
+    if ($LASTEXITCODE -ne 0) { throw 'Light controls build failed' }
+    $options += '-p:WithLightControls=true'
 }
 if ($env:DALAMUD_LIB_PATH) { $options += "-p:DalamudLibPath=$env:DALAMUD_LIB_PATH" }
 else { $env:DALAMUD_HOME = Join-Path $env:APPDATA 'XIVLauncherCN\addon\Hooks\dev' }
@@ -88,6 +92,8 @@ $zip = Join-Path $root "bin\Release\$package.zip"
 if ($WithSodiumLight) {
     Copy-Item "$root\obj\SodiumLight\SodiumLight-Notices.txt" $stage
     Copy-Item "$root\SodiumLight\SodiumLight.md" $stage
+} else {
+    Copy-Item "$root\obj\SodiumLight\reshade\LICENSE.md" "$stage\ReShade-SDK-LICENSE.md"
 }
 $forbidden=@($amd,'nvngx_dlss.dll','libxess.dll','libxess_fg.dll','libxell.dll')
 if(Get-ChildItem $stage -Recurse -File | Where-Object Name -In $forbidden){throw "Vendor runtime found in plugin package"}

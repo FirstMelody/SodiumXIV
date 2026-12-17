@@ -38,7 +38,7 @@ public sealed partial class Plugin
         return "";
     }
     private long lwNext;
-    private string LwReport()=>$"Lightwarden · {lwStatus} · 卫月端 {lwVersion??"未检测到"} · {LwBlock} {lwStatus?.Warning} {lwError} {lwLive} {lwConflict} {lwResult} · ReShade 帧中特效底图刷新 {fg?.MidframeCopies??0}";
+    private string LwReport()=>$"Lightwarden · {lwStatus} · {lightMessage} · 卫月端 {lwVersion??"未检测到"} · {LwBlock} {lwStatus?.Warning} {lwError} {lwLive} {lwConflict} {lwResult} · ReShade 帧中特效底图刷新 {fg?.MidframeCopies??0}";
 
     private void ScanLightwarden(){
         try{lwStatus=lwSetup.Inspect();lwResult=lwSetup.LastResult();lwError="";}
@@ -51,6 +51,11 @@ public sealed partial class Plugin
         lwConflict="";
         bool own=lwStatus?.Mode==LightwardenSetup.Host.SodiumLight;
         if(own&&NrModule("Lightwarden.addon64")==0)return "未加载渲染组件，请重启游戏并检查 SodiumLight.log";
+        if(!lwLoaded&&lwSetup.BuiltIn){
+            if(lightLink!=null){lwConflict=LiveOwnership();return "内置光照";}
+            if(NrModule("Lightwarden.addon64")==0)return "等待原版渲染组件加载";
+            return NrModule(LightwardenSetup.Controller)==0?"未加载内置控制组件":"内置控制已就绪";
+        }
         if(!lwLoaded)return NrModule("Lightwarden.addon64")==0?"卫月插件未加载":"渲染组件已加载，请在卫月中启用 Lightwarden";
         if(NrModule("Lightwarden.addon64")==0)return "卫月插件已加载，渲染组件未加载，请检查 ReShade 并重启游戏";
         try{
@@ -112,7 +117,8 @@ public sealed partial class Plugin
                 using var http=DllUpdater.CreateClient();
                 http.DefaultRequestHeaders.Accept.Clear();
                 await lwSetup.Install(http,known,()=>lwLoaded,s=>lwProgress=s,QueueReShadeSetup,token,approved);
-                lwProgress=approved!=LightwardenSetup.Host.ReShade
+                if(lwSetup.BuiltIn)Interlocked.Exchange(ref lightInstalled,1);
+                lwProgress=lwSetup.BuiltIn?"渲染组件已安装。请完整退出游戏后重启，输入 /sodium lw 直接调节。":approved!=LightwardenSetup.Host.ReShade
                     ?"请重启游戏，在卫月中启用 Lightwarden，输入 /lightwarden 加载官方预设。"
                     :"原版文件已就绪。请完整退出游戏，等待配置合并后再启动，在卫月中启用 Lightwarden，首次输入 /lightwarden 加载官方预设。";
             }catch(OperationCanceledException){lwProgress="下载取消或超时，请重试。";}
@@ -123,14 +129,31 @@ public sealed partial class Plugin
 
     private void DrawLightwarden(){
         if(lwExpand)ImGui.SetNextItemOpen(true);
-        if(!ImGui.CollapsingHeader("Lightwarden · 兼容与安装")){lwConfirm=null;return;}
+        if(!ImGui.CollapsingHeader("Lightwarden · 光照与后期")){lwConfirm=null;return;}
         if(lwExpand){lwExpand=false;ImGui.SetScrollHereY(0);}
         if(Environment.TickCount64>=lwNext){
             lwNext=Environment.TickCount64+1000;
             lwLive=LightwardenLive();
         }
         var status=lwStatus;
-        ImGui.TextWrapped($"卫月端 {lwVersion??"未检测到"} · {lwLive}");
+        if(lwSetup.BuiltIn){
+            if(!lwRunning&&status is {CanAddControls:true}&&LwBlock==""&&lwError==""){
+                ImGui.TextWrapped("原版渲染包已就绪。只需新增 SodiumLightControl.addon64，无需重新下载。");
+                if(Primary("补齐内置控制组件并在下次启动启用")){
+                    lwRunning=true;
+                    _=Task.Run(()=>{
+                        try{
+                            lwSetup.AddControls();
+                            Interlocked.Exchange(ref lightInstalled,1);
+                            lwProgress="已补齐。请重启游戏，若原版卫月插件已启用，请先停用它。";
+                        }catch(Exception e){lwProgress="未完成 · "+e.Message;}
+                        finally{scanRequested=true;lwRunning=false;}
+                    });
+                }
+            }
+            DrawLightLook();
+        }
+        else ImGui.TextWrapped($"卫月端 {lwVersion??"未检测到"} · {lwLive}");
         if(status!=null)ImGui.TextWrapped(status.ToString());
         if(fg is {SeparateHud:true} gen&&(gen.Combined||gen.Enabled))
             ImGui.TextWrapped($"ReShade 帧中特效底图刷新 {gen.MidframeCopies} 次 · {gen.UiStatusText}");
@@ -140,7 +163,7 @@ public sealed partial class Plugin
         if(lwError!="")ImGui.TextWrapped(lwError);
         var dedicated=status?.Mode is LightwardenSetup.Host.SodiumLight or LightwardenSetup.Host.OfferSodiumLight;
         ImGui.TextWrapped(dedicated
-            ?"SodiumLight 实验版沿用 ReShade 的 DX11 和特效引擎，只加载 Lightwarden，不提供 ReShade 菜单。卫月请选择 reshade_overlay。超分和补帧由 SodiumXIV 管理，使用 SDR。"
+            ?"SodiumLight 实验版沿用 ReShade 的 DX11 和特效引擎，只加载 Lightwarden 和内置控制组件，不提供 ReShade 菜单。卫月请选择 reshade_overlay。超分和补帧由 SodiumXIV 管理，使用 SDR。"
             :"使用支持完整附加组件的 ReShade。卫月的 ReShade 处理选 reshade_overlay，保持 Generic Depth 开启。超分与补帧由 SodiumXIV 管理，使用 SDR。");
         if(status?.Mode==LightwardenSetup.Host.SodiumLight)
             ImGui.TextWrapped("要停用，请退出游戏，确认游戏目录 dxgi.dll 产品名为 SodiumLight，再将其移出游戏目录。");
@@ -163,12 +186,13 @@ public sealed partial class Plugin
             if(status!=null&&LwBlock==""&&lwError==""&&(!lwLoaded||status.Warning=="")&&lwResult!="等待退出"){
                 bool offer=status.Mode==LightwardenSetup.Host.OfferSodiumLight;
                 if(lwConfirm!=status.Mode){
-                    if(Primary(offer?"安装 SodiumLight 和原版 Lightwarden":$"安装或修复兼容配置 · {LightwardenSetup.Version}"))lwConfirm=status.Mode;
+                    if(Primary(lwSetup.BuiltIn?(offer?"安装内置光照和 SodiumLight":"安装或修复内置光照组件"):offer?"安装 SodiumLight 和原版 Lightwarden":$"安装或修复兼容配置 · {LightwardenSetup.Version}"))lwConfirm=status.Mode;
                 }else{
-                    ImGui.TextWrapped("从作者 GitHub 下载原版光照组件和特效。缺少卫月端时安装原版插件，缺少 ReShade.fxh 时从官方补齐。保留现有二进制文件，不安装额外 FSR 库。");
+                    if(lwSetup.BuiltIn)ImGui.TextWrapped("安装作者的原版渲染组件、着色器和 SodiumLightControl.addon64。无需安装 Lightwarden 卫月插件，保留已有插件和配置。重启游戏后生效。");
+                    else ImGui.TextWrapped("从作者 GitHub 下载原版光照组件和特效。缺少卫月端时安装原版插件，缺少 ReShade.fxh 时从官方补齐。保留现有二进制文件，不安装额外 FSR 库。");
                     if(offer)ImGui.TextWrapped("将新增 dxgi.dll、SodiumLightApi.dll、配置和许可文件。下次启动时若检测到外部宿主，SodiumLight 只转发 DXGI。请勿在游戏运行中切换宿主。");
                     if(!dedicated)ImGui.TextWrapped("退出游戏后由一次性助手备份并配置 ReShade 搜索路径、反向深度和效果加载。");
-                    ImGui.TextWrapped("已有的 Lightwarden 配置会关闭超分接管与 HDR，开启 UI 前特效并保留透明度。需要重启游戏。");
+                    if(!lwSetup.BuiltIn)ImGui.TextWrapped("已有的 Lightwarden 配置会关闭超分接管与 HDR，开启 UI 前特效并保留透明度。需要重启游戏。");
                     if(Primary("确认下载并配置"))StartLightwarden();
                     ImGui.SameLine();
                     if(ImGui.Button("取消##lw"))lwConfirm=null;

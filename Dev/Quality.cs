@@ -71,6 +71,7 @@ public sealed partial class Plugin
     private int checkCapturePlugins=1;
     private void OnActivePluginsChanged(IActivePluginsChangedEventArgs _){
         Interlocked.Exchange(ref checkCapturePlugins,1);
+        Interlocked.Exchange(ref lightCheckPlugins,1);
         scanRequested=true;
     }
 

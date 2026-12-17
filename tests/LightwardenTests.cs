@@ -1,4 +1,5 @@
 ﻿using System.IO.Compression;
+using System.IO.MemoryMappedFiles;
 using System.Net;
 
 namespace FramePerfect;
@@ -17,7 +18,59 @@ internal static class LightwardenTests
         }
     }
 
+    static void Controls(){
+        var temp=Directory.CreateTempSubdirectory();
+        try{
+            string path=Path.Combine(temp.FullName,"LightLook.json");
+            var look=LightLook.Load(path);
+            look.Style(2);
+            var bloom=LightLook.All.Single(x=>x.Key=="Bloom.LW_ConvBloom");
+            look.Set(bloom,1);
+            if(look.Current["Bloom.LW_ConvBloom_Light"]!=0)throw new Exception("double bloom");
+            look.Slots[0]=new(look.Current);
+            look.Enabled=true;
+            look.Save(path);
+            var restored=LightLook.Load(path);
+            if(!restored.Enabled||restored.Slots[0]!["DoF.Lightwarden_DoF"]!=1||LightLook.Effects!=51)
+                throw new Exception("look save");
+            using var game=MemoryMappedFile.CreateNew(null,4096);
+            using var control=MemoryMappedFile.CreateNew(null,320);
+            using var b=game.CreateViewAccessor();
+            using var c=control.CreateViewAccessor();
+            c.Write(0,0x584C5753);
+            c.Write(4,LightLook.Layout);
+            b.Write(48,Environment.TickCount64);
+            b.Write(56,3);
+            b.Write(256+3748,0x401);
+            b.Write(40,Environment.TickCount64);
+            try{using var bad=new LightLink(control,game,1);throw new Exception("stole foreign heartbeat");}catch(IOException){}
+            b.Write(40,0L);
+            using(var link=new LightLink(control,game,1)){
+                restored.Current["GI"]=1;
+                link.Tick(restored,true,1.2f,1.6f,.1f,2);
+                var first=c.ReadInt32(8);
+                if(first==0||(first&1)!=0||c.ReadInt32(12)!=51||c.ReadInt64(32)!=1||
+                    b.ReadInt32(12)!=2||b.ReadSingle(64)!=1.2f||b.ReadInt32(56)!=3||
+                    b.ReadInt32(256+152)!=1||b.ReadInt32(256+3744)!=31||link.Post!=0x401)
+                    throw new Exception("bridge publish");
+                link.Tick(restored,false,1.3f,1.6f,.1f,0);
+                if(c.ReadInt32(8)!=first||b.ReadSingle(64)!=1.3f)throw new Exception("unexpected republish");
+                b.Write(8,100);
+                b.Write(40,42L);
+                try{link.Tick(restored,true,0,0,0,0);throw new Exception("foreign control ignored");}catch(IOException){}
+            }
+            if(c.ReadInt64(16)!=0||b.ReadInt64(40)!=42)throw new Exception("ownership on detach");
+            b.Write(40,0L);b.Write(256+48,0L);
+            using(var link=new LightLink(control,game,1))link.Tick(look,true,0,0,0,0);
+            if(b.ReadInt64(40)!=0||b.ReadInt64(304)!=0)throw new Exception("unload heartbeat");
+            c.Write(4,123);
+            try{using var bad=new LightLink(control,game,1);throw new Exception("bad ABI");}catch(InvalidDataException){}
+            Console.WriteLine("PASS LightLook presets, scene inputs, protocol, hand-off and disposal");
+        }finally{temp.Delete(true);}
+    }
+
     internal static void Run(){
+        Controls();
         const string input="[ADDON]\r\nDisabledAddons=Other\r\n[GENERAL]\r\nEffectSearchPaths=.\\,D:\\MyShaders\r\nPreprocessorDefinitions=X=7,RESHADE_DEPTH_INPUT_IS_REVERSED=0\r\n[Other]\r\nPerformanceMode=1\r\n";
         var output=ReShadeSettings.ReShade(input);
         if(!output.Contains("X=7,RESHADE_DEPTH_INPUT_IS_REVERSED=1")||!output.EndsWith("[Other]\r\nPerformanceMode=1\r\n")||
@@ -39,7 +92,7 @@ internal static class LightwardenTests
             File.WriteAllText(Path.Combine(game,"ffxiv_dx11.exe"),"");
             File.WriteAllText(ini,input);
             File.WriteAllText(settings,config);
-            var setup=new LightwardenSetup(game,sodium);
+            var setup=new LightwardenSetup(game,sodium,useControls:false);
             var handler=new Fixture(dir);
             using var http=new HttpClient(handler);
             void Install(bool loaded=false)=>setup.Install(http,false,()=>loaded,_=>{},ReShadeSettings.Apply,CancellationToken.None).GetAwaiter().GetResult();
@@ -90,6 +143,21 @@ internal static class LightwardenTests
                 if(fresh.Inspect().Block=="")throw new Exception("no host in regular build");
                 return;
             }
+            var integrated=root.CreateSubdirectory("Integrated").FullName;
+            var ownDir=Directory.CreateDirectory(Path.Combine(integrated,"pluginConfigs","SodiumXIV")).FullName;
+            var ext=Directory.CreateDirectory(Path.Combine(integrated,"game")).FullName;
+            File.WriteAllText(Path.Combine(ext,"ffxiv_dx11.exe"),"");
+            File.WriteAllText(Path.Combine(ext,"ReShade.ini"),output);
+            var own=new LightwardenSetup(ext,ownDir);
+            own.Install(http,false,()=>false,_=>{},ReShadeSettings.Apply,CancellationToken.None).GetAwaiter().GetResult();
+            var controller=Path.Combine(ext,LightwardenSetup.Controller);
+            if(!own.Inspect().Complete||!File.Exists(controller)||Directory.Exists(Path.Combine(integrated,"installedPlugins"))||
+               File.Exists(Path.Combine(ext,"dxgi.dll")))throw new Exception("independent installation");
+            File.Delete(controller);
+            own.AddControls();
+            if(!own.Inspect().Complete)throw new Exception("offline upgrade");
+            try{own.AddControls();throw new Exception("overwrote existing controller");}catch(IOException){}
+            Console.WriteLine("PASS independent Lightwarden controls with external ReShade and offline upgrade");
             const LightwardenSetup.Host offer=LightwardenSetup.Host.OfferSodiumLight;
             void InstallHost(LightwardenSetup.Host approved)=>fresh.Install(http,true,()=>false,_=>{},
                 (_,_)=>throw new Exception("private install edited ReShade.ini"),CancellationToken.None,approved).GetAwaiter().GetResult();

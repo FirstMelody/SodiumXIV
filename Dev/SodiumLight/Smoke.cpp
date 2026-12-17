@@ -8,8 +8,13 @@
 #include <cstring>
 using Microsoft::WRL::ComPtr;
 using namespace reshade;
+static float exposure;
+struct Setting {const char *file,*name; char kind; float low, high;};
+#include "Controls.inc"
 static unsigned total, active, finished, overlays, techniques;
 static void on_present(api::effect_runtime *rt) {
+    auto e=rt->find_uniform_variable("Lightwarden_Light.fx","LightExposure");
+    if(e.handle)rt->get_uniform_value_float(e,&exposure,1);
     total = active = 0;
     rt->enumerate_techniques(nullptr, [](api::effect_runtime *r, api::effect_technique t) {
         ++total;
@@ -67,12 +72,34 @@ static int run(HWND wnd) {
         }
     }
     printf("frames=%u active=%u finish=%u overlay=%u render=%u batch_ms_per_frame=%.4f\n",frames,active,finished,overlays,techniques,std::chrono::duration<double,std::milli>(clock::now()-begin).count()/180);
+    const bool timing=frames==210 && total==16 && finished==180 && overlays==180 && techniques==1980;
+    wchar_t name[80];
+    swprintf_s(name,L"Local\\SodiumXIV.Light.%lu",GetCurrentProcessId());
+    HANDLE file=OpenFileMappingW(FILE_MAP_ALL_ACCESS,FALSE,name);
+    if(!file)return 10;
+    auto c=static_cast<DWORD*>(MapViewOfFile(file,FILE_MAP_ALL_ACCESS,0,0,320));
+    if(!c || c[0]!=0x584C5753 || c[1]!=layout)return 11;
+    const float original=exposure;
+    c[2]=1; c[3]=std::size(settings);
+    *reinterpret_cast<UINT64*>(c+4)=GetTickCount64();
+    *reinterpret_cast<HWND*>(c+8)=wnd;
+    for(unsigned i=0;i<std::size(settings);++i)
+        reinterpret_cast<float*>(c+16)[i]=!strcmp(settings[i].name,"LightExposure")?1.75f:settings[i].low;
+    InterlockedExchange(reinterpret_cast<LONG*>(c+2),2);
+    for(int i=0;i<3;i++) { CHECK(sc->Present(0,0)); }
+    printf("controls=%lu/%lu exposure=%.3f enabled=%u\n",c[7],c[3],exposure,active);
+    bool changed=c[6]==2 && c[7]==c[3] && exposure==1.75f && active==0;
+    *reinterpret_cast<UINT64*>(c+4)=0;
+    for(int i=0;i<3;i++) { CHECK(sc->Present(0,0)); }
+    UnmapViewOfFile(c);
+    CloseHandle(file);
+    if(!changed || exposure!=original || active!=11)return 12;
     unregister_event<addon_event::reshade_render_technique>(on_render);
     unregister_event<addon_event::reshade_finish_effects>(on_finish);
     unregister_event<addon_event::reshade_overlay>(on_overlay);
     unregister_event<addon_event::reshade_present>(on_present);
     unregister_addon(GetModuleHandleW(nullptr));
-    return frames==210 && total==16 && finished==180 && overlays==180 && techniques==1980 ? 0 : 4;
+    return timing ? 0 : 4;
 }
 int main(int argc, char **argv) {
     // Require both imports during process startup. A duplicate ReShadeVersion

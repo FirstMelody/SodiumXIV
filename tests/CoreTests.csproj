@@ -7,9 +7,12 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="CleanWindow/**/*.cs;ImGui/**/*.cs;Lifecycle/**/*.cs" />
-    <Compile Include="../tools/LightwardenSetup/ReShadeSettings.cs;../Dev/LightwardenHost.cs;../Dev/LightwardenSetup.cs;../Dev/LightwardenConfig.cs;../Dev/NrResolution.cs;../Dev/NrIdentity.cs;../Dev/OutputPacing.cs;../Dev/HudProbe.cs;../Dev/FrameBoundary.cs;../Dev/PresentHistory.cs;../Dev/CallbackLifetime.cs;../Dev/Teardown.cs;../Dev/DiagnosticArchive.cs;../Dev/ModuleInventory.cs;../FileLog.cs" />
+    <Compile Include="../tools/LightwardenSetup/ReShadeSettings.cs;../Dev/LightLink.cs;../Dev/LightLook.cs;../Dev/LightwardenHost.cs;../Dev/LightwardenSetup.cs;../Dev/LightwardenConfig.cs;../Dev/NrResolution.cs;../Dev/NrIdentity.cs;../Dev/OutputPacing.cs;../Dev/HudProbe.cs;../Dev/FrameBoundary.cs;../Dev/PresentHistory.cs;../Dev/CallbackLifetime.cs;../Dev/Teardown.cs;../Dev/DiagnosticArchive.cs;../Dev/ModuleInventory.cs;../FileLog.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(WithSodiumLight)' == 'true'">
     <EmbeddedResource Include="../Dev/obj/SodiumLight/SodiumLight.zip" LogicalName="SodiumLight.zip" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../Dev/SodiumLight/Controls.txt" LogicalName="SodiumLight.Controls" />
   </ItemGroup>
 </Project>
