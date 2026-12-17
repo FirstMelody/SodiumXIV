@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -12,6 +13,7 @@ internal static class ReShadeSettings
     {
         string path=Path.Combine(game,"ReShade.ini");
         if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new IOException("不支持链接配置");
+        var inventory=new LightInventory(game,Directory.GetParent(backup)!.FullName);
         var encoding=new UTF8Encoding(false,true);
         var data=File.ReadAllBytes(path);
         string old=encoding.GetString(data).TrimStart('\uFEFF');
@@ -24,7 +26,42 @@ internal static class ReShadeSettings
             File.Copy(path,Path.Combine(backup,"ReShade.ini"));
             if(!data.SequenceEqual(File.ReadAllBytes(path)))throw new IOException("配置已更改，请重试");
             File.Replace(temp,path,null);
+            try{inventory.Changed(LightInventory.Ini,data);inventory.Save();}
+            catch{File.Copy(Path.Combine(backup,"ReShade.ini"),path,true);throw;}
         }finally{if(File.Exists(temp))File.Delete(temp);}
+    }
+
+    // ReShade may have saved unrelated changes during shutdown. Undo only
+    // keys whose current values still match the exact merge we wrote.
+    internal static byte[]? RestoreUnchangedKeys(byte[] original,byte[] current){
+        var utf=new UTF8Encoding(false,true);
+        try{
+            var before=utf.GetString(original).TrimStart('\uFEFF');
+            var merged=ReShade(before);
+            var now=utf.GetString(current);
+            var sep=now.Contains("\r\n")?"\r\n":"\n";
+            string[] Lines(string s)=>s.Replace("\r\n","\n").Split('\n');
+            Dictionary<string,int> Index(string[] lines){
+                var result=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+                bool active=false;
+                foreach(var i in Enumerable.Range(0,lines.Length)){
+                    string line=lines[i].Trim().TrimStart('\uFEFF');
+                    if(line.StartsWith("[",StringComparison.Ordinal))active=line.Equals("[GENERAL]",StringComparison.OrdinalIgnoreCase);
+                    int eq=line.IndexOf('=');
+                    if(active&&eq>0&&!line.StartsWith(";")&&!line.StartsWith("#"))result.Add(line.Substring(0,eq).Trim(),i);
+                }
+                return result;
+            }
+            var a=Lines(before);var b=Lines(merged);var c=Lines(now);
+            var initial=Index(a);var live=Index(c);
+            var remove=new HashSet<int>();
+            foreach(var key in Index(b)){
+                if(!live.TryGetValue(key.Key,out int index)||c[index]!=b[key.Value])continue;
+                if(initial.TryGetValue(key.Key,out int old))c[index]=a[old];else remove.Add(index);
+            }
+            var result=string.Join(sep,c.Where((_,i)=>!remove.Contains(i)));
+            return result==now?null:utf.GetBytes(result);
+        }catch(ArgumentException){return null;}catch(InvalidDataException){return null;}
     }
 
     internal static string ReShade(string text)

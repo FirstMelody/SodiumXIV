@@ -61,6 +61,11 @@ internal static class NrInstallerTests
             File.Move(model,Path.Combine(temp.FullName,NrInstaller.Model));
             await Install(NrInstaller.Variant.Fp16,true);
             if(handler.Requests.Count!=1||!File.Exists(model))throw new Exception("local reuse");
+            File.Delete(model);
+            File.Move(Path.Combine(temp.FullName,NrInstaller.Model),Path.Combine(temp.FullName,NrInstaller.Fp16.Name));
+            File.Move(Path.Combine(root,NrInstaller.Host),Path.Combine(temp.FullName,NrInstaller.Host));
+            await Install(NrInstaller.Variant.Fp16,true);
+            if(handler.Requests.Count!=1||!NrInstaller.Installed(root))throw new Exception("named release reuse");
             Console.WriteLine("PASS NR native and FP16 release assets, missing model repair, existing settings and local reuse");
         }finally{temp.Delete(true);}
     }

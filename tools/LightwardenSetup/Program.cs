@@ -9,7 +9,7 @@ namespace FramePerfect;
 internal static class Program
 {
     private static int Main(string[] args){
-        if(args.Length!=4&&args.Length!=6)return 2;
+        if(args.Length!=4&&args.Length!=5&&args.Length!=6)return 2;
         var backup=args[3];
         var log=Path.Combine(backup,"setup.log");
         try{
@@ -23,7 +23,21 @@ internal static class Program
                 Console.Out.Flush();
                 game.WaitForExit();
             }
-            if(!File.Exists(Path.Combine(args[2],"Lightwarden.addon64")))throw new IOException("未找到 Lightwarden 附加组件");
+            var backups=Directory.GetParent(backup).FullName;
+            using var mutation=new FileStream(Path.Combine(Directory.GetParent(backups).FullName,"lightwarden.lock"),
+                FileMode.OpenOrCreate,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
+            var inventory=new LightInventory(args[2],backups);
+            if(args.Length==5){
+                string result;
+                switch(args[4]){
+                    case "remove":result=inventory.Remove(backup);break;
+                    case "pause":inventory.ToggleReno(true);result="RenoDX 已停用";break;
+                    case "resume":inventory.ToggleReno(false);result="RenoDX 已恢复";break;
+                    default:throw new IOException("未知操作");
+                }
+                File.WriteAllText(log,result);
+                return 0;
+            }
             if(args.Length==6){
                 var target=Path.Combine(args[2],"SodiumLightControl.addon64");
                 var source=Path.Combine(backup,"controller.new");
@@ -39,6 +53,8 @@ internal static class Program
                         throw new IOException("控制组件已更改");
                     File.Copy(target,Path.Combine(backup,"controller.old"));
                     File.Replace(temp,target,null);
+                    try{inventory.UpdatedControl(args[4],args[5]);}
+                    catch{File.Copy(Path.Combine(backup,"controller.old"),target,true);throw;}
                 }finally{if(File.Exists(temp))File.Delete(temp);}
                 File.WriteAllText(log,"控制组件已更新");
                 return 0;
