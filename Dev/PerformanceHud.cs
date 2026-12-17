@@ -10,7 +10,7 @@ public sealed partial class Plugin
     private readonly float[] graph=new float[512];
     private readonly Vector2[] graphPoints=new Vector2[512];
     private int graphCount;
-    private long nextHud;
+    private long nextHud, nextScale;
     private bool resetHud, hudLogged;
     private string hudFps="-- FPS", hudTiming="采样中", hudScale="", hudReflex="";
     private string nativeRate="原生 -- FPS", extraRate="";
@@ -37,6 +37,10 @@ public sealed partial class Plugin
     }
     private void UpdateHud()
     {
+        var now=Environment.TickCount64;
+        if(now<nextHud)return;
+        nextHud=now+250;
+        UpdateScaleAndLatency();
         var load=gpuLoad.Read(fg is {AdapterReady:true}?fg.AdapterLuid:0);
         gpuText=load==null?"GPU --":$"GPU {load.Percent}%{(load.Board?"":" · 进程")}";
         gpuHint=fg is {GpuCap:>0,Combined:true,Paused:false}?$"GPU 保护 · 原帧上限 {fg.GpuCap:F1} FPS":load is {High:true,Percent:>=96}&&fg is {InWorld:true,Paused:false,GenerationBehind:true}
@@ -62,6 +66,15 @@ public sealed partial class Plugin
         }
         nativeRate="原生 "+hudFps;
         extraRate=fg is {Enabled:true} && fg.Rate.Length>0?"额外提交  "+fg.Rate:"";
+    }
+
+    // The quality page needs these labels without starting GPU telemetry
+    // or collecting and sorting the frame history for a hidden HUD.
+    private void UpdateScaleAndLatency()
+    {
+        var now=Environment.TickCount64;
+        if(now<nextScale)return;
+        nextScale=now+250;
         var s=dlss?.Status;
         hudScale=s is {EvalsPerSecond:>0,OutputH:>0,RenderH:>0}
             ? $"DLSS  {s.RenderW}×{s.RenderH}  {100.0*s.RenderH/s.OutputH:F0}%"
@@ -75,13 +88,8 @@ public sealed partial class Plugin
     }
     private void DrawHud()
     {
-        if(!quality.ShowPerformance&&!visible)return;
-        if(Environment.TickCount64>=nextHud)
-        {
-            nextHud=Environment.TickCount64+250;
-            UpdateHud();
-        }
         if(!quality.ShowPerformance)return;
+        UpdateHud();
         var em=ImGui.GetTextLineHeight();
         var origin=ImGui.GetMainViewport().WorkPos + new Vector2(em);
         ImGui.SetNextWindowPos(origin,resetHud?ImGuiCond.Always:ImGuiCond.FirstUseEver);

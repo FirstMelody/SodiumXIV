@@ -500,6 +500,7 @@ public sealed partial class Plugin : IDalamudPlugin
     }
     private void DrawRuntimeStatus()
     {
+        UpdateHud();
         Section($"工作状态    ·    v{BuildVersion}");
         if(fg==null)ImGui.TextWrapped("画面模块不可用  "+qualityInfo);
         else

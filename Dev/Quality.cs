@@ -237,6 +237,7 @@ public sealed partial class Plugin
         }
         if(qualityInfo.Length>0&&qualityInfo!="已保存")ImGui.TextWrapped(qualityInfo);
         ImGui.Spacing();
+        UpdateScaleAndLatency();
         ImGui.TextColored(Subtle,"当前    "+hudScale+"    ·    "+hudReflex);
         if(gen.Rtx){
             Section("神经渲染");
