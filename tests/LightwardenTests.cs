@@ -71,6 +71,16 @@ internal static class LightwardenTests
 
     internal static void Run(){
         Controls();
+        var ready=new LightwardenSetup.Status(14,true,true,"","",LightwardenSetup.Host.ReShade,new(),false);
+        var waiting=ready with { Configured=false };
+        if(!waiting.Guidance(true,true).Contains("完整退出游戏")||
+            !(waiting with { MissingControls=true }).Guidance(true,true).Contains("先补齐")||
+            !waiting.Guidance(false,true).Contains("安装或修复")||
+            !(ready with { InstalledThisSession=true }).Guidance(false,true).Contains("完整退出游戏")||
+            !ready.Guidance(false,true).Contains("ReShade.log")||
+            ready.Guidance(false,false)!=""||(waiting with { Block="冲突" }).Guidance(true,true)!="冲突")
+            throw new Exception("Lightwarden installation guidance");
+        Console.WriteLine("PASS Lightwarden installation and restart guidance");
         const string input="[ADDON]\r\nDisabledAddons=Other\r\n[GENERAL]\r\nEffectSearchPaths=.\\,D:\\MyShaders\r\nPreprocessorDefinitions=X=7,RESHADE_DEPTH_INPUT_IS_REVERSED=0\r\n[Other]\r\nPerformanceMode=1\r\n";
         var output=ReShadeSettings.ReShade(input);
         if(!output.Contains("X=7,RESHADE_DEPTH_INPUT_IS_REVERSED=1")||!output.EndsWith("[Other]\r\nPerformanceMode=1\r\n")||

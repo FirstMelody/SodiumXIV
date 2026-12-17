@@ -118,7 +118,7 @@ public sealed partial class Plugin
                 http.DefaultRequestHeaders.Accept.Clear();
                 await lwSetup.Install(http,known,()=>lwLoaded,s=>lwProgress=s,QueueReShadeSetup,token,approved);
                 if(lwSetup.BuiltIn)Interlocked.Exchange(ref lightInstalled,1);
-                lwProgress=lwSetup.BuiltIn?"渲染组件已安装。请完整退出游戏后重启，输入 /sodium lw 直接调节。":approved!=LightwardenSetup.Host.ReShade
+                lwProgress=lwSetup.BuiltIn?"":approved!=LightwardenSetup.Host.ReShade
                     ?"请重启游戏，在卫月中启用 Lightwarden，输入 /lightwarden 加载官方预设。"
                     :"原版文件已就绪。请完整退出游戏，等待配置合并后再启动，在卫月中启用 Lightwarden，首次输入 /lightwarden 加载官方预设。";
             }catch(OperationCanceledException){lwProgress="下载取消或超时，请重试。";}
@@ -137,30 +137,31 @@ public sealed partial class Plugin
         }
         var status=lwStatus;
         if(lwSetup.BuiltIn){
-            if(!lwRunning&&status is {CanAddControls:true}&&LwBlock==""&&lwError==""){
-                ImGui.TextWrapped("原版渲染包已就绪。只需新增 SodiumLightControl.addon64，无需重新下载。");
+            if(!lwRunning&&status is {CanAddControls:true}&&(status.Configured||lwResult=="等待退出")&&LwBlock==""&&lwError==""){
                 if(Primary("补齐内置控制组件并在下次启动启用")){
+                    lwProgress="正在补齐内置控制组件…";
                     lwRunning=true;
                     _=Task.Run(()=>{
                         try{
                             lwSetup.AddControls();
                             Interlocked.Exchange(ref lightInstalled,1);
-                            lwProgress="已补齐。请重启游戏，若原版卫月插件已启用，请先停用它。";
+                            lwProgress="";
                         }catch(Exception e){lwProgress="未完成 · "+e.Message;}
                         finally{scanRequested=true;lwRunning=false;}
                     });
                 }
             }
-            DrawLightLook();
+            DrawLightLook(status);
         }
         else ImGui.TextWrapped($"卫月端 {lwVersion??"未检测到"} · {lwLive}");
         if(status!=null)ImGui.TextWrapped(status.ToString());
         if(fg is {SeparateHud:true} gen&&(gen.Combined||gen.Enabled))
             ImGui.TextWrapped($"ReShade 帧中特效底图刷新 {gen.MidframeCopies} 次 · {gen.UiStatusText}");
         if(status?.Warning.Length>0)ImGui.TextWrapped(status.Warning+"。若需自动配置，请先停用卫月端。");
-        if(LwBlock!="")ImGui.TextWrapped(LwBlock);
+        bool inlineStatus=lwSetup.BuiltIn&&lightLook!=null&&!lwLoaded;
+        if(!inlineStatus&&LwBlock!="")ImGui.TextWrapped(LwBlock);
         if(lwConflict!="")ImGui.TextWrapped(lwConflict);
-        if(lwError!="")ImGui.TextWrapped(lwError);
+        if(!inlineStatus&&lwError!="")ImGui.TextWrapped(lwError);
         var dedicated=status?.Mode is LightwardenSetup.Host.SodiumLight or LightwardenSetup.Host.OfferSodiumLight;
         ImGui.TextWrapped(dedicated
             ?"SodiumLight 实验版沿用 ReShade 的 DX11 和特效引擎，只加载 Lightwarden 和内置控制组件，不提供 ReShade 菜单。卫月请选择 reshade_overlay。超分和补帧由 SodiumXIV 管理，使用 SDR。"
@@ -171,7 +172,7 @@ public sealed partial class Plugin
             if(ImGui.Button("重新检测##lw")){Refresh();lwNext=0;}
             ImGui.SameLine();
             if(ImGui.Button("复制官方仓库地址"))ImGui.SetClipboardText(LightwardenSetup.Repo);
-            if(lwVersion!=null){
+            if(lwVersion!=null&&!(lwSetup.BuiltIn&&lightLook!=null&&lwLoaded)){
                 ImGui.SameLine();
                 if(ImGui.Button("卫月插件管理"))pi.OpenPluginInstallerTo(searchText:"Lightwarden");
             }
@@ -199,8 +200,8 @@ public sealed partial class Plugin
                 }
             }
         }
-        if(lwProgress.Length!=0)ImGui.TextWrapped(lwProgress);
-        if(lwResult.Length>0)ImGui.TextWrapped("上次 ReShade 配置 · "+lwResult);
+        if(lwProgress.Length!=0&&(!inlineStatus||!lwRunning))ImGui.TextWrapped(lwProgress);
+        if(lwResult.Length>0&&(!inlineStatus||lwResult!="等待退出"))ImGui.TextWrapped("上次 ReShade 配置 · "+lwResult);
         if(ImGui.Button("打开配置备份")){
             try{
                 if(Directory.Exists(lwSetup.Backups))System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(lwSetup.Backups){UseShellExecute=true});

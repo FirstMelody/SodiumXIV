@@ -10,7 +10,7 @@ public sealed partial class Plugin
     private LightLook? lightLook;
     private LightLink? lightLink;
     private string lightPath="",lightMessage="",lightSaveError="";
-    private bool lightChanged=true,lightVerified;
+    private bool lightChanged=true,lightVerified,lightUnloaded;
     private int lightInstalled,lightCheckPlugins=1,lightSlot;
     private long lightSaveAt,lightPoll,lightStatusAt,lightWindow;
     private Task<(bool Single,bool Valid,long Window)>? lightProbe;
@@ -93,9 +93,10 @@ public sealed partial class Plugin
                 lightPoll=now+2500;
                 ReadLightwardenPlugin();
                 if(lwLoaded){StopLightLink("原版卫月插件已接管");return;}
-                if(NrModule("Lightwarden.addon64")==0||NrModule(LightwardenSetup.Controller)==0){
+                lightUnloaded=NrModule("Lightwarden.addon64")==0||NrModule(LightwardenSetup.Controller)==0;
+                if(lightUnloaded){
                     lightVerified=false;
-                    StopLightLink("等待渲染与控制组件。安装完成后请重启游戏。");
+                    StopLightLink("光照组件尚未加载");
                     return;
                 }
                 if(lightProbe==null){
@@ -124,33 +125,39 @@ public sealed partial class Plugin
         }
     }
 
-    private void DrawLightLook(){
+    private void DrawLightLook(LightwardenSetup.Status? status){
         if(lightSaveError!="")ImGui.TextWrapped(lightSaveError);
         if(lightLook is not {} look)return;
         if(lwLoaded){
-            ImGui.TextWrapped("原版 Lightwarden 卫月插件已接管。要用内置调节，请在卫月中停用它，无需卸载。");
+            ImGui.TextWrapped("原版 Lightwarden 卫月插件已加载，内置光照已暂停。要切换到内置光照，请在卫月中停用原版插件，无需卸载。");
+            if(ImGui.Button("在卫月中查看 Lightwarden"))pi.OpenPluginInstallerTo(searchText:"Lightwarden");
             return;
         }
+        var pending=lwResult=="等待退出";
+        var hint=lwRunning?lwProgress:lwError!=""?lwError:LwBlock!=""?LwBlock:
+            status?.Guidance(pending,lightUnloaded)??"正在检测光照组件…";
         bool enabled=look.Enabled;
         if(Switch("启用内置光照",ref enabled,"##lwEnabled")){
             look.Enabled=enabled;
             EditLook();
+            lightPoll=0;
         }
-        ImGui.TextWrapped(lightMessage);
+        if(hint!="")ImGui.TextWrapped(hint);
+        else if(enabled)ImGui.TextWrapped(lightMessage);
         if(!look.Enabled)return;
-        if(lightLink==null)ImGui.TextWrapped("可提前编辑预设。首次使用需安装渲染组件并重启游戏。");
+        if(lightLink==null)ImGui.TextDisabled("当前未生效，可先编辑预设。");
 
         if(ImGui.Button("自然##lw")){look.Style(0);EditLook();}
         ImGui.SameLine();
         if(ImGui.Button("轻量##lw")){look.Style(1);EditLook();}
         ImGui.SameLine();
         if(ImGui.Button("人像##lw")){look.Style(2);EditLook();}
-        ImGui.SameLine();
-        if(ImGui.Button($"预设槽 {lightSlot+1} ▾##lw"))ImGui.OpenPopup("lwSlots");
-        if(ImGui.BeginPopup("lwSlots")){
-            for(int i=0;i<3;i++)if(ImGui.Selectable($"预设槽 {i+1}"+(look.Slots[i]==null?"（空）":"")))lightSlot=i;
-            ImGui.EndPopup();
+        ImGui.SetNextItemWidth(8*Em);
+        if(ImGui.BeginCombo("##lwSlots",$"预设槽 {lightSlot+1}")){
+            for(int i=0;i<3;i++)if(ImGui.Selectable($"预设槽 {i+1}"+(look.Slots[i]==null?"（空）":""),i==lightSlot))lightSlot=i;
+            ImGui.EndCombo();
         }
+        ImGui.SameLine();
         if(ImGui.Button("保存当前预设##lw")){look.Slots[lightSlot]=new(look.Current);EditLook();}
         if(look.Slots[lightSlot] is {} saved){
             ImGui.SameLine();
