@@ -1,0 +1,107 @@
+"""Build the optional Chinese Lightwarden control assembly from the pinned AGPL sources."""
+import os, sys, subprocess as sp, pathlib, shutil, re, zipfile, json
+P=pathlib.Path
+here=P(__file__).resolve().parent
+dest=here.parents[1]/'Dev/obj/SodiumLight'
+rev='84f5e7e4cb278a77050e42436494005bc8fe70f8'
+repo=P(os.environ.get('LW_SOURCE',dest/'upstream'))
+def run(*args,**kw): return sp.run(args,check=True,**kw)
+if not (repo/'.git').is_dir():
+    run('git','init',repo)
+if sp.run(['git','-C',repo,'cat-file','-e',rev],stderr=sp.DEVNULL).returncode:
+    run('git','-C',repo,'fetch','--depth=1','https://github.com/hbyunjoe/FFXIV-Lightwarden.git',rev)
+src=dest/'PanelSrc'
+src.mkdir(parents=True,exist_ok=True)
+run('git','-C',repo,'archive','--format=zip','-o',dest/'upstream.zip',rev,'plugin')
+with zipfile.ZipFile(dest/'upstream.zip') as z:
+    z.extractall(src)
+src=src/'plugin'
+# Only translate presentation arguments. Never translate filenames, identifiers,
+# commands, cached preset values or strings used in protocol comparisons.
+api=re.compile(r'\bImGui\.(Checkbox|SliderFloat|SliderInt|DragFloat|DragInt|RadioButton|Button|SmallButton|TabItemButton|BeginTabItem|Selectable|TreeNode|TreeNodeEx|CollapsingHeader|TextUnformatted|TextWrapped|TextDisabled|TextColored|SetTooltip|Combo|BeginCombo|ColorEdit3|ColorEdit4|InputInt|InputFloat|InputText|InputTextWithHint|ProgressBar)\(')
+def translate(s):
+    edits=[]
+    for m in api.finditer(s):
+        start=m.end()
+        if '//' in s[s.rfind('\n',0,start)+1:start] or m[1]=='ProgressBar': continue
+        args=[]; depth=0; quoted=False; escape=False
+        for j in range(start,min(start+5000,len(s))):
+            ch=s[j]
+            if quoted:
+                if escape:escape=False
+                elif ch=='\\':escape=True
+                elif ch=='"':quoted=False
+            elif ch=='"':quoted=True
+            elif ch in '([{':depth+=1
+            elif not depth and ch in ',)':
+                args.append((start,j))
+                if ch==')':break
+                start=j+1
+            elif ch in ')]}':depth-=1
+        for k in {'TextColored':[1],'InputTextWithHint':[0,1],'BeginCombo':[0,1],'Combo':[0,2]}.get(m[1],[0]):
+            if k>=len(args):continue
+            a,b=args[k]; val=s[a:b].strip()
+            if not val or val.startswith(('ref ','"##','out ','null')): continue
+            func='Options' if k==2 else 'Label' if k==0 and not m[1].startswith(('Text','SetTool')) else 'Text'
+            edits.append((a,b,'Zh.'+func+'('+val+')'))
+    for a,b,v in sorted(edits,reverse=True): s=s[:a]+v+s[b:]
+    return s
+for p in src.glob('*.cs'):
+    s=p.read_text(encoding='utf-8-sig')
+    s=s.replace('ReShadePreset.ini','SodiumLightPreset.ini').replace('ReShade.ini','SodiumLight.ini')
+    s=s.replace(' frames a second now',' 帧/秒').replace(' ms a frame',' 毫秒/帧')
+    s=re.sub(r'ImGui\.TableSetupColumn\(("[^"\n]+")',r'ImGui.TableSetupColumn(Zh.Label(\1)',s)
+    s=s.replace('Show experimental options ({ExpHidden} hidden on this page)','显示实验选项（本页隐藏 {ExpHidden} 项）')
+    s=s.replace('"  (shipped)"','"（内置）"').replace('" (shipped)"','"（内置）"').replace('"  (picture style)"','"（画面风格）"')
+    if p.name=='Plugin.cs':
+        s=s.replace('PluginInterface.GetPluginConfig() as Configuration ?? MigrateFromDofBridge()','PanelRead()')
+        s=s.replace('PluginInterface.SavePluginConfig(', 'PanelSave(')
+        s=s.replace('public Plugin()\n    {','public Plugin()\n    {\n        try {')
+        s=s.replace('    }\n\n    private volatile bool loaded;', '        } catch { try { Dispose(); } catch {} throw; }\n    }\n\n    private volatile bool loaded;')
+        s=s[:s.index('        PluginInterface.UiBuilder.OpenMainUi += Open;')]+s[s.index('        Log.Information($"Lightwarden: reader:'):]
+        s=re.sub(r'^.*(?:windows\.Draw;|OpenMainUi -= Open|OpenConfigUi -= Open|Commands\.RemoveHandler|private bool commandShortAdded;).*\n','',s,flags=re.M)
+        # The private runtime gates FX directly without changing the saved techniques.
+        s=s.replace('(GameOwnNow ? 8u : 0u)','0u')
+        s=s.replace('if (savedConfig == null) config.FirstLook = 1;', 'if (savedConfig == null) { config.FirstLook = 1; config.ShowAllSettings = true; }')
+        s=s.replace('private void Open() => window.IsOpen = true;', 'private void Open() => PanelRequest?.Invoke();')
+        s=s.replace('loaded = false;\n        try { hexPicker.Dispose();', 'loaded = false;\n        UnloadStep("UI", RestoreUi);\n        try { hexPicker.Dispose();')
+        s=s.replace('ImGui.BeginTabBar("LightwardenTabs")','ImGui.BeginTabBar("LightwardenTabs", ImGuiTabBarFlags.FittingPolicyScroll)')
+    if p.name=='PresetPlugin.cs':
+        s=s.replace('PluginInterface.GetPluginConfigDirectory()', 'PanelDirectory')
+        s=s.replace('"Loaded: none."','"未载入预设"').replace('"Loaded: "', '"当前预设 · "')
+    if p.name=='AtmosBridge.cs':
+        # Public source omits fields present in the 1.208.4 managed release.
+        s=s.replace('public uint FsrCtl;', 'public uint FsrCtl, FxCeil;')
+        s=s.replace('FsrCtl) = FsrCtl;', 'FsrCtl) = FsrCtl;\n        *(uint*)(ptr + 632) = FxCeil;')
+        s=s.replace('float rimScale = -1f)', 'float rimScale = -1f, float glow = -1f)')
+        s=s.replace('| rimBits;', '| rimBits | (float.IsFinite(glow) && glow >= 0 ? 8u | ((uint)MathF.Round(Math.Min(glow,1)*4095) << 4) : 0u);')
+        s=s.replace('public bool HasGearRim;', 'public bool HasGearRim, HasGlow, GlowRefused; public uint GlowDraws;')
+        s=s.replace('r.HasGearRim =', 'r.HasGlow=(r.Status & 256)!=0; r.GlowRefused=(r.Status & 512)!=0; r.GlowDraws=r.HasGlow?r.Status>>16:0;\n        r.HasGearRim =')
+        s=s.replace('float wideDark = 0f)', 'float wideDark = 0f, uint lendRadius = 0)')
+        s=s.replace('test, opacity, opacityCompare);', 'test, opacity, opacityCompare) | (Math.Min(lendRadius,63u)<<8);')
+        s=s.replace('byte> tag = default)', 'byte> tag = default, int limRays=0, float sizeFar=0)')
+        s=s.replace('limThick, 0, CharaBudgetMax) << 12) : 0u);',
+           'limThick, 0, CharaBudgetMax) << 12) | ((uint)Math.Clamp(limRays,0,12)<<16) : 0u) | (float.IsFinite(sizeFar) && sizeFar>0 ? 32u:0u);\n        *(float*)(ptr+1788)=float.IsFinite(sizeFar)&&sizeFar>0 ? Math.Clamp(sizeFar,1,1000) : 0;')
+    if p.name=='Showcase.cs':
+        s=s.replace('Lightwarden is off: this is the game\'s own picture already.','光照和后期均已关闭，预设已保留。')
+        s=s.replace('Showing Lightwarden\'s picture (whole picture).','光照与后期已启用。').replace(' Just switched back: the GI, the AO and the exposure settle over about a second.', '间接光、遮蔽和曝光约需一秒稳定。')
+    if p.name=='Ui.cs':
+        s=s.replace('return (i >= 0 ? label[..i] : label).Trim();','return Zh.Text((i >= 0 ? label[..i] : label).Trim());')
+    if p.name=='SearchPlugin.cs':
+        s=s.replace('var where = h.Top + (h.Sub.Length > 0 ? " > " + h.Sub', 'var where = Zh.Text(h.Top) + (h.Sub.Length > 0 ? " > " + Zh.Text(h.Sub)')
+        s=s.replace('var name = h.Shown.ToLowerInvariant();','var name = (h.Shown + " " + h.Label + " " + Zh.Text(h.Top) + " " + Zh.Text(h.Sub)).ToLowerInvariant();')
+    if 'ImGui.' in s:s=translate(s)
+    p.write_text(s,encoding='utf8')
+for name in ['Panel.cs','zh.tsv','manual.tsv']:
+    shutil.copyfile(here/name,src/name)
+project=src/'Lightwarden.csproj'
+s=project.read_text().replace('<AssemblyName>Lightwarden','<AssemblyName>SodiumLightPanel')
+s=s.replace('</Project>','<ItemGroup><EmbeddedResource Include="zh.tsv;manual.tsv" /></ItemGroup></Project>')
+project.write_text(s)
+lib=os.environ.get('DALAMUD_LIB_PATH') or os.environ.get('DALAMUD_HOME') or os.path.join(os.environ['APPDATA'],'XIVLauncherCN/addon/Hooks/dev')
+run('dotnet','build',project,'-c','Release','-p:DalamudLibPath='+str(P(lib)),'-o',dest/'panel')
+with zipfile.ZipFile(dest/'SodiumLightPanel-source.zip','w',zipfile.ZIP_DEFLATED) as z:
+    for p in src.iterdir():
+        if p.is_file():z.write(p,p.name)
+    z.write(here/'build.py','build.py')
+    z.write(here/'NOTICE.txt','NOTICE.txt')

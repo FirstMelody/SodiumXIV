@@ -23,6 +23,7 @@ public sealed partial class Plugin
     }
     private void EditLook(bool activate=false){
         if(activate)lightLook!.Enabled=true;
+        lightLook!.Managed=true;
         lightSaveAt=Environment.TickCount64+450;
         lightChanged=true;
         if(lightLink==null)lightPoll=0;
@@ -34,12 +35,14 @@ public sealed partial class Plugin
         catch(Exception e){lightSaveError="光照配置未保存 · "+e.Message;}
     }
     private void DisposeLightLook(){
+        ReleaseLightingPanel();
         lightLink?.Dispose();
         lightLink=null;
         if(lightLook!=null&&Interlocked.Exchange(ref lightInstalled,0)!=0)EditLook(true);
         SaveLightLook();
     }
     private void StopLightLink(string message){
+        ReleaseLightingPanel();
         lightLink?.Dispose();
         lightLink=null;
         lightMessage=message;
@@ -71,10 +74,12 @@ public sealed partial class Plugin
                 ReadLightwardenPlugin();
                 lightPoll=0;
             }
-            if(!lightLook.Enabled||lwLoaded){
+            if(lwStatus==null||!LightInstalled||lwLoaded||(!DedicatedPanel&&!lightLook.Enabled&&!lightLook.Managed)){
                 StopLightLink(lwLoaded?"原版卫月插件正在控制，内置调节已暂停":"内置调节已关闭");
                 return;
             }
+            if(LwBlock!=""){StopLightLink(LwBlock);return;}
+            if(!DedicatedPanel&&fullPanel!=null)ReleaseLightingPanel();
             if(lightProbe is {IsCompleted:true} check){
                 lightProbe=null;
                 var (single,valid,window)=check.GetAwaiter().GetResult();
@@ -84,7 +89,11 @@ public sealed partial class Plugin
                 lightVerified=true;
                 if(lightWindow!=window)StopLightLink("重新匹配游戏窗口");
                 lightWindow=window;
-                if(lightLink==null&&!lwLoaded){
+                if(DedicatedPanel){
+                    lightLink?.Dispose();
+                    lightLink=null;
+                    AttachLightingPanel();
+                }else if(lightLink==null&&!lwLoaded){
                     lightLink=LightLink.Open(window);
                     lightChanged=true;lightStatusAt=0;
                 }
@@ -99,12 +108,18 @@ public sealed partial class Plugin
                     StopLightLink("光照组件尚未加载");
                     return;
                 }
-                if(lightProbe==null){
+                if(lightProbe==null&&panelFailure==""){
                     var verify=!lightVerified;
                     lightProbe=Task.Run(()=>ProbeLighting(verify));
                 }
             }
+            if(fullPanel!=null){UpdateMaster();return;}
             if(lightLink==null)return;
+            if(!lightLook.Enabled){
+                lightLink.Suspend(lightLook,lightChanged);
+                lightChanged=false;
+                return;
+            }
             var manager=FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CameraManager.Instance();
             var scene=manager==null?null:manager->CurrentCamera;
             var camera=scene==null?null:scene->RenderCamera;

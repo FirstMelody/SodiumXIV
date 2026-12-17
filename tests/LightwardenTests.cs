@@ -55,6 +55,12 @@ internal static class LightwardenTests
                     throw new Exception("bridge publish");
                 link.Tick(restored,false,1.3f,1.6f,.1f,0);
                 if(c.ReadInt32(8)!=first||b.ReadSingle(64)!=1.3f)throw new Exception("unexpected republish");
+                link.Suspend(restored,true);
+                if(b.ReadInt64(40)!=0||b.ReadInt64(304)!=0||c.ReadInt64(16)==0)throw new Exception("suspended heartbeat");
+                for(int i=0;i<LightLook.Effects;i++)
+                    if(LightLook.All[i].Kind=='T'&&c.ReadSingle(64+i*4)!=0)throw new Exception("residual technique");
+                link.Tick(restored,true,1.3f,1.6f,.1f,0);
+                if(b.ReadInt64(40)==0||c.ReadSingle(64+4*Array.IndexOf(LightLook.All,bloom))!=1)throw new Exception("lost preset");
                 b.Write(8,100);
                 b.Write(40,42L);
                 try{link.Tick(restored,true,0,0,0,0);throw new Exception("foreign control ignored");}catch(IOException){}

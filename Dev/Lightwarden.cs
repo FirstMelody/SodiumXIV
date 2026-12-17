@@ -129,7 +129,7 @@ public sealed partial class Plugin
 
     private void DrawLightwarden(){
         if(lwExpand)ImGui.SetNextItemOpen(true);
-        if(!ImGui.CollapsingHeader("Lightwarden · 光照与后期")){lwConfirm=null;return;}
+        if(!ImGui.CollapsingHeader(LightInstalled?"Lightwarden · 已安装 1.208.4###lwSetup":"可选组件 · 安装 Lightwarden###lwSetup")){lwConfirm=null;return;}
         if(lwExpand){lwExpand=false;ImGui.SetScrollHereY(0);}
         if(Environment.TickCount64>=lwNext){
             lwNext=Environment.TickCount64+1000;
@@ -138,7 +138,7 @@ public sealed partial class Plugin
         var status=lwStatus;
         if(lwSetup.BuiltIn){
             if(!lwRunning&&status is {CanAddControls:true}&&(status.Configured||lwResult=="等待退出")&&LwBlock==""&&lwError==""){
-                if(Primary("补齐内置控制组件并在下次启动启用")){
+                if(Primary("补齐内置控制组件并在下次启动启用",19)){
                     lwProgress="正在补齐内置控制组件…";
                     lwRunning=true;
                     _=Task.Run(()=>{
@@ -151,17 +151,16 @@ public sealed partial class Plugin
                     });
                 }
             }
-            DrawLightLook(status);
+            if(LightInstalled && Primary("打开光照与后期",10))OpenLighting();
         }
         else ImGui.TextWrapped($"卫月端 {lwVersion??"未检测到"} · {lwLive}");
         if(status!=null)ImGui.TextWrapped(status.ToString());
         if(fg is {SeparateHud:true} gen&&(gen.Combined||gen.Enabled))
             ImGui.TextWrapped($"ReShade 帧中特效底图刷新 {gen.MidframeCopies} 次 · {gen.UiStatusText}");
         if(status?.Warning.Length>0)ImGui.TextWrapped(status.Warning+"。若需自动配置，请先停用卫月端。");
-        bool inlineStatus=lwSetup.BuiltIn&&lightLook!=null&&!lwLoaded;
-        if(!inlineStatus&&LwBlock!="")ImGui.TextWrapped(LwBlock);
+        if(LwBlock!="")ImGui.TextWrapped(LwBlock);
         if(lwConflict!="")ImGui.TextWrapped(lwConflict);
-        if(!inlineStatus&&lwError!="")ImGui.TextWrapped(lwError);
+        if(lwError!="")ImGui.TextWrapped(lwError);
         var dedicated=status?.Mode is LightwardenSetup.Host.SodiumLight or LightwardenSetup.Host.OfferSodiumLight;
         ImGui.TextWrapped(dedicated
             ?"SodiumLight 实验版沿用 ReShade 的 DX11 和特效引擎，只加载 Lightwarden 和内置控制组件，不提供 ReShade 菜单。卫月请选择 reshade_overlay。超分和补帧由 SodiumXIV 管理，使用 SDR。"
@@ -187,7 +186,7 @@ public sealed partial class Plugin
             if(status!=null&&LwBlock==""&&lwError==""&&(!lwLoaded||status.Warning=="")&&lwResult!="等待退出"){
                 bool offer=status.Mode==LightwardenSetup.Host.OfferSodiumLight;
                 if(lwConfirm!=status.Mode){
-                    if(Primary(lwSetup.BuiltIn?(offer?"安装内置光照和 SodiumLight":"安装或修复内置光照组件"):offer?"安装 SodiumLight 和原版 Lightwarden":$"安装或修复兼容配置 · {LightwardenSetup.Version}"))lwConfirm=status.Mode;
+                    if(Primary(lwSetup.BuiltIn?(offer?"安装内置光照和 SodiumLight":"安装或修复内置光照组件"):offer?"安装 SodiumLight 和原版 Lightwarden":$"安装或修复兼容配置 · {LightwardenSetup.Version}",20))lwConfirm=status.Mode;
                 }else{
                     if(lwSetup.BuiltIn)ImGui.TextWrapped("安装作者的原版渲染组件、着色器和 SodiumLightControl.addon64。无需安装 Lightwarden 卫月插件，保留已有插件和配置。重启游戏后生效。");
                     else ImGui.TextWrapped("从作者 GitHub 下载原版光照组件和特效。缺少卫月端时安装原版插件，缺少 ReShade.fxh 时从官方补齐。保留现有二进制文件，不安装额外 FSR 库。");
@@ -200,8 +199,12 @@ public sealed partial class Plugin
                 }
             }
         }
-        if(lwProgress.Length!=0&&(!inlineStatus||!lwRunning))ImGui.TextWrapped(lwProgress);
-        if(lwResult.Length>0&&(!inlineStatus||lwResult!="等待退出"))ImGui.TextWrapped("上次 ReShade 配置 · "+lwResult);
+        if(lwProgress.Length!=0)ImGui.TextWrapped(lwProgress);
+        if(lwResult.Length>0&&lwResult!="等待退出")ImGui.TextWrapped("上次 ReShade 配置 · "+lwResult);
+        if(LwBlock==""&&lwSetup.BuiltIn&&status!=null&&(LightInstalled||lwResult=="等待退出")){
+            var hint=status.Guidance(lwResult=="等待退出",NrModule("Lightwarden.addon64")==0||NrModule(LightwardenSetup.Controller)==0);
+            if(hint!="")ImGui.TextWrapped(hint);
+        }
         if(ImGui.Button("打开配置备份")){
             try{
                 if(Directory.Exists(lwSetup.Backups))System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(lwSetup.Backups){UseShellExecute=true});

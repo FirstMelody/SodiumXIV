@@ -9,10 +9,12 @@
 using Microsoft::WRL::ComPtr;
 using namespace reshade;
 static float exposure;
+static bool effects;
 struct Setting {const char *file,*name; char kind; float low, high;};
 #include "Controls.inc"
 static unsigned total, active, finished, overlays, techniques;
 static void on_present(api::effect_runtime *rt) {
+    effects=rt->get_effects_state();
     auto e=rt->find_uniform_variable("Lightwarden_Light.fx","LightExposure");
     if(e.handle)rt->get_uniform_value_float(e,&exposure,1);
     total = active = 0;
@@ -80,6 +82,18 @@ static int run(HWND wnd) {
     auto c=static_cast<DWORD*>(MapViewOfFile(file,FILE_MAP_ALL_ACCESS,0,0,320));
     if(!c || c[0]!=0x584C5753 || c[1]!=layout)return 11;
     const float original=exposure;
+    const bool dedicated=GetModuleHandleW(L"SodiumLightApi.dll")!=nullptr;
+    if(c[13]!=(dedicated?1u:0u))return 14;
+    *reinterpret_cast<HWND*>(c+8)=wnd;
+    for(DWORD state:{2u,1u,0u}){
+        InterlockedExchange(reinterpret_cast<LONG*>(c+14),state);
+        CHECK(sc->Present(0,0));
+        techniques=0;
+        for(int i=0;i<4;i++){CHECK(sc->Present(0,0));}
+        const bool expected=!(dedicated && state==2);
+        printf("master=%lu effects=%d preset=%u rendered=%u\n",state,effects,active,techniques);
+        if(effects!=expected || active!=11 || techniques!=(expected?44u:0u) || exposure!=original)return 13;
+    }
     c[2]=1; c[3]=std::size(settings);
     *reinterpret_cast<UINT64*>(c+4)=GetTickCount64();
     *reinterpret_cast<HWND*>(c+8)=wnd;

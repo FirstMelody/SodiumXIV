@@ -21,7 +21,9 @@ struct Channel {
     UINT64 window;
     UINT64 mask;
     DWORD applied;
-    DWORD reserved[3];
+    DWORD masterVersion;
+    volatile LONG master;
+    DWORD reserved;
     float values[64];
 };
 static_assert(offsetof(Channel, values) == 64);
@@ -33,6 +35,28 @@ static float initial[64], last[64];
 static UINT64 saved;
 static LONG generation;
 static ULONGLONG retry;
+static bool privateHost;
+static Runtime *masterOwner;
+static bool previousEffects;
+
+// Only SodiumLight has an exclusive LW-only shader list. Do not toggle a
+// shared ReShade runtime, even if an old command is left in the channel.
+static void applyMaster(Runtime *rt,Channel &c){
+    if(!privateHost || (masterOwner && masterOwner!=rt))return;
+    LONG state=InterlockedCompareExchange(&c.master,0,0);
+    if(state!=1 && state!=2){
+        if(masterOwner)rt->set_effects_state(previousEffects);
+        masterOwner=nullptr;
+        return;
+    }
+    if(!masterOwner){
+        if(rt->get_device()->get_api()!=reshade::api::device_api::d3d11 ||
+           c.window!=reinterpret_cast<UINT64>(rt->get_hwnd()))return;
+        masterOwner=rt;
+        previousEffects=rt->get_effects_state();
+    }
+    if(rt->get_effects_state()!=(state==1))rt->set_effects_state(state==1);
+}
 
 static bool update(Runtime *rt, unsigned i, float value, bool restore) {
     const auto &s = settings[i];
@@ -85,10 +109,16 @@ static void invalidate(Runtime *rt){
     std::lock_guard lock(guard);
     if(rt==owner)reset();
 }
+static void destroyed(Runtime *rt){
+    std::lock_guard lock(guard);
+    if(rt==masterOwner)masterOwner=nullptr;
+    if(rt==owner)reset();
+}
 static void presetChanged(Runtime *rt,const char *){invalidate(rt);}
 static void present(Runtime *rt){
     std::lock_guard lock(guard);
     auto &c=*channel;
+    applyMaster(rt,c);
     if(owner && owner!=rt)return;
     const LONG seq=InterlockedCompareExchange(&c.seq,0,0);
     if(seq & 1)return;
@@ -135,9 +165,12 @@ __declspec(dllexport) bool AddonInit(HMODULE self, HMODULE){
         return false;
     }
     channel->version=layout;
+    auto route=reinterpret_cast<const volatile LONG*>(GetProcAddress(GetModuleHandleW(L"dxgi.dll"),"SodiumLightRoute"));
+    privateHost=route && *route==1 && GetModuleHandleW(L"SodiumLightApi.dll");
+    channel->masterVersion=privateHost?1:0;
     channel->magic=0x584C5753;
     reshade::register_event<reshade::addon_event::reshade_present>(present);
-    reshade::register_event<reshade::addon_event::destroy_effect_runtime>(invalidate);
+    reshade::register_event<reshade::addon_event::destroy_effect_runtime>(destroyed);
     reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(invalidate);
     reshade::register_event<reshade::addon_event::reshade_set_current_preset_path>(presetChanged);
     return true;

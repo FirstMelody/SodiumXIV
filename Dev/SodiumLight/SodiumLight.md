@@ -12,9 +12,13 @@
 
 ## 内置控制
 
-普通包需要支持完整附加组件的 ReShade，测试使用 6.8.0。Light 包还可以安装专用宿主。两者都将控制面板和预设放在 SodiumXIV 中，不替换原版渲染文件。自然、轻量、人像为 SodiumXIV 自带风格。三个预设槽随当前参数保存在插件配置目录的 LightLook.json。关闭内置控制后会停止发布场景参数，在后续呈现时尝试还原特效设置。多开检测到多个游戏进程时暂停调节。
+每个插件版本首次检查依赖时，未安装的用户可选择 Lightwarden。默认不勾选。也可以在「运行库与状态」中补装。安装后显示独立的 Lightwarden 标签页。输入 /sodium lw 可直接打开对应页面。原版卫月插件运行时优先由原版接管。多开时暂停内置控制。
 
-面板提供 11 个 FX 文件中的 51 项控制，以及 25 项场景参数。后期参数计数表示实际绑定到的设置数量，场景连接表示原版附加组件更新了通信时间。具体光照效果仍取决于游戏场景和渲染管线。当前不提供原版卫月插件的完整游戏功能，例如对白人物追焦、脚部 IK、天气和地图灯光编辑。使用中心或固定距离对焦可以独立调节景深。
+Light 包配合 SodiumLight 专用宿主时，使用基于 Lightwarden 1.208.4 的中文面板。首次接入时将原版设置和 .lwpreset 文件复制到 SodiumXIV 配置目录下的 Lightwarden 子目录。原版设置不再随内置控制更新。导入时关闭原版 HDR 和超分接管，避免与 SodiumXIV 重复控制。后期独立保存到游戏目录的 SodiumLightPreset.ini。关闭总开关或对比游戏原画时暂停专用宿主的全部后期绘制，保留预设勾选和参数。游戏版本自检失败的功能会受限。部分动态提示保留英文。
+
+外部 ReShade 兼容模式保留 51 项特效控制、25 项场景参数和 LightLook.json 的三个预设槽。此模式不使用全局特效开关，关闭时仅暂停接管的 Lightwarden 特效。卸载或让位时恢复接管前的状态。
+
+中文控制程序集的对应源码和许可随 Light 包提供，见 SodiumLightPanel-source.zip。构建时通过 tools/SodiumLightPanel/build.py 获取固定提交，或将 LW_SOURCE 指向已有上游仓库。运行 dotnet run --project tests/LightPanel -c Release -- Dev/bin/Release/SodiumXIV-Light/SodiumXIV.dll 可检查分组翻译和预设迁移。
 
 ## 与 ReShade 共存
 

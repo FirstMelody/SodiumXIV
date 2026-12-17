@@ -8,6 +8,8 @@ public sealed partial class Plugin
     private int page;
     private static readonly string[] Pages=["超分","补帧","运行库与状态"];
     private static readonly string[] NrPages=["DLSS NR",Pages[1],Pages[2]];
+    private static readonly string[] LightPages=[..Pages,"Lightwarden"];
+    private static readonly string[] NrLightPages=[..NrPages,"Lightwarden"];
     private static readonly Vector4 Panel=new(.125f,.165f,.215f,1);
     private static readonly Vector4 Selected=new(.095f,.275f,.26f,1);
     private static readonly Vector4 Warn=new(1,.77f,.46f,1);
@@ -18,7 +20,7 @@ public sealed partial class Plugin
     private void HandleCommand(string command,string args)
     {
         string action=args.Trim().ToLowerInvariant();
-        if(action is "lw" or "lightwarden"){visible=true;page=2;lwExpand=true;Refresh();return;}
+        if(action is "lw" or "lightwarden"){OpenLighting();return;}
         if(action=="report"){visible=true;page=2;StartReport();return;}
         if(action=="hud"){SetHud(!quality.ShowPerformance);return;}
         if(fg==null){Toggle();return;}
@@ -147,9 +149,11 @@ public sealed partial class Plugin
 
     private void DrawSettings()
     {
-        var tabs=nrRouted&&fg is {Rtx:true}?NrPages:Pages;
-        if(Segments("tabs",tabs,ref page,true)&&page==2)Refresh();
-        bool nrPage=page==0&&tabs==NrPages;
+        bool nr=nrRouted&&fg is {Rtx:true};
+        var tabs=LightInstalled?(nr?NrLightPages:LightPages):(nr?NrPages:Pages);
+        if(page>=tabs.Length)page=2;
+        if(Segments("tabs",tabs,ref page,true)&&page>=2)Refresh();
+        bool nrPage=page==0&&nr;
         var size=nrPage?new Vector2(0,-Em*4.6f):page==1&&fg!=null?new Vector2(0,-Em*3.05f):Vector2.Zero;
         // Borderless children otherwise discard horizontal window padding.
         float inset=.85f*Em;
@@ -160,7 +164,8 @@ public sealed partial class Plugin
         try
         {
             if(!open)return;
-            if(page==2)DrawLibrary();
+            if(page==3)DrawLightingTab();
+            else if(page==2)DrawLibrary();
             else if(fg==null)ImGui.TextWrapped("画面模块不可用  "+qualityInfo);
             else if(nrPage)DrawNrPage(fg);
             else if(page==0)DrawQuality();

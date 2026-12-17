@@ -9,6 +9,8 @@ $options = @()
 $package = 'SodiumXIV'
 if ($WithSodiumLight) {
     if ($ReleaseTag) { throw 'SodiumLight is a local preview only.' }
+    python (Join-Path $root '../tools/SodiumLightPanel/build.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Lightwarden controller build failed' }
     & (Join-Path $root 'SodiumLight\build.cmd')
     if ($LASTEXITCODE -ne 0) { throw 'SodiumLight build failed' }
     $options += '-p:WithSodiumLight=true'
@@ -91,6 +93,8 @@ Copy-Item "$root\..\README.md" $stage
 $zip = Join-Path $root "bin\Release\$package.zip"
 if ($WithSodiumLight) {
     Copy-Item "$root\obj\SodiumLight\SodiumLight-Notices.txt" $stage
+    Copy-Item "$root\obj\SodiumLight\SodiumLightPanel-source.zip" $stage
+    Copy-Item "$root\..\tools\SodiumLightPanel\NOTICE.txt" "$stage\Lightwarden-Notice.txt"
     Copy-Item "$root\SodiumLight\SodiumLight.md" $stage
 } else {
     Copy-Item "$root\obj\SodiumLight\reshade\LICENSE.md" "$stage\ReShade-SDK-LICENSE.md"

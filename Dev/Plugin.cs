@@ -169,7 +169,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 error="";
             }else error=done.Exception?.GetBaseException().Message??"刷新失败";
         }
-        if(scan!=null||busy||presentation.Busy||(!scanRequested&&(!visible||page!=2)))return;
+        if(scan!=null||busy||presentation.Busy||(!scanRequested&&(!visible||page<2)))return;
         long now=Environment.TickCount64;
         if(!scanRequested&&now<nextScan)return;
         scanRequested=false;
@@ -191,7 +191,7 @@ public sealed partial class Plugin : IDalamudPlugin
         fg?.Drawn();
         fg?.QueueOutput();
         PollLibraries();
-        if (GameUiHidden()) return;
+        if (GameUiHidden() && !(visible&&page==3&&fullPanel!=null)) { HideLightingTab(); return; }
         if (visible && page==2 && Environment.TickCount64 >= nextChainRead && !presentation.Busy)
         {
             nextChainRead = Environment.TickCount64 + 5000;
@@ -216,8 +216,9 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         if(restartNotice)DrawRestartNotice();
         if(offerRuntimes&&fg!=null)DrawRuntimePrompt(fg.Runtimes);
-        if (!visible) return;
-        DrawWindow();
+        panelDrawn=false;
+        if (visible)DrawWindow();
+        if(!panelDrawn)HideLightingTab();
     }
     private Task? runtimeAudit;
     private string promptKey="";
@@ -240,7 +241,8 @@ public sealed partial class Plugin : IDalamudPlugin
         wantStreamline=offerStreamline&&!sl.Compatible;
         // A dismissal on an older GPU must not suppress a new dependency.
         promptKey=wantFsr||wantIntel||wantXeFg?$"{fg.AdapterName}|{wantFsr}|{wantIntel}|{wantXeFg}":"";
-        offerRuntimes=offerStreamline||offerDlss||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
+        offerLight=lwSetup.BuiltIn&&lwStatus!=null&&!LightInstalled&&quality.LightPromptVersion!=BuildVersion;
+        offerRuntimes=offerLight||offerStreamline||offerDlss||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
         if(promptKey=="")quality.RuntimePromptKey="";
     }
     private static bool GameUiHidden() => GameGui.GameUiHidden || ClientState.IsGPosing ||
@@ -302,7 +304,7 @@ public sealed partial class Plugin : IDalamudPlugin
         if(!open)restartNotice=false;
     }
 
-    private bool offerRuntimes,checkedLibraries,librariesScanned,promptChecked,offerDlss;
+    private bool offerRuntimes,checkedLibraries,librariesScanned,promptChecked,offerDlss,offerLight,wantLight;
     private int promptFamily;
     private bool wantDlss,wantFsr,wantIntel,wantXeFg,offerStreamline,wantStreamline,promptCuda;
     private const string ThirdPartyWarning="第三方兼容后端会改变 NVAPI 行为，上游仅建议离线使用。";
@@ -334,10 +336,14 @@ public sealed partial class Plugin : IDalamudPlugin
                     if(sl.Compatible)ImGui.TextWrapped(ThirdPartyWarning);
                     if(wantStreamline)ImGui.TextWrapped("仅安装到插件配置目录。完成后请完全重启游戏。");
                 }
+                if(offerLight){
+                    Switch("可选 · Lightwarden 光照与后期",ref wantLight);
+                    if(wantLight)ImGui.TextWrapped("将打开安装确认页。渲染包约 44 MB，安装后需重启游戏。");
+                }
                 ImGui.Separator();
                 bool installAmd=wantFsr&&!amd.Installed,installIntel=wantIntel&&!intel.Installed;
                 bool installFg=wantXeFg&&!fg.Rtx&&!xeFg.Installed;
-                if((wantDlss||installAmd||installIntel||installFg||wantStreamline)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy&&!xeFg.Busy&&!sl.Busy){
+                if((wantLight||wantDlss||installAmd||installIntel||installFg||wantStreamline)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy&&!xeFg.Busy&&!sl.Busy){
                     if(Primary("下载并安装")){
                         if(wantDlss)Install(null,DllUpdater.Compatible);
                         if(installAmd)amd.InstallCompatible();
@@ -347,6 +353,7 @@ public sealed partial class Plugin : IDalamudPlugin
                             if(promptCuda)sl.InstallCuda();else sl.Install();
                         }
                         visible=true;page=2;Refresh();
+                        if(wantLight){lwExpand=true;lwConfirm=lwStatus?.Mode;}
                         open=false;
                     }
                     ImGui.SameLine();
@@ -358,6 +365,7 @@ public sealed partial class Plugin : IDalamudPlugin
         if(!open){
             offerRuntimes=false;
             quality.RuntimePromptKey=promptKey;
+            if(offerLight)quality.LightPromptVersion=BuildVersion;
             if(offerDlss)quality.DlssPromptSeen=true;
             if(offerStreamline)quality.StreamlinePromptSeen=promptFamily;
             quality.Save();

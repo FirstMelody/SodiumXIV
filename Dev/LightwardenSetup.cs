@@ -115,7 +115,8 @@ internal sealed class LightwardenSetup(string game,string sodium,bool useControl
     internal sealed record Status(int Files,bool Standard,bool Configured,string Block,string Warning,Host Mode,LightwardenHost Live,bool MissingControls){
         internal bool InstalledThisSession {get;init;}
         internal bool CanAddControls=>MissingControls&&Files==Resources.Length&&Standard&&Mode!=Host.OfferSodiumLight;
-        internal bool Complete=>!MissingControls&&Files==Resources.Length&&Standard&&Configured&&Block==""&&Warning=="";
+        internal bool Installed=>!MissingControls&&Files==Resources.Length&&Standard&&Mode!=Host.OfferSodiumLight;
+        internal bool Complete=>Installed&&Configured&&Block==""&&Warning=="";
         internal string Guidance(bool pending,bool unloaded){
             if(Block!="")return Block;
             if(CanAddControls&&(Configured||pending))return "渲染包已安装。请先补齐内置控制组件，无需重新下载。";

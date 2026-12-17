@@ -54,23 +54,41 @@ internal sealed class LightLink : IDisposable
     }
     bool Owned()=>game.ReadInt32(8)==frameSeq&&game.ReadInt32(Scene+8)==sceneSeq&&
         (last==0||(game.ReadInt64(40)==last&&game.ReadInt64(Scene+48)==last));
+    internal void Suspend(LightLook look,bool changed){
+        if(!Owned()||fx.ReadInt32(8)!=fxSeq)throw new IOException("检测到其他控制端，已停止写入");
+        if(last!=0){
+            game.Write(40,0L);
+            game.Write(Scene+48,0L);
+            last=0;
+        }
+        PublishEffects(look,changed,Environment.TickCount64,true);
+    }
     internal void Tick(LightLook look,bool changed,float fov,float aspect,float near,int mode){
         if(!Owned()||fx.ReadInt32(8)!=fxSeq)throw new IOException("检测到其他控制端，已停止写入");
         var now=Environment.TickCount64;
         if(now-game.ReadInt64(48) is <0 or >2200)throw new IOException("等待渲染组件恢复");
         changed|=last==0;
+        PublishEffects(look,changed,now,false);
+        PublishFrame(look,changed,fov,aspect,near,mode,now);
+    }
+    void PublishEffects(LightLook look,bool changed,long now,bool mute){
         if(changed){
             fxSeq=Next(fxSeq);
             fx.Write(8,fxSeq-1);
             Thread.MemoryBarrier();
             fx.Write(12,LightLook.Effects);
             fx.Write(32,window);
-            for(int i=0;i<LightLook.Effects;i++)fx.Write(64+i*4,look.Current[LightLook.All[i].Key]);
+            for(int i=0;i<LightLook.Effects;i++){
+                var setting=LightLook.All[i];
+                fx.Write(64+i*4,mute&&setting.Kind=='T'?0f:look.Current[setting.Key]);
+            }
             fx.Write(16,now);
             Thread.MemoryBarrier();
             fx.Write(8,fxSeq);
         }else fx.Write(16,now);
 
+    }
+    void PublishFrame(LightLook look,bool changed,float fov,float aspect,float near,int mode,long now){
         frameSeq=Next(frameSeq);
         game.Write(8,frameSeq-1);
         Thread.MemoryBarrier();
@@ -121,7 +139,7 @@ internal sealed class LightLink : IDisposable
         if(closed)return;
         closed=true;
         try{
-            if(last!=0&&fx.ReadInt32(8)==fxSeq)fx.Write(16,0L);
+            if(fx.ReadInt32(8)==fxSeq)fx.Write(16,0L);
             if(last!=0&&Owned()){
                 game.Write(40,0L);
                 game.Write(Scene+48,0L);

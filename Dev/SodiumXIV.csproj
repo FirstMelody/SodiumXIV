@@ -23,6 +23,7 @@
   </ItemGroup>
   <ItemGroup Condition="'$(WithSodiumLight)' == 'true'">
     <EmbeddedResource Include="obj/SodiumLight/SodiumLight.zip" LogicalName="SodiumLight.zip" />
+    <EmbeddedResource Include="obj/SodiumLight/panel/SodiumLightPanel.dll" LogicalName="SodiumLightPanel.dll" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="SodiumLight/Controls.txt" LogicalName="SodiumLight.Controls" />
