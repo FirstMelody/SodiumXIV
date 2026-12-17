@@ -156,14 +156,6 @@ public sealed partial class Plugin
             if(pendingNr.HasValue || snapshot.Requested!=snapshot.Committed)
                 ImGui.TextColored(Subtle,"等待下一帧应用");
             else if(snapshot.Applied.Enabled==0)ImGui.TextColored(Subtle,"神经渲染已关闭");
-            else
-            {
-                ImGui.TextUnformatted($"累计交付 {snapshot.Delivered} 帧  ·  跳过 {snapshot.Skipped} 帧");
-                if(snapshot.WorkW!=0)
-                    ImGui.TextUnformatted($"最近推理 {snapshot.WorkW} × {snapshot.WorkH}  ·  目标 {snapshot.TargetW} × {snapshot.TargetH}");
-                if(snapshot.Sample!=0 && snapshot.TotalUs!=0)
-                    ImGui.TextColored(Subtle,$"最近 GPU 采样  ·  模型 {snapshot.ModelUs/1000f:F2} ms  ·  总计 {snapshot.TotalUs/1000f:F2} ms");
-            }
         }
         if(snapshot.Running==0)return;
         if(nrSettings.Count==0){
