@@ -888,8 +888,8 @@ internal sealed unsafe partial class FrameGeneration
                 Rate=DlssActive&&submittedInputs>0&&info[1]==lastGenerated
                     ?$"{NvLabel} +0/s · {(hudCaptured==0?"缺底图，补帧暂停":"未生成")}"
                     :$"{(DlssActive?NvLabel+$" ×{activeMultiplier}":IntelActive?$"XeFG ×{ActiveXe}":"FSR FG")} +{(info[1]-lastGenerated)*k:F0}/s";
-                ComboHud=$"输入 {(submittedInputs+missed)*k:F0}  ·  {Rate}  ·  提交 {(info[2]-lastDisplay)*k:F0}/s";
-                ComboStatus=$"{ComboHud} · 跳过 {missed}";
+                ComboHud=$"实际 {(info[2]-lastDisplay)*k:F0} FPS  ·  {Rate}";
+                ComboStatus=$"{ComboHud} · 输入 {(submittedInputs+missed)*k:F0} · 跳过 {missed}";
                 if(Limiter.Current>0)ComboStatus+=$" · 原始帧上限 {Limiter.Current:F1} FPS";
                 if(IntelActive&&(requestedXe>2||requestedXe==0)&&XeFallback.Length>0)ComboStatus+=" · "+XeFallback;
                 if(DlssActive&&StreamlineLimit>0&&requestedMultiplier>StreamlineLimit)

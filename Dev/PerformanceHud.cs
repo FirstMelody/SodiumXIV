@@ -116,7 +116,11 @@ public sealed partial class Plugin
                 if(gpuHint.Length>0)ImGui.TextColored(Warn,gpuHint);
                 if(fg?.Paused==true)ImGui.TextColored(Subtle,"后台暂停");
                 else if(fg?.WaitingForWorld==true)ImGui.TextColored(Subtle,"进入游戏后补帧");
-                else if(combo)ImGui.TextColored(Mint,fg!.ComboHud.Length>0?fg.ComboHud:"联合输出采样中");
+                else if(combo){
+                    ImGui.SetWindowFontScale(1.2f);
+                    try{ImGui.TextColored(Mint,fg!.ComboHud.Length>0?fg.ComboHud:"联合输出采样中");}
+                    finally{ImGui.SetWindowFontScale(1f);}
+                }
                 else if(fg is {Enabled:true} && extraRate.Length>0)ImGui.TextColored(Mint,extraRate);
                 if(quality.CompactPerformance)return;
                 var size=new Vector2(em*16.2f,em*1.55f);
