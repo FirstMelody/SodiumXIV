@@ -137,11 +137,16 @@ public sealed partial class Plugin
             .AppendLine("timeline.csv · age_ms 为导出前毫秒数，GPU -1 表示无近期读数，NVML 为整卡，PDH 为进程。上限 0 表示未限制。原帧与提交倍率不能代表实际显示帧率。")
             .AppendLine(DiagnosticSummary());
         if(log.Failure is {} failure)report.AppendLine("日志写入失败 · "+failure);
+        using(var process=Process.GetCurrentProcess())
+            report.AppendLine($"游戏进程 · 私有内存 {process.PrivateMemorySize64>>20} MiB · 托管堆 {GC.GetTotalMemory(false)>>20} MiB · 句柄 {process.HandleCount}");
+        var nrResources=standalone?.ResourceState??StandaloneBridge.StopState;
+        if(nrResources.Length>0)report.AppendLine($"NR 资源 · {nrResources}");
         if(fg is {} generation){
             var libs=generation.Runtimes;
             foreach(var bundle in new[]{libs.Fsr,libs.XeSr,libs.Intel})
                 report.AppendLine($"{bundle.Description} · {string.Join(", ",bundle.Versions)} · {bundle.Status}");
             report.AppendLine(generation.BudgetStatus);
+            report.AppendLine(generation.OutputResources());
             if(generation.Rtx)report.AppendLine($"DLSSG 运行库 {generation.PrimaryFg.Status} · CUDA XeFG 运行库 {generation.Installer(true).Status} · CUDA 内核 {generation.Installer(true).CudaInstalled}");
         }
         // Only scalar graphics preferences. No config files, paths or arbitrary strings.

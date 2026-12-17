@@ -12,6 +12,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
     private readonly string root=Path.Combine(dir,"FSR");
     private readonly object gate=new();
     private nint module,engine,standalone;
+    private const string LayerRelayKey="SodiumXIV.ReShade.Relay.v1";
     private delegate* unmanaged<nint*,nint*,void*,char*,int> standaloneOpen;
     private delegate* unmanaged<nint*,char*,void*,void*,uint,uint,float,float,float,float,int,int> capture;
     private delegate* unmanaged<nint,void*,int> present;
@@ -98,6 +99,9 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
     }
     private void BindBridge()
     {
+        if(AppDomain.CurrentDomain.GetData(LayerRelayKey) is nint relay &&
+           NativeLibrary.TryGetExport(module,"layerRelayV1",out var connect))
+            ((delegate* unmanaged<nint,nint>)connect)(relay);
         capture=(delegate* unmanaged<nint*,char*,void*,void*,uint,uint,float,float,float,float,int,int>)NativeLibrary.GetExport(module,"capture");
         finishHud=(delegate* unmanaged<nint,void*,int,int>)NativeLibrary.GetExport(module,"finishHud");
         saveOffscreen=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"saveOffscreen");
@@ -303,6 +307,10 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(module!=0){
                 // Leave ReShade's add-on list first, so a reload does not add another "SodiumXIV #n" entry.
                 if(NativeLibrary.TryGetExport(module,"detachLayers",out var detach))((delegate* unmanaged<void>)detach)();
+                if(NativeLibrary.TryGetExport(module,"layerRelayV1",out var query)){
+                    nint relay=((delegate* unmanaged<nint,nint>)query)(0);
+                    if(relay!=0)AppDomain.CurrentDomain.SetData(LayerRelayKey,relay);
+                }
                 NativeLibrary.Free(module);
                 module=0;
             }

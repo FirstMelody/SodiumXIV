@@ -64,16 +64,27 @@ int main(int argc,char** argv){
     if(argc>1 && std::string_view(argv[1])=="focus"){
         {
             using R=sl::Result;
-            for(int warnings:{0,1,3,5,6}){
-                int calls=0;unsigned waited=0;
-                auto result=sodium::retireWithBudgetRetry([&]{return calls++<warnings?R::eWarnOutOfVRAM:R::eOk;},
-                    [&](unsigned ms){waited+=ms;});
-                if(calls!=std::min(6,warnings+1)||waited>2300||
-                    result!=(warnings==6?R::eWarnOutOfVRAM:R::eOk))return 186;
+            unsigned waited=0;
+            auto delay=[&](unsigned ms){waited+=ms;};
+            auto now=[&]{return waited;};
+            auto healthy=[]{return true;};
+            for(int warnings:{0,1,3,5,6,7,8}){
+                int calls=0;waited=0;
+                auto result=sodium::retireUntil([&]{return calls++<warnings?R::eWarnOutOfVRAM:R::eOk;},
+                    healthy,now,delay,12000);
+                if(calls!=std::min(8,warnings+1)||waited>6300||
+                    result!=(warnings==8?R::eWarnOutOfVRAM:R::eOk))return 186;
             }
             int calls=0;
-            auto failed=sodium::retireWithBudgetRetry([&]{return calls++?R::eErrorInvalidState:R::eWarnOutOfVRAM;},[](unsigned){});
+            auto failed=sodium::retireUntil([&]{return calls++?R::eErrorInvalidState:R::eWarnOutOfVRAM;},healthy,now,delay,12000);
             if(failed!=R::eErrorInvalidState||calls!=2)return 187;
+            waited=0;
+            if(!sodium::waitForRetirement([&]{return waited>=4100;},healthy,now,delay,12000))return 188;
+            if(sodium::waitForRetirement([]{return true;},[]{return false;},now,delay,12000))return 189;
+            if(sodium::waitForRetirement([]{return false;},healthy,now,delay,12000)||waited>12025)return 190;
+            calls=0;
+            sodium::retireUntil([&]{++calls;return R::eWarnOutOfVRAM;},healthy,now,delay,12000);
+            if(calls!=1)return 191;
             puts("PASS: bounded Streamline VRAM retries, persistent warning and hard failure");
         }
         layers::Protection gate{true};

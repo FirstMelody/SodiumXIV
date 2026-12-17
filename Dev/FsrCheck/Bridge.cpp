@@ -1783,6 +1783,10 @@ API UINT64 uiSamples(Engine* engine){return engine?engine->sampleStats.load():0;
 API UINT64 takeUiFailure(Engine* engine){return engine?engine->uiFailure.exchange(0):0;}
 // Called by the plugin right before it frees this library.
 API void detachLayers(){layers::detach();}
+API const layers::RelayV1* layerRelayV1(const layers::RelayV1* previous){
+    if(previous&&!layers::attached)layers::relay=previous;
+    return layers::pinned?&layers::resident:nullptr;
+}
 API void release(Engine* e){
     if(!e)return;
     e->closeEvents();

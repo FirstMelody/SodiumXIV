@@ -9,7 +9,7 @@ internal sealed unsafe class SodiumNRHost
 {
     private nint module;
     private readonly delegate* unmanaged<nint,nint,int> presentGame;
-    private readonly delegate* unmanaged<int> frame,beginEvaluation,modelState;
+    private readonly delegate* unmanaged<int> frame,beginEvaluation,modelState,trimDisabled;
     private readonly delegate* unmanaged<uint,void> setBudgetWidth;
     private readonly SodiumNR.Api* control;
     private readonly delegate* unmanaged<nint,nint,nint,nint,nint,uint> evaluate;
@@ -37,6 +37,8 @@ internal sealed unsafe class SodiumNRHost
         module=NativeLibrary.Load(dll);
         try {
             frame=(delegate* unmanaged<int>)Export("Frame");
+            if(NativeLibrary.TryGetExport(module,"SodiumNR_TrimDisabled",out var trim))
+                trimDisabled=(delegate* unmanaged<int>)trim;
             if(NativeLibrary.TryGetExport(module,"SodiumNR_SetBudgetWidth",out var limit))
                 setBudgetWidth=(delegate* unmanaged<uint,void>)limit;
             beginEvaluation=NativeLibrary.TryGetExport(module,"SodiumNR_BeginEvaluation",out var check)
@@ -65,6 +67,23 @@ internal sealed unsafe class SodiumNRHost
         if(!started||setBudgetWidth==null)return false;
         setBudgetWidth(width);
         return true;
+    }
+    internal string MemoryReport()
+    {
+        if(!Monitor.TryEnter(gate))return "忙";
+        try{
+            if(!started||!NativeLibrary.TryGetExport(module,"SodiumNR_MemoryV1",out var query))return "无计数接口";
+            ulong* v=stackalloc ulong[8];
+            if(((delegate* unmanaged<ulong*,uint,int>)query)(v,8)==0)return "忙";
+            return $"工作集 {v[0]} ({v[1]>>20} MiB) · 待释放 {v[2]} ({v[3]>>20} MiB) · 推理实例 {v[4]} 待释放 {v[5]} · 共享表面组 {v[6]} 待释放 {v[7]}";
+        }finally{Monitor.Exit(gate);}
+    }
+    internal int TrimDisabled()
+    {
+        if(trimDisabled==null)return -1;
+        if(!Monitor.TryEnter(gate))return 0;
+        try{return started && forwarding==0 ? trimDisabled() : 0;}
+        finally{Monitor.Exit(gate);}
     }
     internal bool TryStop()
     {

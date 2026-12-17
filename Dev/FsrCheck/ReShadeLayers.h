@@ -1,4 +1,5 @@
 #pragma once
+#include <mutex>
 // ReShade add-on ABI. Learn runtime and command list inside the scoped game Present.
 // The DX12 output, other threads and Present calls outside this scope are ignored.
 namespace layers {
@@ -46,17 +47,50 @@ inline void afterOverlay(void* runtime){
     s.runtime=runtime;
     s.overlay=true;
 }
-// The ReShade module this bridge is registered with, and whether the pin below is already held.
+// ReShade can dispatch a callback already fetched before unregister. Keep
+// one set of entry points resident, not a new bridge DLL for every build.
+// Only these five function signatures cross the versioned relay boundary.
+struct Targets {
+    decltype(&beginEffects) begin;
+    decltype(&finishEffects) end;
+    decltype(&afterOverlay) overlay;
+    decltype(&onDrawEvent) draw;
+    decltype(&onDrawIndexedEvent) indexed;
+};
+inline const Targets local{beginEffects,finishEffects,afterOverlay,onDrawEvent,onDrawIndexedEvent};
+inline std::atomic<const Targets*> target{};
+inline std::atomic<unsigned> readers{};
+struct Dispatch {
+    const Targets* f;
+    Dispatch(){++readers;f=target.load();}
+    ~Dispatch(){--readers;}
+};
+inline void relayBegin(void* r,void* c,UINT64 a,UINT64 b){Dispatch d;if(d.f)d.f->begin(r,c,a,b);}
+inline void relayEnd(void* r,void* c,UINT64 a,UINT64 b){Dispatch d;if(d.f)d.f->end(r,c,a,b);}
+inline void relayOverlay(void* r){Dispatch d;if(d.f)d.f->overlay(r);}
+inline bool relayDraw(void* c,UINT n,UINT i,UINT v,UINT j){Dispatch d;return d.f&&d.f->draw(c,n,i,v,j);}
+inline bool relayIndexed(void* c,UINT n,UINT i,UINT v,INT o,UINT j){Dispatch d;return d.f&&d.f->indexed(c,n,i,v,o,j);}
 inline HMODULE host{};
+inline HMODULE anchor{},draining{};
 inline bool pinned{},tried{};
 inline std::atomic<bool> attached{};
-inline bool attach(HMODULE mod){
-    if(!mod)return false;
+inline std::mutex registration;
+inline bool registerTargets(HMODULE mod,const Targets* next){
+    std::lock_guard lock(registration);
+    if(!mod || target.load())return false;
+    // A callback overlapped detach. Release that one extra reference only
+    // from a subsequent bind, never from inside another draw callback.
+    if(draining){
+        if(readers.load())return false;
+        FreeLibrary(draining);
+        draining=nullptr;
+    }
     auto reg=reinterpret_cast<bool(*)(HMODULE,UINT)>(GetProcAddress(mod,"ReShadeRegisterAddon"));
     auto event=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(mod,"ReShadeRegisterEvent"));
-    if(!reg||!event)return false;
+    if(!reg||!event||!GetProcAddress(mod,"ReShadeUnregisterEvent")||
+       !GetProcAddress(mod,"ReShadeUnregisterAddon"))return false;
     HMODULE self{};
-    auto addr=reinterpret_cast<LPCWSTR>(&afterOverlay);
+    auto addr=reinterpret_cast<LPCWSTR>(&relayOverlay);
     // Keep native event targets valid across developer reloads: the module is pinned once and
     // never unmapped, so a callback still running while detach() unregisters stays valid. No
     // managed delegate or engine pointer is retained, and all frame references are scoped.
@@ -66,32 +100,45 @@ inline bool attach(HMODULE mod){
     // A rejected registration can reflect a user-disabled add-on.
     bool registered=reg(self,1);
     if(!registered){if(!hadPin){FreeLibrary(self);pinned=false;}return false;}
-    host=mod;
-    event(76,reinterpret_cast<void*>(&beginEffects));
-    event(77,reinterpret_cast<void*>(&finishEffects));
-    event(75,reinterpret_cast<void*>(&afterOverlay));
-    event(52,reinterpret_cast<void*>(&onDrawEvent));       // draw
-    event(53,reinterpret_cast<void*>(&onDrawIndexedEvent)); // draw_indexed
+    host=mod;anchor=self;
+    target.store(next);
+    event(76,reinterpret_cast<void*>(&relayBegin));
+    event(77,reinterpret_cast<void*>(&relayEnd));
+    event(75,reinterpret_cast<void*>(&relayOverlay));
+    event(52,reinterpret_cast<void*>(&relayDraw));
+    event(53,reinterpret_cast<void*>(&relayIndexed));
     return true;
 }
 // On plugin unload: leave ReShade's add-on list and event tables, so a reload registers under the
 // same name again instead of piling up "SodiumXIV #n" entries. The module itself stays mapped.
-inline void detach(){
-    tried=false;
-    if(!attached.exchange(false))return;
+inline void unregisterTargets(const Targets* previous){
+    std::lock_guard lock(registration);
+    if(!target.compare_exchange_strong(previous,nullptr))return;
+    if(previous!=&local && readers.load())
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,reinterpret_cast<LPCWSTR>(previous),&draining);
     auto removeEvent=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(host,"ReShadeUnregisterEvent"));
     auto removeAddon=reinterpret_cast<void(*)(HMODULE)>(GetProcAddress(host,"ReShadeUnregisterAddon"));
-    HMODULE self{};
-    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        reinterpret_cast<LPCWSTR>(&afterOverlay),&self))return;
     if(removeEvent){
-        removeEvent(76,reinterpret_cast<void*>(&beginEffects));
-        removeEvent(77,reinterpret_cast<void*>(&finishEffects));
-        removeEvent(75,reinterpret_cast<void*>(&afterOverlay));
-        removeEvent(52,reinterpret_cast<void*>(&onDrawEvent));
-        removeEvent(53,reinterpret_cast<void*>(&onDrawIndexedEvent));
+        removeEvent(76,reinterpret_cast<void*>(&relayBegin));
+        removeEvent(77,reinterpret_cast<void*>(&relayEnd));
+        removeEvent(75,reinterpret_cast<void*>(&relayOverlay));
+        removeEvent(52,reinterpret_cast<void*>(&relayDraw));
+        removeEvent(53,reinterpret_cast<void*>(&relayIndexed));
     }
-    if(removeAddon)removeAddon(self);
+    if(removeAddon)removeAddon(anchor);
+    host=nullptr;
+}
+struct RelayV1 {
+    decltype(&registerTargets) add;
+    decltype(&unregisterTargets) remove;
+};
+inline const RelayV1 resident{registerTargets,unregisterTargets};
+inline const RelayV1* relay=&resident;
+inline bool attach(HMODULE mod){return relay->add(mod,&local);}
+inline void detach(){
+    tried=false;
+    if(attached.exchange(false))relay->remove(&local);
+    relay=&resident;
 }
 inline bool connect(IDXGISwapChain* source){
     if(attached)return true;

@@ -15,7 +15,20 @@ internal sealed unsafe partial class FrameGeneration
     internal uint BudgetWidth=>budgetWidth;
     internal bool BudgetHostMissing {get;private set;}
     internal bool BudgetBlocked=>budget.Blocked;
+    internal bool MemoryPressure=>budget.Level>0||budget.AvoidRebuild;
     internal string BudgetStatus {get;private set;}="";
+    internal string OutputResources(){
+        if(!Monitor.TryEnter(gate))return "输出资源 · 忙";
+        try{
+            string output=$"输出资源 · 活动会话 {session!=0||standalone!=0} · 等待退出 {retiringWorker!=null}";
+            if(!disposed && hostBusy!=null && module!=0 && nvTiming!=null){
+                ulong* state=stackalloc ulong[2];
+                nvTiming(0,state);
+                output+=$" · Streamline 释放阶段 {state[0]}/5 · 结果 0x{state[1]:X}";
+            }
+            return output;
+        }finally{Monitor.Exit(gate);}
+    }
     private void ReleaseBudgetAdapter(){
         if(budgetAdapter!=null)budgetAdapter->Release();
         budgetAdapter=null;
@@ -54,7 +67,7 @@ internal sealed unsafe partial class FrameGeneration
     private void UpdateBudget(long now,StandaloneBridge? bridge,uint target){
         bool fault=Interlocked.Exchange(ref budgetFault,0)!=0;
         nextBudget=now+1000;
-        if(!fault&&bridge==null&&limitedBridge==null&&!Combined&&!Enabled&&!Changing&&
+        if(!fault&&bridge==null&&NrPresent==null&&limitedBridge==null&&!Combined&&!Enabled&&!Changing&&
            !budget.Blocked&&budget.Level==0&&!DlssActive&&!IntelActive)return;
         int before=budget.Level;
         bool blocked=budget.Blocked;

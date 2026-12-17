@@ -40,6 +40,10 @@ public sealed partial class Plugin
         if(!NrInstaller.Installed(directory))return;
         try
         {
+            if(StandaloneBridge.StopState is {Length:>0} state){
+                standaloneError=state;
+                return;
+            }
             if(NrModule("nvngx_dlssnr.dll")!=0)throw new InvalidOperationException("已有 NR 推理库驻留，跳过独立版");
             if(NrModule("SodiumNR.dll")!=0)throw new InvalidOperationException("旧实例尚未释放");
             var ini=Path.Combine(directory,"SodiumNR.ini");
@@ -107,7 +111,7 @@ public sealed partial class Plugin
         }
         if(pendingNr!=null)dlss?.RequestHistoryReset("SodiumNR settings");
         snapshot=updated;
-        if(fg!=null)fg.NrPresent=snapshot.Desired is {Enabled:1,Before:2} ? bridge : null;
+        if(fg!=null)fg.NrPresent=bridge.NeedsPresent(snapshot.Desired,fg.MemoryPressure)?bridge:null;
         if(visible && page==0 && snapshot.Desired.Enabled!=0){
             int state=bridge.ModelState();
             if(state!=-2)nrModelState=state;

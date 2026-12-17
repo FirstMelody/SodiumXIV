@@ -208,21 +208,21 @@ struct Runtime {
         if(!queue||!boundDevice)return fail(1);
         HRESULT hr=boundDevice->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&idle));
         if(FAILED(hr))return fail(hr);
+        auto now=[](){return GetTickCount64();};
+        const auto deadline=now()+12000;
+        auto delay=[](unsigned ms){Sleep(ms);};
+        auto healthy=[&]{hr=boundDevice->GetDeviceRemovedReason();return SUCCEEDED(hr);};
         auto drain=[&](UINT64 value){
             hr=queue->Signal(idle.Get(),value);
             if(FAILED(hr))return false;
-            auto start=GetTickCount64();
-            while(idle->GetCompletedValue()<value){
-                if(GetTickCount64()-start>=2000){hr=HRESULT_FROM_WIN32(ERROR_TIMEOUT);return false;}
-                Sleep(1);
-            }
-            hr=boundDevice->GetDeviceRemovedReason();
-            return SUCCEEDED(hr);
+            auto complete=[&]{return idle->GetCompletedValue()>=value;};
+            if(waitForRetirement(complete,healthy,now,delay,deadline))return true;
+            if(SUCCEEDED(hr))hr=HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+            return false;
         };
         if(!drain(1))return fail(hr);
         retirement=2;
-        auto delay=[](unsigned ms){Sleep(ms);};
-        auto result=retireWithBudgetRetry([&]{return fg.stop();},delay);
+        auto result=retireUntil([&]{return fg.stop();},healthy,now,delay,deadline);
         if(result!=sl::Result::eOk)return fail(unsigned(result));
         if(!drain(2))return fail(hr);
         retirement=3;
@@ -232,7 +232,7 @@ struct Runtime {
         if(fg.hasResources()){
             auto release=(PFun_slFreeResources*)GetProcAddress(module,"slFreeResources");
             if(!release)return fail(ERROR_PROC_NOT_FOUND);
-            result=retireWithBudgetRetry([&]{return release(sl::kFeatureDLSS_G,sl::ViewportHandle{0});},delay);
+            result=retireUntil([&]{return release(sl::kFeatureDLSS_G,sl::ViewportHandle{0});},healthy,now,delay,deadline);
             if(result!=sl::Result::eOk)return fail(unsigned(result));
             if(!drain(4))return fail(hr);
             fg.released();

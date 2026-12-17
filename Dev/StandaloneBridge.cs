@@ -22,6 +22,16 @@ internal sealed unsafe class StandaloneBridge : IDisposable
     private bool seenInput;
     internal readonly NrCreateRecovery Recovery=new();
     private volatile bool closing,started;
+    private readonly NrIdleRelease idle=new();
+    internal string ResourceState{
+        get{
+            using var lease=callbacks.Enter();
+            return !lease.Entered||closing||!started?"未运行":idle.Status+" · "+host!.MemoryReport();
+        }
+    }
+    internal bool NeedsPresent(SodiumNR.Config desired,bool pressure)=>
+        idle.Update(desired.Enabled!=0,pressure,Environment.TickCount64) ||
+        desired is {Enabled:1,Before:2};
     internal volatile string Failure="";
     [ThreadStatic] private static Evaluate? forwarding;
 
@@ -159,16 +169,29 @@ internal sealed unsafe class StandaloneBridge : IDisposable
 
     internal void PresentGame(nint swap)
     {
+        long now=Environment.TickCount64;
+        long due=idle.Due;
+        if(due<0||now<due)return;
         using var lease=callbacks.Enter();
         if(!lease.Entered || closing || !started || Failure.Length!=0)return;
-        try {host!.PresentGame(swap);}
+        try {
+            if(due==0)host!.PresentGame(swap);
+            else idle.Complete(due,host!.TrimDisabled(),now);
+        }
         catch(Exception e){Fail(e.Message);}
     }
 
+    internal static string StopState=>NrStopRetry.Status;
+
     private void StopHost()
     {
-        if(host!=null && !host.TryStop() && !host.TryStop())
-            log("SodiumNR · 停止失败，保留运行库，请重启游戏");
+        bool deferred=false;
+        try{
+            if(host==null||host.TryStop())return;
+            _=NrStopRetry.Run(host.TryStop,library);
+            deferred=true;
+            log("SodiumNR · GPU 尚未排空，后台重试释放");
+        }finally{if(!deferred)library.Dispose();}
     }
 
     public void Dispose()
@@ -184,7 +207,6 @@ internal sealed unsafe class StandaloneBridge : IDisposable
             cleanup.Release(create);
             cleanup.Release(release);
             cleanup.Run(StopHost);
-            cleanup.Release(library);
         });
     }
 }

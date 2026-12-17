@@ -5,6 +5,35 @@ static void Check(bool ok,string reason)
 {
     if(!ok)throw new InvalidOperationException(reason);
 }
+{
+    var idle=new NrIdleRelease();
+    Check(idle.Update(false,false,100)&&idle.Due==5100,"NR idle deadline");
+    Check(idle.Update(false,false,800)&&idle.Due==5100,"NR timer cannot drift");
+    Check(idle.Update(false,true,900)&&idle.Due==900,"NR pressure trim");
+    idle.Complete(900,0,910);
+    Check(idle.Due==1160,"NR defer pending GPU fence");
+    Check(!idle.Update(true,true,920)&&idle.Due==0,"NR re-enable");
+    idle.Complete(1160,1,1170);
+    Check(idle.Due==0,"stale NR release");
+    foreach(int result in new[]{1,2,-1}){
+        idle.Update(false,false,1300);
+        idle.Complete(6300,result,6300);
+        Check(!idle.Update(false,true,6500)&&idle.Due<0,"NR final result");
+        idle.Update(true,false,7000);
+    }
+    Console.WriteLine("PASS NR idle, pressure, re-enable and old host");
+    var reference=new MemoryStream();
+    int attempts=0;
+    var retry=NrStopRetry.Run(()=>++attempts==2,reference);
+    Check(NrStopRetry.Status.Length>0 && reference.CanRead,"hold SR module during NR stop");
+    retry.GetAwaiter().GetResult();
+    Check(attempts==2 && NrStopRetry.Status=="" && !reference.CanRead,"NR stop retry recovery");
+    reference=new MemoryStream();
+    attempts=0;
+    NrStopRetry.Run(()=>{attempts++;return false;},reference).GetAwaiter().GetResult();
+    Check(attempts==3 && NrStopRetry.Status.Contains("重启") && !reference.CanRead,"NR stop retries bounded");
+    Console.WriteLine("PASS NR delayed teardown, module ownership and persistent failure");
+}
 
 {
     (string,float,float,bool)[] keys=[("NRSkinStructure",-1,2,false),("NRMVecScaleX",-2,2,false),("NRDepthMode",0,2,true)];
