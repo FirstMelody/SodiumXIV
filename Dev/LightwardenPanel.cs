@@ -10,6 +10,9 @@ public sealed partial class Plugin
     private IDisposable? fullPanel;
     private Action<bool>? panelDraw;
     private Func<bool>? panelEnabled;
+    private Action<bool>? setUserOnly;
+    private bool externalPanel,legacyControls;
+    private int mix=3;
     private MemoryMappedViewAccessor? master;
     private int lastMaster;
     private bool panelDrawn,panelVisible;
@@ -45,12 +48,15 @@ public sealed partial class Plugin
     private void ReleaseLightingPanel(){
         var instance=fullPanel;
         panelEnabled=null;
+        setUserOnly=null;
         if(master!=null){
+            if(externalPanel)master.Write(320,0);
             master.Write(56,0);
             master.Dispose();
             master=null;
             lastMaster=0;
         }
+        externalPanel=false;
         panelDraw=null;
         fullPanel=null;
         panelVisible=false;
@@ -58,15 +64,21 @@ public sealed partial class Plugin
     }
     private void UpdateMaster(){
         if(master==null||panelEnabled==null)return;
+        if(externalPanel){
+            int flags=(panelEnabled()?mix:2)|(panelVisible?8:0);
+            master.Write(344,Environment.TickCount64);
+            if(lastMaster!=flags){master.Write(320,flags);lastMaster=flags;}
+            return;
+        }
         int state=panelEnabled()?1:2;
         if(lastMaster!=state){master.Write(56,state);lastMaster=state;}
     }
 
-    // The full controller owns game hooks and its own preset. Do not use it
-    // against an external ReShade instance or beside the original controller.
-    private bool DedicatedPanel=>HavePanel&&lwStatus is {Mode:LightwardenSetup.Host.SodiumLight,Live.Route:1};
+    private bool SharedHost=>lwStatus is {Mode:LightwardenSetup.Host.ReShade,Live:{External.Length:>0,Multiple:false,Limited:false}};
+    private bool FullPanelAvailable=>HavePanel&&(lwStatus is {Mode:LightwardenSetup.Host.SodiumLight,Live.Route:1}
+        ||(SharedHost&&!legacyControls));
     private void AttachLightingPanel(){
-        if(fullPanel!=null||panelFailure!=""||lwLoaded||!DedicatedPanel)return;
+        if(fullPanel!=null||panelFailure!=""||lwLoaded||!FullPanelAvailable)return;
         try{
             var host=typeof(Plugin).Assembly;
             if(panelAssembly==null){
@@ -75,14 +87,22 @@ public sealed partial class Plugin
             }
             var create=panelAssembly.GetType("Lightwarden.Plugin",true)!.GetMethod("CreatePanel",BindingFlags.Static|BindingFlags.Public)!;
             using var map=MemoryMappedFile.OpenExisting(@"Local\SodiumXIV.Light."+Environment.ProcessId,MemoryMappedFileRights.ReadWrite);
-            master=map.CreateViewAccessor(0,64);
-            if(master.ReadUInt32(0)!=0x584C5753||master.ReadInt32(52)!=1)
+            master=map.CreateViewAccessor(0,0);
+            var shared=SharedHost;
+            if(master.ReadUInt32(0)!=0x584C5753||master.ReadInt32(52)!=(shared?0:1))
                 throw new InvalidDataException("请更新 SodiumLight 控制组件并重启游戏");
+            if(shared&&(master.ReadUInt32(60)!=0x31475846||master.Capacity<352)){
+                master.Dispose();master=null;legacyControls=true;
+                return;
+            }
+            externalPanel=shared;
             master.Write(32,lightWindow);
-            object?[] args=[pi,(Action)OpenLighting,null,null,(Func<(float,int)>)LightPerformanceSample];
+            object?[] args=[pi,(Action)OpenLighting,null,null,(Func<(float,int)>)LightPerformanceSample,shared,null];
             fullPanel=(IDisposable)create.Invoke(null,args)!;
             panelDraw=(Action<bool>)args[2]!;
             panelEnabled=(Func<bool>)args[3]!;
+            setUserOnly=(Action<bool>)args[6]!;
+            if(shared&&mix==2)setUserOnly(true);
             UpdateMaster();
             Write("Lightwarden · 已接入独立中文控制面板 1.208.4");
         }catch(Exception e){
@@ -91,17 +111,36 @@ public sealed partial class Plugin
             Write("Lightwarden · "+e);
         }
     }
+    private void DrawEffectGroups(){
+        if(master==null)return;
+        int selected=panelEnabled?.Invoke()==true?mix-1:1;
+        if(Segments("reshadeMix",["仅 LW","仅用户滤镜","叠加"],ref selected)){
+            mix=selected+1;
+            setUserOnly?.Invoke(mix==2);
+        }
+        long stamp=master.ReadInt64(336);
+        if(stamp>0&&Environment.TickCount64-stamp is >=0 and <1500)
+            ImGui.TextDisabled($"后期 GPU   LW {master.ReadSingle(328):F2} ms    用户滤镜 {master.ReadSingle(332):F2} ms");
+        var overlaps=master.ReadInt32(324);
+        if((overlaps&0x100)!=0&&selected!=1)ImGui.TextDisabled("请在 ReShade 中勾选 LW 后期");
+        else if(selected==2&&overlaps!=0){
+            ReadOnlySpan<string> names=["泛光","调色","锐化","景深","动态模糊","镜头光斑"];
+            var list="";
+            for(int i=0;i<names.Length;i++)if((overlaps&(1<<i))!=0)list+=" "+names[i];
+            ImGui.TextColored(Warn,"可能重复 ·"+list);
+        }
+    }
     private void DrawLightingTab(){
         if(lwLoaded){DrawLightLook(lwStatus);return;}
         if(panelDraw!=null){
             panelDrawn=panelVisible=true;
-            panelDraw(true);
+            if(externalPanel)DrawEffectGroups();
+            panelDraw(!externalPanel||mix!=2);
             return;
         }
         if(panelFailure!="")ImGui.TextWrapped(panelFailure);
-        else if(!DedicatedPanel){
-            if(lwStatus?.Mode==LightwardenSetup.Host.ReShade)
-                ImGui.TextWrapped("正在使用外部 ReShade。此处仅显示兼容控制，完整面板需使用 SodiumLight。");
+        else if(!FullPanelAvailable){
+            if(legacyControls)ImGui.TextDisabled("兼容模式 · 请更新控制组件");
             DrawLightLook(lwStatus);
         }else ImGui.TextWrapped(lightMessage.Length>0?lightMessage:"正在连接光照控制器…");
         if(ImGui.Button("管理光照组件")){page=2;lwExpand=true;Refresh();}

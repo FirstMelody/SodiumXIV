@@ -200,7 +200,7 @@ public sealed partial class Plugin
             current.SelectEngine(current.EngineIndex,gen.Rtx);
         var draft=outputDraft??current;
         Section("输出方式");
-        if(gen.ExclusiveOutput)ImGui.TextWrapped("独占全屏仅支持 FSR FG，返回窗口模式后恢复。");
+        if(gen.ExclusiveOutput)ImGui.TextWrapped("独占全屏仅支持 FSR FG");
         if(gen.CaptureConflict)ImGui.TextWrapped(FrameGeneration.CaptureWarning);
         Switch("补帧",ref draft.Generation);
         if(draft.Generation)
@@ -219,7 +219,7 @@ public sealed partial class Plugin
                     int index=draft.XeMultiplier switch{2=>0,3=>1,4=>2,_=>3};
                     if(Segments("xeMult",["×2","×3","×4","自适应"],ref index))draft.XeMultiplier=index==3?0:index+2;
                     if(index>0){
-                        ImGui.TextWrapped("AMD XeMFG 实验版 · 使用第三方模型适配，可能引起游戏崩溃。自适应根据原帧率和队列拥堵在 ×2–×4 间自动调节倍率。");
+                        ImGui.TextWrapped("实验性 XeMFG · 可能崩溃");
                         var model=gen.XeMfg;
                         if(!model.Installed&&!model.Busy&&ImGui.Button("下载多帧模型数据（5.1 MB）"))model.Install();
                         if(model.Status.Length!=0)ImGui.TextWrapped(model.Status);
@@ -233,27 +233,20 @@ public sealed partial class Plugin
                             ImGui.TextWrapped("当前设备不支持 CUDA XeFG。");
                         else if(!installer.Ready(draft.Cuda))DrawStreamline(installer,draft.Cuda);
                         if(FrameGeneration.IsAdaGaming(gen.AdapterName)){
-                            ImGui.TextWrapped("RTX 40 · 全倍率使用第三方后端，改倍率无需重启。");
                             if(installer.Ready(draft.Cuda))ImGui.TextWrapped(ThirdPartyWarning);
                         }else if(gen.HasOptionalFg&&draft.Cuda){
                             if(installer.Ready(draft.Cuda))ImGui.TextWrapped(ThirdPartyWarning);
-                            ImGui.TextWrapped("与官方运行库隔离。切换运行库后需完全重启游戏。");
+                            ImGui.TextWrapped("切换运行库需重启游戏");
                         }
                     }
-                    if(ImGui.SmallButton("运行库下载与安装说明")){
-                        try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/FirstMelody/SodiumXIV/blob/main/Dev/DlssG/README.md"){UseShellExecute=true});}
-                        catch(Exception ex){error="无法打开运行库说明 · "+ex.Message;}
-                    }
-                    if(draft.Cuda)ImGui.TextWrapped("XeFG 使用 CUDA 后端。");
                     if(draft.Cuda){
                         Row("光流精度");
                         Segments("cudaFlow",["粗","中","细","4K 降档"],ref draft.Flow);
-                        if(ImGui.IsItemHovered())ImGui.SetTooltip("4K 降档在输出达到 829 万像素时使用粗精度，其他分辨率使用中精度。更改精度会重建输出。");
+                        if(ImGui.IsItemHovered())ImGui.SetTooltip("4K 起使用粗精度，其余使用中精度。");
                     }
                     Row("补帧倍率");
                     int index=draft.Multiplier switch{2=>0,3=>1,4=>2,_=>3};
                     if(Segments("fgmult",["×2","×3","×4","自适应"],ref index))draft.Multiplier=index==3?0:index+2;
-                    ImGui.TextWrapped("自适应根据原帧率和队列拥堵在 ×2–×4 间自动选择；×3/×4 受运行库报告的能力限制。");
                 }
             }
             else ImGui.TextUnformatted("FSR FG · 其他引擎需在详细诊断中恢复默认输出");
@@ -284,11 +277,10 @@ public sealed partial class Plugin
                 ImGui.TextColored(Subtle,$"{draft.Target} Hz");
                 if(ImGui.IsItemHovered())ImGui.SetTooltip("按刷新率和实测倍率限制原始帧。例如 144 Hz、×4 时约为 36 FPS。");
             }
-            else ImGui.TextWrapped("不按倍率限制原始帧率。手动上限仍生效。");
             bool fsrFlip=draft.Flip&&!draft.Streamline&&!draft.Intel;
             if(draft.Flip){
-                Switch("GPU 满载或队列拥堵时保护补帧",ref draft.BalanceQueue);
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("持续满载且输出处理时间接近原帧间隔时，预留约 6% 余量。队列持续拒收输入时按处理速度限帧。压力缓解后自动恢复。");
+                Switch("GPU 过载保护",ref draft.BalanceQueue);
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("GPU 满载或队列拥堵时暂时限制原始帧率。");
             }
             if(fsrFlip){
                 Row("UI 处理");
@@ -300,21 +292,19 @@ public sealed partial class Plugin
                     "仅插值最终画面。关闭 UI 分离，文字或图标可能扭曲。"])){
                     draft.FsrUi=method;
                 }
-            }else if(!draft.Flip||!draft.Streamline)Switch("分离游戏 UI，减少重影",ref draft.Protect);
+            }else if(!draft.Flip||!draft.Streamline)Switch("分离游戏 UI",ref draft.Protect);
             if(fsrFlip?draft.FsrUi is 0 or 2:draft.Protect||(draft.Flip&&draft.Streamline)){
                 Row("UI 识别");
                 int detect=draft.UiDetect;
                 if(Segments("uidetect",["自动","兼容模式","原方式"],ref detect,hints:[
-                    "按画面差异识别 UI，定期检查遮罩和合成结果。底图缺失或异常持续时仅显示原始帧，稳定后恢复。",
-                    "优先按游戏绘制识别 UI，需要默认输出和支持完整插件的 ReShade。收不到绘制事件时使用画面差异。",
+                    "画面异常时暂时停用补帧。",
+                    "优先使用 ReShade 绘制事件。",
                     "仅比较画面差异，不重放 UI 绘制，也不采样覆盖率。"]))
                     draft.UiDetect=detect;
             }
-            if(gen.SeparateHud&&gen.UiStatusText.Length>0&&(gen.Combined||gen.Enabled)&&draft.Mode==current.Mode)
-                ImGui.TextColored(Subtle,gen.UiStatusText);
             if(draft.Flip){
-                Switch("连续 2 秒提交低于输入时停止补帧",ref draft.StopSlow);
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("默认关闭。开启后仅停止补帧，保留原始帧输出。");
+                Switch("补帧降速时停用",ref draft.StopSlow);
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("提交帧率连续 2 秒低于输入时停用。");
             }
         }
         Section("帧率限制");

@@ -84,7 +84,8 @@ public sealed partial class Plugin
         }catch(Exception){return "已加载，状态暂不可用";}
     }
 
-    private static void QueueReShadeSetup(string game,string backup){
+    private static void QueueReShadeSetup(string game,string backup)=>QueueReShadeSetup(game,backup,null);
+    private static void QueueReShadeSetup(string game,string backup,string? controlHash){
         using var resource=typeof(Plugin).Assembly.GetManifestResourceStream("SodiumReShadeSetup.exe")
             ??throw new IOException("找不到 ReShade 配置助手");
         Directory.CreateDirectory(backup);
@@ -95,6 +96,10 @@ public sealed partial class Plugin
             UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,WorkingDirectory=backup,
             ArgumentList={current.Id.ToString(),current.StartTime.ToUniversalTime().Ticks.ToString(),game,backup}
         };
+        if(controlHash!=null){
+            start.ArgumentList.Add(LightwardenSetup.PreviousControl);
+            start.ArgumentList.Add(controlHash);
+        }
         using var helper=System.Diagnostics.Process.Start(start)??throw new IOException("无法启动配置助手");
         var ready=helper.StandardOutput.ReadLineAsync();
         if(!ready.Wait(TimeSpan.FromSeconds(10))||ready.Result!="ready"){
@@ -138,7 +143,7 @@ public sealed partial class Plugin
         var status=lwStatus;
         if(lwSetup.BuiltIn){
             if(!lwRunning&&status is {CanAddControls:true}&&(status.Configured||lwResult=="等待退出")&&LwBlock==""&&lwError==""){
-                if(Primary("补齐内置控制组件并在下次启动启用",19)){
+                if(Primary("补装控制组件",19)){
                     lwProgress="正在补齐内置控制组件…";
                     lwRunning=true;
                     _=Task.Run(()=>{
@@ -151,22 +156,25 @@ public sealed partial class Plugin
                     });
                 }
             }
-            if(LightInstalled && Primary("打开光照与后期",10))OpenLighting();
+            if(LightInstalled && Primary("打开 Lightwarden",10))OpenLighting();
+            if(!lwRunning && status is {OldController:true} && lwResult!="等待退出" && LwBlock==""){
+                if(LightInstalled)ImGui.SameLine();
+                if(ImGui.Button("退出游戏后更新控制组件")){
+                    lwRunning=true;
+                    _=Task.Run(()=>{
+                        try{lwSetup.StageController(QueueReShadeSetup);lwResult="等待退出";lwError="";}
+                        catch(Exception e){lwError=e.Message;}
+                        finally{scanRequested=true;lwRunning=false;}
+                    });
+                }
+            }
         }
         else ImGui.TextWrapped($"卫月端 {lwVersion??"未检测到"} · {lwLive}");
-        if(status!=null)ImGui.TextWrapped(status.ToString());
-        if(fg is {SeparateHud:true} gen&&(gen.Combined||gen.Enabled))
-            ImGui.TextWrapped($"ReShade 帧中特效底图刷新 {gen.MidframeCopies} 次 · {gen.UiStatusText}");
         if(status?.Warning.Length>0)ImGui.TextWrapped(status.Warning+"。若需自动配置，请先停用卫月端。");
         if(LwBlock!="")ImGui.TextWrapped(LwBlock);
         if(lwConflict!="")ImGui.TextWrapped(lwConflict);
         if(lwError!="")ImGui.TextWrapped(lwError);
         var dedicated=status?.Mode is LightwardenSetup.Host.SodiumLight or LightwardenSetup.Host.OfferSodiumLight;
-        ImGui.TextWrapped(dedicated
-            ?"SodiumLight 实验版沿用 ReShade 的 DX11 和特效引擎，只加载 Lightwarden 和内置控制组件，不提供 ReShade 菜单。卫月请选择 reshade_overlay。超分和补帧由 SodiumXIV 管理，使用 SDR。"
-            :"使用支持完整附加组件的 ReShade。卫月的 ReShade 处理选 reshade_overlay，保持 Generic Depth 开启。超分与补帧由 SodiumXIV 管理，使用 SDR。");
-        if(status?.Mode==LightwardenSetup.Host.SodiumLight)
-            ImGui.TextWrapped("要停用，请退出游戏，确认游戏目录 dxgi.dll 产品名为 SodiumLight，再将其移出游戏目录。");
         if(!lwRunning){
             if(ImGui.Button("重新检测##lw")){Refresh();lwNext=0;}
             ImGui.SameLine();
@@ -183,16 +191,13 @@ public sealed partial class Plugin
                     quality.Save();
                 }
             }
-            if(status!=null&&LwBlock==""&&lwError==""&&(!lwLoaded||status.Warning=="")&&lwResult!="等待退出"){
+            if(status!=null&&!status.OldController&&LwBlock==""&&lwError==""&&(!lwLoaded||status.Warning=="")&&lwResult!="等待退出"){
                 bool offer=status.Mode==LightwardenSetup.Host.OfferSodiumLight;
                 if(lwConfirm!=status.Mode){
-                    if(Primary(lwSetup.BuiltIn?(offer?"安装内置光照和 SodiumLight":"安装或修复内置光照组件"):offer?"安装 SodiumLight 和原版 Lightwarden":$"安装或修复兼容配置 · {LightwardenSetup.Version}",20))lwConfirm=status.Mode;
+                    if(Primary(lwSetup.BuiltIn?(offer?"安装内置光照和 SodiumLight":"安装或修复光照"):offer?"安装 SodiumLight 和原版 Lightwarden":$"安装或修复兼容配置 · {LightwardenSetup.Version}",20))lwConfirm=status.Mode;
                 }else{
-                    if(lwSetup.BuiltIn)ImGui.TextWrapped("安装作者的原版渲染组件、着色器和 SodiumLightControl.addon64。无需安装 Lightwarden 卫月插件，保留已有插件和配置。重启游戏后生效。");
-                    else ImGui.TextWrapped("从作者 GitHub 下载原版光照组件和特效。缺少卫月端时安装原版插件，缺少 ReShade.fxh 时从官方补齐。保留现有二进制文件，不安装额外 FSR 库。");
-                    if(offer)ImGui.TextWrapped("将新增 dxgi.dll、SodiumLightApi.dll、配置和许可文件。下次启动时若检测到外部宿主，SodiumLight 只转发 DXGI。请勿在游戏运行中切换宿主。");
-                    if(!dedicated)ImGui.TextWrapped("退出游戏后由一次性助手备份并配置 ReShade 搜索路径、反向深度和效果加载。");
-                    if(!lwSetup.BuiltIn)ImGui.TextWrapped("已有的 Lightwarden 配置会关闭超分接管与 HDR，开启 UI 前特效并保留透明度。需要重启游戏。");
+                    ImGui.TextDisabled(offer?"新增 dxgi.dll · 需重启游戏":dedicated?"需重启游戏":"退出游戏后备份并配置 ReShade");
+                    if(!lwSetup.BuiltIn)ImGui.TextDisabled("安装原版插件 · 关闭其超分和 HDR");
                     if(Primary("确认下载并配置"))StartLightwarden();
                     ImGui.SameLine();
                     if(ImGui.Button("取消##lw"))lwConfirm=null;
@@ -200,10 +205,10 @@ public sealed partial class Plugin
             }
         }
         if(lwProgress.Length!=0)ImGui.TextWrapped(lwProgress);
-        if(lwResult.Length>0&&lwResult!="等待退出")ImGui.TextWrapped("上次 ReShade 配置 · "+lwResult);
+        if(lwResult.Contains("失败")||lwResult.Contains("未完成"))ImGui.TextWrapped(lwResult);
         if(LwBlock==""&&lwSetup.BuiltIn&&status!=null&&(LightInstalled||lwResult=="等待退出")){
             var hint=status.Guidance(lwResult=="等待退出",NrModule("Lightwarden.addon64")==0||NrModule(LightwardenSetup.Controller)==0);
-            if(hint!="")ImGui.TextWrapped(hint);
+            if(hint!="")ImGui.TextWrapped(lwResult=="等待退出"?"等待重启游戏":hint);
         }
         if(ImGui.Button("打开配置备份")){
             try{
@@ -211,6 +216,5 @@ public sealed partial class Plugin
                 else lwProgress="还没有需要备份的配置。";
             }catch(Exception ex){lwProgress=ex.Message;}
         }
-        ImGui.TextWrapped("建议开启游戏实时反射、GTAO 和景深，阴影柔化选弱或强。不要同时启用 REST、KeepUI 或 BetterShadows。");
     }
 }

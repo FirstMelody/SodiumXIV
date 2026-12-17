@@ -259,6 +259,17 @@ public sealed partial class Plugin : IDalamudPlugin
     private bool openDiagnostics;
     private void DrawDiagnostics()
     {
+        if(fg is {Paused:false} state){
+            void Detail(string line){
+                foreach(var part in line.Split('·',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries))
+                    ImGui.TextWrapped(part);
+            }
+            if(state.Combined||state.Enabled){
+                Detail(state.ScheduleStats);
+                if(state.SeparateHud){Detail(state.HudReport);Detail(state.UiSampleText);}
+            }
+            if(state.LayerStatus is {Length:>0} layers)Detail(layers);
+        }
         if(fg is {} gen){
             bool keep=quality.PreferFlip;
             if(Switch("常驻 Flip",ref keep)){
@@ -305,7 +316,7 @@ public sealed partial class Plugin : IDalamudPlugin
             ImGuiWindowFlags.AlwaysAutoResize|ImGuiWindowFlags.NoCollapse);
         try{
             if(draw){
-                ImGui.TextWrapped("DLSS 文件已更换。请完全退出《最终幻想 XIV》并重新启动游戏，新的版本才会生效。仅重载插件无效。");
+                ImGui.TextWrapped("DLSS 已更新，请重启游戏。");
                 if(Primary("我知道了"))open=false;
             }
         }finally{ImGui.End();}
@@ -315,7 +326,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private bool offerRuntimes,checkedLibraries,librariesScanned,promptChecked,offerDlss,offerLight,wantLight;
     private int promptFamily;
     private bool wantDlss,wantFsr,wantIntel,wantXeFg,offerStreamline,wantStreamline,promptCuda;
-    private const string ThirdPartyWarning="第三方兼容后端会改变 NVAPI 行为，上游仅建议离线使用。";
+    private const string ThirdPartyWarning="第三方 NVAPI 适配 · 仅建议离线使用";
     private void DrawRuntimePrompt(RuntimeManager manager){
         ImGui.SetNextWindowSize(new System.Numerics.Vector2(30*Em,0),ImGuiCond.Always);
         bool open=true;
@@ -324,7 +335,6 @@ public sealed partial class Plugin : IDalamudPlugin
         try{
             if(draw){
                 ImGui.TextWrapped($"当前显卡 · {fg!.AdapterName}");
-                ImGui.TextWrapped("已按显卡和当前设置推荐组件。优先复用本地文件，只下载缺失或校验失败的部分。");
                 if(offerDlss){
                     Switch($"可选更新 DLSS · {original} → {DllUpdater.Compatible}（约 56 MB）",ref wantDlss);
                     if(wantDlss){
@@ -342,7 +352,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 if(offerStreamline){
                     Switch(promptCuda?sl.CudaDescription:sl.Description,ref wantStreamline);
                     if(sl.Compatible)ImGui.TextWrapped(ThirdPartyWarning);
-                    if(wantStreamline)ImGui.TextWrapped("仅安装到插件配置目录。完成后请完全重启游戏。");
+                    if(wantStreamline)ImGui.TextWrapped("安装后需重启游戏");
                 }
                 if(offerNr){
                     var variant=NrInstaller.Select(fg.AdapterName);
@@ -351,7 +361,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 }
                 if(offerLight){
                     Switch("可选 · Lightwarden 光照与后期",ref wantLight);
-                    if(wantLight)ImGui.TextWrapped("将打开安装确认页。渲染包约 44 MB，安装后需重启游戏。");
+                    if(wantLight)ImGui.TextWrapped("约 44 MB · 需重启游戏");
                 }
                 ImGui.Separator();
                 bool installAmd=wantFsr&&!amd.Installed,installIntel=wantIntel&&!intel.Installed;
@@ -375,7 +385,6 @@ public sealed partial class Plugin : IDalamudPlugin
                     ImGui.SameLine();
                 }
                 if(ImGui.Button("稍后再说"))open=false;
-                ImGui.TextWrapped("稍后可在「运行库与状态」中安装或更新。");
             }
         }finally{ImGui.End();}
         if(!open){
@@ -478,7 +487,7 @@ public sealed partial class Plugin : IDalamudPlugin
                         return;
                     }
                     if(bundle.Available){
-                        ImGui.TextWrapped("官方新版尚未完成本插件的兼容性测试。安装后需重启游戏。");
+                        ImGui.TextWrapped("新版未验证 · 需重启游戏");
                         if(ImGui.Button("下载并安装新版"))bundle.Install();
                     }
                     if(bundle.Current!=bundle.Default){
@@ -486,7 +495,6 @@ public sealed partial class Plugin : IDalamudPlugin
                     }else ImGui.TextColored(Subtle,"当前使用兼容版");
                     if(!bundle.IsIntel&&bundle.Current!=bundle.Previous&&Directory.Exists(bundle.Previous)&&ImGui.Button("回退至 4.0.1.2740"))
                         bundle.Select(bundle.Previous);
-                    if(labels.Length>1)ImGui.TextWrapped("XeFG 与 XeLL 配套更新。");
                 }finally{ImGui.TreePop();}
             }
         }finally{ImGui.PopID();}
@@ -547,11 +555,8 @@ public sealed partial class Plugin : IDalamudPlugin
             Row("输出");
             ImGui.TextUnformatted(fg.WaitingForWorld?(fg.Combined?"Flip · 进入游戏后补帧":"原始帧 · 进入游戏后补帧"):fg.Combined?(fg.DlssActive?(fg.DlssXefg?"XeFG + Flip":"DLSSG + Flip"):fg.IntelActive?$"XeFG ×{fg.ActiveXe} + Flip":"FSR FG ×2 + Flip"):
                 fg.Flip?"Flip":fg.Enabled?"FSR FG ×2":"游戏原生");
-            if(fg.WaitingForWorld)ImGui.TextWrapped("标题和角色选择界面仅显示原始帧。");
-            else if(fg.Combined)ImGui.TextWrapped(fg.ComboHud.Length>0?fg.ComboHud:fg.ComboStatus);
-            else if(fg.Enabled)ImGui.TextWrapped(fg.Rate.Length>0?fg.Rate:"等待补帧输入");
-            if((fg.Combined||fg.Enabled)&&!fg.Paused&&fg.ScheduleStats.Length>0)
-                ImGui.TextWrapped(fg.ScheduleStats);
+            if(!fg.WaitingForWorld&&fg.Combined)ImGui.TextWrapped(fg.ComboHud.Length>0?fg.ComboHud:fg.ComboStatus);
+            else if(!fg.WaitingForWorld&&fg.Enabled)ImGui.TextWrapped(fg.Rate.Length>0?fg.Rate:"等待补帧输入");
             if(pacing?.HookOk!=true&&graphCount==0)ImGui.TextColored(Warn,"未接入游戏 Present");
             if(fg.CaptureConflict)ImGui.TextWrapped(FrameGeneration.CaptureWarning);
             else if(cleanWindow?.Attached==true)ImGui.TextColored(Mint,"CleanWindow · 仅捕获游戏主画面");
@@ -562,10 +567,7 @@ public sealed partial class Plugin : IDalamudPlugin
             HudSettings();
         }
         DrawReportActions();
-        if(fg is {SeparateHud:true,Paused:false} && (fg.Enabled||fg.Combined)&&fg.HudReport.Length>0)ImGui.TextWrapped(fg.HudReport);
-        if(fg is {SeparateHud:true,Paused:false}&&(fg.Enabled||fg.Combined)&&fg.UiSampleText.Length>0)ImGui.TextWrapped(fg.UiSampleText);
         if(fg?.XeLLDiagnostic is {Length:>0} ll)ImGui.TextWrapped("上次异常 · "+ll);
-        if(fg?.LayerStatus is {Length:>0} layers)ImGui.TextWrapped(layers);
         if(openDiagnostics){ImGui.SetNextItemOpen(true);openDiagnostics=false;}
         if(ImGui.CollapsingHeader("详细诊断与呈现测试"))DrawDiagnostics();
     }

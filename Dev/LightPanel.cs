@@ -74,12 +74,12 @@ public sealed partial class Plugin
                 ReadLightwardenPlugin();
                 lightPoll=0;
             }
-            if(lwStatus==null||!LightInstalled||lwLoaded||(!DedicatedPanel&&!lightLook.Enabled&&!lightLook.Managed)){
+            if(lwStatus==null||!LightInstalled||lwLoaded||(!FullPanelAvailable&&!lightLook.Enabled&&!lightLook.Managed)){
                 StopLightLink(lwLoaded?"原版卫月插件正在控制，内置调节已暂停":"内置调节已关闭");
                 return;
             }
             if(LwBlock!=""){StopLightLink(LwBlock);return;}
-            if(!DedicatedPanel&&fullPanel!=null)ReleaseLightingPanel();
+            if(fullPanel!=null&&(!FullPanelAvailable||externalPanel!=SharedHost))ReleaseLightingPanel();
             if(lightProbe is {IsCompleted:true} check){
                 lightProbe=null;
                 var (single,valid,window)=check.GetAwaiter().GetResult();
@@ -89,7 +89,7 @@ public sealed partial class Plugin
                 lightVerified=true;
                 if(lightWindow!=window)StopLightLink("重新匹配游戏窗口");
                 lightWindow=window;
-                if(DedicatedPanel){
+                if(FullPanelAvailable){
                     lightLink?.Dispose();
                     lightLink=null;
                     AttachLightingPanel();
@@ -144,7 +144,7 @@ public sealed partial class Plugin
         if(lightSaveError!="")ImGui.TextWrapped(lightSaveError);
         if(lightLook is not {} look)return;
         if(lwLoaded){
-            ImGui.TextWrapped("原版 Lightwarden 卫月插件已加载，内置光照已暂停。要切换到内置光照，请在卫月中停用原版插件，无需卸载。");
+            ImGui.TextDisabled("原版 Lightwarden 已接管");
             if(ImGui.Button("在卫月中查看 Lightwarden"))pi.OpenPluginInstallerTo(searchText:"Lightwarden");
             return;
         }

@@ -8,11 +8,24 @@ public sealed partial class Plugin
 {
     private static string PanelDirectory => Path.Combine(PluginInterface.GetPluginConfigDirectory(),"Lightwarden");
     private Action? PanelRequest;
+    internal static bool ExternalReShade { get; private set; }
+    internal static string HostIni => ExternalReShade ? "ReShade.ini" : "SodiumLight.ini";
+    private volatile bool userOnly;
     private bool previousGpose,previousCutscene,previousHidden;
     public static IDisposable CreatePanel(IDalamudPluginInterface pi, Action request, out Action<bool> draw, out Func<bool> enabled,
-        Func<(float Ms,int Load)> sample)
+        Func<(float Ms,int Load)> sample, bool shared, out Action<bool> setUserOnly)
     {
+        ExternalReShade=shared;
         var plugin=pi.Create<Plugin>() ?? throw new InvalidOperationException("无法初始化光照控制器");
+        setUserOnly=value=>{
+            plugin.userOnly=value;
+            if(value)return;
+            plugin.gameOwnToggled=false;
+            if(!plugin.config.Enabled){
+                plugin.config.Enabled=true;
+                plugin.MarkConfigChanged();
+            }
+        };
         plugin.previousGpose=pi.UiBuilder.DisableGposeUiHide;
         plugin.previousCutscene=pi.UiBuilder.DisableCutsceneUiHide;
         plugin.previousHidden=pi.UiBuilder.DisableUserUiHide;
@@ -99,7 +112,7 @@ internal static class Zh
     {
         if(string.IsNullOrEmpty(s))return s;
         if(words.TryGetValue(s.Trim(),out var zh))return zh;
-        if(s.StartsWith("The author's own look,",StringComparison.Ordinal))return "作者默认预设，包含分区域灯光调整。原作者以 RTX 4090、原生 3440×1440、HDR 下约 30 FPS 为目标。可降低整体画质或渲染尺寸以提高帧率。";
+        if(s.StartsWith("The author's own look,",StringComparison.Ordinal))return "作者默认预设";
         if(s.StartsWith("Keeps Lightwarden's effects on while",StringComparison.Ordinal))return "加载画面淡入淡出时仍保留效果，避免短暂闪回原画。";
         if(s.StartsWith("Sets every row below at once.",StringComparison.Ordinal))return "同时调整下方所有画质选项。极高保留全部细节，降低档位可以提高帧率。各项档位不一致时显示自定义。";
         if(s.StartsWith("Custom: a row's settings",StringComparison.Ordinal))return "自定义表示此项参数与内置档位不一致。";

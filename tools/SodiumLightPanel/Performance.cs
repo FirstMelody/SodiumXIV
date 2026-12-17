@@ -74,16 +74,8 @@ public sealed partial class Plugin
                 ImGui.TextDisabled("当前 · "+BudgetNames[b.Level]);
             }
         }finally{ImGui.EndDisabled();}
-        ImGui.TextWrapped(b.Level switch{
-            0=>"使用下方预设的原始画质。性能模式只限制实际渲染，不改预设。",
-            1=>"半分辨率水面镜像，阴影贴图上限 2048，间接光降采样，角色上限 6 人。",
-            2=>"保留屏幕内水面反射，停用水面镜像和流体雾，角色上限 5 人。",
-            3=>"精简全局光照、反射和雾效，停用水面镜像，角色上限 3 人。",
-            _=>"优先帧率，进一步停用场景反射和灯光间接照明，角色上限 2 人。"
-        });
-        if(b.Mode!=0)ImGui.TextDisabled("下方显示预设原值，切回原生可解除限制。");
         if(b.Sampling)ImGui.TextUnformatted($"原始帧率 {1000f/b.FrameMs:F0} FPS   {b.FrameMs:F1} ms   GPU {b.Load}%");
-        else if(b.Mode==LightBudget.Adaptive)ImGui.TextDisabled("等待游戏前台的有效 GPU 和原帧数据");
+        else if(b.Mode==LightBudget.Adaptive)ImGui.TextDisabled("等待前台采样");
         if(performanceError.Length>0)ImGui.TextWrapped(performanceError);
         if(ImGui.CollapsingHeader("各功能 GPU 耗时##lwSodiumTiming"))DrawPerformanceTimes();
         ImGui.Separator();
@@ -97,7 +89,7 @@ public sealed partial class Plugin
         if((flags&8)!=0){ImGui.TextDisabled("GPU 计时查询不可用");return;}
         float total=source.ProfTotal;
         if((flags&2)==0||total<0||!float.IsFinite(total)){ImGui.TextDisabled("正在采集 GPU 耗时…");return;}
-        ImGui.TextUnformatted($"已测项目合计 {total:F2} ms / 帧");
+        ImGui.TextUnformatted($"场景采样合计 {total:F2} ms / 帧");
         Span<(float Ms,int Index)> rows=stackalloc (float,int)[16];
         int n=0;
         for(int i=0;i<TimingNames.Length;i++){
@@ -113,7 +105,6 @@ public sealed partial class Plugin
             ImGui.SameLine(10*ImGui.GetFontSize());
             ImGui.TextUnformatted(TimingNames[i]);
         }
-        ImGui.TextWrapped("约 1 秒均值。日光阴影、皮肤和灯光阴影包含部分游戏开销，合计不代表净增耗时。");
-        if((flags&4)!=0)ImGui.TextWrapped("上帧超过计时容量，部分开销未计入。");
+        if((flags&4)!=0)ImGui.TextWrapped("部分项目未计入");
     }
 }

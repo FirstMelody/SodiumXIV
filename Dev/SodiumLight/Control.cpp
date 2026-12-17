@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <mutex>
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <vector>
 
 using Runtime = reshade::api::effect_runtime;
 struct Setting { const char *file, *name; char kind; float low, high; };
@@ -25,8 +28,13 @@ struct Channel {
     volatile LONG master;
     DWORD reserved;
     float values[64];
+    volatile LONG mix; // 1 LW, 2 user, 3 both, bit 3 = visible
+    DWORD overlap;
+    float lwMs, userMs;
+    UINT64 measured, heartbeat;
 };
 static_assert(offsetof(Channel, values) == 64);
+static_assert(offsetof(Channel, mix)==320 && offsetof(Channel, heartbeat)==344);
 static HANDLE file;
 static Channel *channel;
 static std::mutex guard;
@@ -38,6 +46,7 @@ static ULONGLONG retry;
 static bool privateHost;
 static Runtime *masterOwner;
 static bool previousEffects;
+#include "EffectGroups.hpp"
 
 // Only SodiumLight has an exclusive LW-only shader list. Do not toggle a
 // shared ReShade runtime, even if an old command is left in the channel.
@@ -107,10 +116,12 @@ static void reset(){
 }
 static void invalidate(Runtime *rt){
     std::lock_guard lock(guard);
+    groups.reset(rt);
     if(rt==owner)reset();
 }
 static void destroyed(Runtime *rt){
     std::lock_guard lock(guard);
+    groups.reset(rt);
     if(rt==masterOwner)masterOwner=nullptr;
     if(rt==owner)reset();
 }
@@ -168,7 +179,13 @@ __declspec(dllexport) bool AddonInit(HMODULE self, HMODULE){
     auto route=reinterpret_cast<const volatile LONG*>(GetProcAddress(GetModuleHandleW(L"dxgi.dll"),"SodiumLightRoute"));
     privateHost=route && *route==1 && GetModuleHandleW(L"SodiumLightApi.dll");
     channel->masterVersion=privateHost?1:0;
+    channel->reserved=0x31475846; // FXG1
     channel->magic=0x584C5753;
+    if(!privateHost){
+        reshade::register_event<reshade::addon_event::reshade_begin_effects>(beginGroup);
+        reshade::register_event<reshade::addon_event::reshade_render_technique>(endTechnique);
+        reshade::register_event<reshade::addon_event::reshade_finish_effects>(endGroup);
+    }
     reshade::register_event<reshade::addon_event::reshade_present>(present);
     reshade::register_event<reshade::addon_event::destroy_effect_runtime>(destroyed);
     reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(invalidate);

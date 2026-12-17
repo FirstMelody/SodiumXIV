@@ -113,7 +113,6 @@ public sealed partial class Plugin
             RouteNr(on);
         }
         if(standalone!.Failure.Length!=0)ImGui.TextColored(Warn,standalone.Failure);
-        else if(!on)ImGui.TextColored(Subtle,"开启后使用 DLSS，关闭后恢复原超分引擎");
     }
 
     private void DrawStandalone(FrameGeneration gen,StandaloneBridge bridge)
@@ -173,7 +172,7 @@ public sealed partial class Plugin
                 return;
             }
             Write($"SodiumNR · 已读取 {nrSettings.Count} 项画质参数");
-            nrMessage="调整参数后，点击应用修改";
+            nrMessage="";
             nrPasses=nrSettings.Find(x=>x.Key=="NRPasses");
             for(int i=2;i<=4;i++)nrFollow[i]=nrSettings.Find(x=>x.Key==$"NRPass{i}FollowPass1");
             // Keep the wire order intact. Only the presentation list groups model
@@ -204,15 +203,12 @@ public sealed partial class Plugin
             };
             if(group!=next){
                 Section(group=next);
-                if(x.Key=="NRPasses")ImGui.TextColored(Subtle,"每增加一遍都会额外占用 GPU 和显存，建议从 1 遍开始");
                 if(x.Model && next=="模型响应"){
                     ImGui.TextColored(Subtle,"实验性权重  ·  应用后重新加载 SodiumXIV 生效");
                     ImGui.TextColored(nrModelState<0?Warn:Subtle,nrModelState switch {
                         -1=>"当前模型不匹配或资源不可用，保留原始权重",
                         1=>"等待首次模型加载",2=>"自定义权重已载入",3=>"权重已修改，等待重载",_=>"当前使用原始权重"});
                 }
-                if(x.Key=="NRSdrBlackRestore")ImGui.TextColored(Subtle,"按 NR 输入格式生效。PQ 校准只影响 PQ 编码的 HDR 输入");
-                if(x.Key=="NRLookMode")ImGui.TextColored(Subtle,"开启风格模式后，下方风格参数生效");
             }
             ImGui.PushID(key);
             try{

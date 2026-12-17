@@ -77,6 +77,10 @@ integration=['Panel.cs','LightBudget.cs','Performance.cs','RestoringHook.cs']
 for p in src.glob('*.cs'):
     if p.name in integration:continue
     s=p.read_text(encoding='utf-8-sig')
+    if p.name in ('Plugin.cs','GposeAfPlugin.cs','CharaBudgetPlugin.cs','Indoors.cs'):
+        # Some upstream scene features read the master setting directly.
+        # Suppress only runtime reads. Keep the editor and saved flag untouched.
+        s=re.sub(r'(?<![.\w])config\.Enabled\b(?!\s*=)',r'(!userOnly && config.Enabled)',s)
     if p.name in ('FootIk.cs','SunAngle.cs'):
         feet=p.name=='FootIk.cs'
         delegate='AnimUpdateDelegate' if feet else 'HandOverDelegate'
@@ -110,6 +114,12 @@ for p in src.glob('*.cs'):
     if p.name in ('Plugin.cs','FogFluid.cs','CloudsHn.cs','CharaBudgetPlugin.cs'):
         s=re.sub(r'\bconfig\.('+'|'.join(rules)+r')\b',limit_read,s)
     s=s.replace('ReShadePreset.ini','SodiumLightPreset.ini').replace('ReShade.ini','SodiumLight.ini')
+    s=s.replace('"SodiumLight.ini"','Plugin.HostIni').replace('"SodiumLightPreset.ini"','(Plugin.ExternalReShade ? "ReShadePreset.ini" : "SodiumLightPreset.ini")')
+    if p.name=='FirstLook.cs':
+        # Never auto-apply/save the shipped picture to another user's preset.
+        s=s.replace('c.FirstLook = p.Reshade != null ? 2 : 0;', 'c.FirstLook = !ExternalReShade && p.Reshade != null ? 2 : 0;')
+    if p.name=='FxTabs.cs':
+        s=s.replace('if (!c.EffectOrderOwed)', 'if (ExternalReShade || !c.EffectOrderOwed)')
     s=s.replace(' frames a second now',' 帧/秒').replace(' ms a frame',' 毫秒/帧')
     s=re.sub(r'ImGui\.TableSetupColumn\(("[^"\n]+")',r'ImGui.TableSetupColumn(Zh.Label(\1)',s)
     s=s.replace('Show experimental options ({ExpHidden} hidden on this page)','显示实验选项（本页隐藏 {ExpHidden} 项）')
@@ -134,10 +144,12 @@ for p in src.glob('*.cs'):
         # The private runtime gates FX directly without changing the saved techniques.
         s=s.replace('(GameOwnNow ? 8u : 0u)','0u')
         s=s.replace('if (savedConfig == null) config.FirstLook = 1;', 'if (savedConfig == null) { config.FirstLook = 1; config.ShowAllSettings = true; }')
+        s=s.replace('config = savedConfig ?? new();', 'config = savedConfig ?? new();\n        if (ExternalReShade && config.FirstLook == 2) config.FirstLook = 0;')
         s=s.replace('private void Open() => window.IsOpen = true;', 'private void Open() => PanelRequest?.Invoke();')
         s=s.replace('loaded = false;\n        try { hexPicker.Dispose();', 'loaded = false;\n        UnloadStep("UI", RestoreUi);\n        try { hexPicker.Dispose();')
         s=s.replace('ImGui.BeginTabBar("LightwardenTabs")','ImGui.BeginTabBar("LightwardenTabs", ImGuiTabBarFlags.FittingPolicyScroll)')
     if p.name=='PresetPlugin.cs':
+        s=re.sub(r'^        (?:var desc = p\.PresetFind|if \(desc\.Length > 0\) \{ ImGui\.PushTextWrapPos).*\n','',s,flags=re.M)
         s=s.replace('PluginInterface.GetPluginConfigDirectory()', 'PanelDirectory')
         s=s.replace('"Loaded: none."','"未载入预设"').replace('"Loaded: "', '"当前预设 · "')
     if p.name=='AtmosBridge.cs':
@@ -154,6 +166,9 @@ for p in src.glob('*.cs'):
         s=s.replace('limThick, 0, CharaBudgetMax) << 12) : 0u);',
            'limThick, 0, CharaBudgetMax) << 12) | ((uint)Math.Clamp(limRays,0,12)<<16) : 0u) | (float.IsFinite(sizeFar) && sizeFar>0 ? 32u:0u);\n        *(float*)(ptr+1788)=float.IsFinite(sizeFar)&&sizeFar>0 ? Math.Clamp(sizeFar,1,1000) : 0;')
     if p.name=='Showcase.cs':
+        s=s.replace('internal bool LwOn => config.Enabled', 'internal bool LwOn => !userOnly && config.Enabled')
+        s=s.replace('ImGui.TextWrapped(GameOwnStatusText(p, c));','if (showing) ImGui.TextUnformatted(ExternalReShade ? "LW 已暂停" : "游戏原画");')
+        s=s.replace('"The game\'s own picture##gameown"', 'ExternalReShade ? "暂停 LW##gameown" : "The game\'s own picture##gameown"')
         s=s.replace('Lightwarden is off: this is the game\'s own picture already.','光照和后期均已关闭，预设已保留。')
         s=s.replace('Showing Lightwarden\'s picture (whole picture).','光照与后期已启用。').replace(' Just switched back: the GI, the AO and the exposure settle over about a second.', '间接光、遮蔽和曝光约需一秒稳定。')
     if p.name=='Ui.cs':

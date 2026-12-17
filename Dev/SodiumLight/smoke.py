@@ -34,6 +34,22 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
                 dest.write_bytes(package.read(entry))
     shaders = stage / 'reshade-shaders' / 'Shaders'
     shutil.copyfile(header, shaders / 'ReShade.fxh')
+    if sys.argv[1:] == ['groups']:
+        # Exercise the real external runtime without touching the session-wide
+        # LW scene channel of a running game. Only the stage is modified.
+        (stage / 'Lightwarden.addon64').unlink()
+        shutil.copyfile(os.environ['LW_RESHADE_DLL'], stage / 'd3d11.dll')
+        shutil.copyfile(stage / 'SodiumLight.ini', stage / 'ReShade.ini')
+        (shaders / 'User.fx').write_text('''#include "ReShade.fxh"
+float4 ProbePS(float4 p:SV_Position,float2 uv:TEXCOORD):SV_Target { return tex2D(ReShade::BackBuffer, uv); }
+technique UserBloom { pass { VertexShader = PostProcessVS; PixelShader = ProbePS; } }
+''')
+        preset = stage / 'SodiumLightPreset.ini'
+        preset.write_text('\n'.join(line+',UserBloom@User.fx' if line.startswith(('Techniques=', 'TechniqueSorting='))
+                                    else line for line in preset.read_text(encoding='utf-8-sig').splitlines())+'\n', encoding='utf-8')
+        subprocess.run([stage / 'Smoke.exe','groups'], cwd=stage, timeout=65, check=True)
+        print('Verified external effect groups, overlap detection and per-group DX11 GPU timestamps.')
+        sys.exit(0)
     (shaders / 'Unrelated.fx').write_text('#error Unrelated shader should never be loaded')
     child = subprocess.run([stage / 'Smoke.exe', *sys.argv[1:]], cwd=stage, timeout=165)
     log = (stage / 'SodiumLight.log').read_text(encoding='utf-8', errors='replace')
