@@ -173,7 +173,8 @@ $pluginType=$asm.GetType('FramePerfect.Plugin',$true)
 $panel=[Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject($pluginType)
 foreach($case in @(
     @{State=2;Expected=2},@{State=1;Expected=2},@{State=2;Handoff=$true;Expected=0},
-    @{State=2;Changed=$true;Expected=1},@{State=3;Shared=$true;Expected=0}
+    @{State=2;Changed=$true;Expected=1},@{State=3;Shared=$true;Expected=0},
+    @{State=1;Mute=$true;Expected=2},@{State=3;Shared=$true;Mute=$true;Expected=0}
 )){
     $map=[IO.MemoryMappedFiles.MemoryMappedFile]::CreateNew("SodiumTest-$([guid]::NewGuid())",360)
     $checkView=$map.CreateViewAccessor()
@@ -184,13 +185,22 @@ foreach($case in @(
         $pluginType.GetField('lastMaster',$flags).SetValue($panel,[int]$case.State)
         $pluginType.GetField('lwLoaded',$flags).SetValue($panel,[bool]$case.Handoff)
         $pluginType.GetField('externalPanel',$flags).SetValue($panel,[bool]$case.Shared)
-        $pluginType.GetMethod('ReleaseLightingPanel',$flags).Invoke($panel,@())
+        $releasePanel=$pluginType.GetMethod('ReleaseLightingPanel',$flags)
+        if($case.Mute){
+            $releasePanel.Invoke($panel,@($true))
+            if($null -eq $pluginType.GetField('master',$flags).GetValue($panel) -or
+                $checkView.ReadInt32(56) -ne $case.Expected -or
+                $checkView.ReadInt32(320) -ne $(if($case.Shared){2}else{0})){
+                throw "Unexpected Lightwarden master-off state: $($case.State)"
+            }
+        }
+        $releasePanel.Invoke($panel,@($false))
         if($checkView.ReadInt32(56) -ne $case.Expected -or $checkView.ReadInt32(320) -ne 0){
             throw "Unexpected Lightwarden unload state: $($case.State)"
         }
     }finally{$checkView.Dispose();$map.Dispose()}
 }
-'PASS: SodiumLight stays off on unload, original controller handoff and shared ReShade release'
+'PASS: SodiumLight master off, unload, original controller handoff and shared ReShade release'
 $showError=$pluginType.GetMethod('ShowOutputError',$flags)
 $dlssError=$type.GetProperty('DlssError',$flags)
 $dlssError.SetValue($dlssProbe,$support.Invoke($null,@(-3104,[uint32]4,$true)))
