@@ -34,6 +34,13 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
                 dest.write_bytes(package.read(entry))
     shaders = stage / 'reshade-shaders' / 'Shaders'
     shutil.copyfile(header, shaders / 'ReShade.fxh')
+    if sys.argv[1:] == ['cold']:
+        # Exercise the private FX runtime without opening the game's shared
+        # scene channel. No managed controller will touch the cold frames.
+        (stage / 'Lightwarden.addon64').unlink()
+        subprocess.run([stage / 'Smoke.exe', 'cold'], cwd=stage, timeout=165, check=True)
+        print('Verified cold start, explicit enable, mute and handoff across three DX11 devices.')
+        sys.exit(0)
     if sys.argv[1:] == ['groups']:
         # Exercise the real external runtime without touching the session-wide
         # LW scene channel of a running game. Only the stage is modified.

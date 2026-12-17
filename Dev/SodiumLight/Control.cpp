@@ -63,11 +63,18 @@ static void applyMaster(Runtime *rt,Channel &c){
     }
     if(!masterOwner){
         if(rt->get_device()->get_api()!=reshade::api::device_api::d3d11 ||
-           c.window!=reinterpret_cast<UINT64>(rt->get_hwnd()))return;
+           (c.window!=reinterpret_cast<UINT64>(rt->get_hwnd()) && !(state==2 && !c.window)))return;
         masterOwner=rt;
         previousEffects=rt->get_effects_state();
     }
     if(rt->get_effects_state()!=(state==1))rt->set_effects_state(state==1);
+}
+
+// The dedicated runtime is created before Dalamud, sometimes without it.
+// Mute before the first effect pass, without changing preset techniques.
+static void initialize(Runtime *rt){
+    std::lock_guard lock(guard);
+    if(channel)applyMaster(rt,*channel);
 }
 
 static bool update(Runtime *rt, unsigned i, float value, bool restore) {
@@ -195,6 +202,10 @@ __declspec(dllexport) bool AddonInit(HMODULE self, HMODULE){
     channel->overlayVersion=privateHost?0:1;
     channel->openOverlay=0;
     channel->reserved=0x31475846; // FXG1
+    if(privateHost){
+        InterlockedCompareExchange(&channel->master,2,0);
+        reshade::register_event<reshade::addon_event::init_effect_runtime>(initialize);
+    }
     channel->magic=0x584C5753;
     if(!privateHost){
         reshade::register_event<reshade::addon_event::reshade_begin_effects>(beginGroup);

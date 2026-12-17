@@ -44,7 +44,9 @@ internal sealed partial class LightwardenSetup(string game,string sodium,bool us
     internal const string Controller="SodiumLightControl.addon64";
     const string LegacyControl="4B8FDCC363FE439025D8CA3D8D6AC3EAEEF75385B24998EA56C2DAD5420E0D65";
     const string GroupsControl="65EC6B11FFDC012BF54ABEA4A00603430AEBA8787212D3EC4CCD9C6B2B714399";
-    static bool PreviousControl(string hash)=>hash is LegacyControl or GroupsControl;
+    const string ReleaseControl167="90678FBF74AD434A69D592898BFE17B8B7476B2A5068C8105813EB6D795BB08C";
+    const string DevControl167="082DE7FF0F68CC98926D1A2BFAFF8A8B75F7CEAEDD27228589852FDD9D5DDFAC";
+    static bool PreviousControl(string hash)=>hash is LegacyControl or GroupsControl or ReleaseControl167 or DevControl167;
     static readonly bool Bundled=typeof(LightwardenSetup).Assembly.GetManifestResourceInfo("SodiumLight.zip")!=null;
     static readonly string Payload=Bundled?"SodiumLight.zip":"SodiumLight.Controls.zip";
     internal bool BuiltIn {get;}=useControls&&typeof(LightwardenSetup).Assembly.GetManifestResourceInfo(Payload)!=null;
@@ -237,7 +239,8 @@ internal sealed partial class LightwardenSetup(string game,string sodium,bool us
             AddonHint=hint,
             IncompleteHost=mode==Host.SodiumLight&&HostFiles.Any(name=>name!="SodiumLight-Notices.txt"&&!File.Exists(Path.Combine(game,name))),
             Invalid=invalid,
-            OldController=(controlHash==LegacyControl||mode==Host.ReShade&&controlHash==GroupsControl)&&
+            OldController=(controlHash==LegacyControl||controlHash==GroupsControl||
+                mode==Host.SodiumLight&&PreviousControl(controlHash))&&
                 controlHash!=EmbeddedHashes.Value[Controller],
             InstalledThisSession=BuiltIn&&(mode==Host.SodiumLight&&File.GetCreationTimeUtc(Path.Combine(game,"dxgi.dll"))>=Started||
                 File.GetCreationTimeUtc(controller)>=Started||

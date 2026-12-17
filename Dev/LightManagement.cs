@@ -50,9 +50,11 @@ internal sealed partial class LightwardenSetup
     // The same DX11 host may have a different PE timestamp on another build
     // machine. Accept known preview binaries or an unmodified managed install.
     static bool Preview(string name,string hash)=>name switch{
-        "dxgi.dll"=>hash=="2968C7885BA8DB36DECCDA81DABEB7F1FA50B1A0D3836A463C688AD9961DA9BD",
-        "SodiumLightApi.dll"=>hash=="B33383A847884307B728D6076858C753003A2CBB74B80660A6EFCE5EAF516F45",
-        Controller=>PreviousControl(hash),
+        "dxgi.dll"=>hash is "2968C7885BA8DB36DECCDA81DABEB7F1FA50B1A0D3836A463C688AD9961DA9BD"
+            or "7E4109D5EDCD140842027D6D0AB54A1B6BE18477CD8203A9772F6CEA3F4624A4",
+        "SodiumLightApi.dll"=>hash is "B33383A847884307B728D6076858C753003A2CBB74B80660A6EFCE5EAF516F45"
+            or "C1BD97AB51F896006C37D606C2F186047191BABAD619129616F54BAADE284C3E",
+        Controller=>PreviousControl(hash)||hash=="8624AF83671325FBDA9983C3CFB5DB53AEC11C4DA202E2C2406C6081D7A22855",
         _=>false
     };
     IEnumerable<string> LegacyFiles(){

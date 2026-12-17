@@ -13,7 +13,7 @@ static bool effects;
 struct Setting {const char *file,*name; char kind; float low, high;};
 #include "Controls.inc"
 static unsigned total, active, finished, overlays, techniques;
-static bool groupsTest;
+static bool groupsTest, coldTest;
 static void on_present(api::effect_runtime *rt) {
     effects=rt->get_effects_state();
     auto e=rt->find_uniform_variable("Lightwarden_Light.fx","LightExposure");
@@ -43,7 +43,7 @@ static int run(HWND wnd) {
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<IDXGISwapChain> sc;
     CHECK(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&desc,&sc,&dev,nullptr,&ctx));
-    if ((!groupsTest&&!GetModuleHandleW(L"Lightwarden.addon64")) || !register_addon(GetModuleHandleW(nullptr))) return 2;
+    if ((!groupsTest&&!coldTest&&!GetModuleHandleW(L"Lightwarden.addon64")) || !register_addon(GetModuleHandleW(nullptr))) return 2;
     register_event<addon_event::reshade_present>(on_present);
     register_event<addon_event::reshade_overlay>(on_overlay);
     register_event<addon_event::reshade_finish_effects>(on_finish);
@@ -57,7 +57,7 @@ static int run(HWND wnd) {
     CHECK(dev->CreateQuery(&qd,&fence));
     using clock=std::chrono::steady_clock;
     auto start=clock::now(), begin=start;
-    unsigned frames=0;
+    unsigned frames=0, initialDraws=0;
     while(clock::now()-start<std::chrono::seconds(45)) {
         const float color[]={0.8f,0.5f,0.4f,1};
         ctx->ClearRenderTargetView(view.Get(),color);
@@ -70,12 +70,15 @@ static int run(HWND wnd) {
             while((hr=ctx->GetData(fence.Get(),nullptr,0,0))==S_FALSE && clock::now()-start<std::chrono::seconds(45)) Sleep(1);
             if(hr!=S_OK)return 3;
             if(frames==210) break;
+            initialDraws=techniques;
             techniques=finished=overlays=0;
             begin=clock::now();
         }
     }
     printf("frames=%u active=%u finish=%u overlay=%u render=%u batch_ms_per_frame=%.4f\n",frames,active,finished,overlays,techniques,std::chrono::duration<double,std::milli>(clock::now()-begin).count()/180);
-    const bool timing=frames==210 && total==16 && finished==180 && overlays==180 && techniques==1980;
+    const bool dedicated=GetModuleHandleW(L"SodiumLightApi.dll")!=nullptr;
+    const bool timing=frames==210 && total==16 && overlays==180 &&
+        (dedicated ? !effects && !initialDraws && !finished && !techniques : finished==180 && techniques==1980);
     wchar_t name[80];
     swprintf_s(name,L"Local\\SodiumXIV.Light.%lu",GetCurrentProcessId());
     HANDLE file=OpenFileMappingW(FILE_MAP_ALL_ACCESS,FALSE,name);
@@ -83,8 +86,11 @@ static int run(HWND wnd) {
     auto c=static_cast<DWORD*>(MapViewOfFile(file,FILE_MAP_ALL_ACCESS,0,0,360));
     if(!c || c[0]!=0x584C5753 || c[1]!=layout)return 11;
     const float original=exposure;
-    const bool dedicated=GetModuleHandleW(L"SodiumLightApi.dll")!=nullptr;
     if(c[13]!=(dedicated?1u:0u)||c[88]!=(dedicated?0u:1u))return 14;
+    if(dedicated){
+        printf("cold master=%lu effects=%d initial draws=%u steady draws=%u\n",c[14],effects,initialDraws,techniques);
+        if(!timing||c[14]!=2)return 19;
+    }
     *reinterpret_cast<HWND*>(c+8)=wnd;
     if(groupsTest){
         if(dedicated || c[15]!=0x31475846)return 15;
@@ -108,7 +114,7 @@ static int run(HWND wnd) {
         unregister_addon(GetModuleHandleW(nullptr));
         return 0;
     }
-    for(DWORD state:{2u,1u,0u}){
+    for(DWORD state:{2u,1u,2u,1u,0u}){
         InterlockedExchange(reinterpret_cast<LONG*>(c+14),state);
         CHECK(sc->Present(0,0));
         techniques=0;
@@ -140,6 +146,7 @@ static int run(HWND wnd) {
 }
 int main(int argc, char **argv) {
     groupsTest=argc==2 && strcmp(argv[1],"groups")==0;
+    coldTest=argc==2 && strcmp(argv[1],"cold")==0;
     // Require both imports during process startup. A duplicate ReShadeVersion
     // used to terminate the process with STATUS_DLL_INIT_FAILED before main.
     const auto proxy=GetModuleHandleW(L"dxgi.dll");
