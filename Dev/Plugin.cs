@@ -183,7 +183,7 @@ public sealed partial class Plugin : IDalamudPlugin
         });
     }
 
-    private void Toggle() { visible = !visible; confirmRestore=lwConfirm=false; if (visible&&page==2) Refresh(); }
+    private void Toggle() { visible = !visible; confirmRestore=false; lwConfirm=null; if (visible&&page==2) Refresh(); }
     private void UpdateTrial(Dalamud.Plugin.Services.IFramework _) { trial.Tick(); UpdateQuality(); }
     private void Draw()
     {

@@ -1,0 +1,88 @@
+﻿// Run beside a staged dxgi.dll, unmodified Lightwarden and the 11-effect preset.
+#include <windows.h>
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <reshade.hpp>
+#include <chrono>
+#include <cstdio>
+using Microsoft::WRL::ComPtr;
+using namespace reshade;
+static unsigned total, active, finished, overlays, techniques;
+static void on_present(api::effect_runtime *rt) {
+    total = active = 0;
+    rt->enumerate_techniques(nullptr, [](api::effect_runtime *r, api::effect_technique t) {
+        ++total;
+        if (r->get_technique_state(t)) ++active;
+    });
+}
+static void on_overlay(api::effect_runtime *) { ++overlays; }
+static void on_finish(api::effect_runtime *, api::command_list *, api::resource_view, api::resource_view) { ++finished; }
+static void on_render(api::effect_runtime *, api::effect_technique, api::command_list *, api::resource_view, api::resource_view) {
+    ++techniques;
+}
+#define CHECK(x) if (FAILED(x)) { printf("Failure at %d\n",__LINE__); return 1; }
+static int run(HWND wnd) {
+    total=active=finished=overlays=techniques=0;
+    DXGI_SWAP_CHAIN_DESC desc={};
+    desc.BufferDesc={960,544,{0,1},DXGI_FORMAT_R8G8B8A8_UNORM};
+    desc.SampleDesc.Count=1;
+    desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.OutputWindow=wnd;
+    desc.Windowed=TRUE;
+    desc.BufferCount=2;
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<IDXGISwapChain> sc;
+    CHECK(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&desc,&sc,&dev,nullptr,&ctx));
+    if (!GetModuleHandleW(L"Lightwarden.addon64") || !register_addon(GetModuleHandleW(nullptr))) return 2;
+    register_event<addon_event::reshade_present>(on_present);
+    register_event<addon_event::reshade_overlay>(on_overlay);
+    register_event<addon_event::reshade_finish_effects>(on_finish);
+    register_event<addon_event::reshade_render_technique>(on_render);
+    ComPtr<ID3D11Texture2D> back;
+    ComPtr<ID3D11RenderTargetView> view;
+    CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&back)));
+    CHECK(dev->CreateRenderTargetView(back.Get(),nullptr,&view));
+    D3D11_QUERY_DESC qd={D3D11_QUERY_EVENT};
+    ComPtr<ID3D11Query> fence;
+    CHECK(dev->CreateQuery(&qd,&fence));
+    using clock=std::chrono::steady_clock;
+    auto start=clock::now(), begin=start;
+    unsigned frames=0;
+    while(clock::now()-start<std::chrono::seconds(45)) {
+        const float color[]={0.8f,0.5f,0.4f,1};
+        ctx->ClearRenderTargetView(view.Get(),color);
+        CHECK(sc->Present(0,0));
+        if(active!=11){ Sleep(2); continue; }
+        if(++frames==30 || frames==210) {
+            ctx->End(fence.Get());
+            ctx->Flush();
+            HRESULT hr;
+            while((hr=ctx->GetData(fence.Get(),nullptr,0,0))==S_FALSE && clock::now()-start<std::chrono::seconds(45)) Sleep(1);
+            if(hr!=S_OK)return 3;
+            if(frames==210) break;
+            techniques=finished=overlays=0;
+            begin=clock::now();
+        }
+    }
+    printf("frames=%u active=%u finish=%u overlay=%u render=%u batch_ms_per_frame=%.4f\n",frames,active,finished,overlays,techniques,std::chrono::duration<double,std::milli>(clock::now()-begin).count()/180);
+    unregister_event<addon_event::reshade_render_technique>(on_render);
+    unregister_event<addon_event::reshade_finish_effects>(on_finish);
+    unregister_event<addon_event::reshade_overlay>(on_overlay);
+    unregister_event<addon_event::reshade_present>(on_present);
+    unregister_addon(GetModuleHandleW(nullptr));
+    return frames==210 && total==16 && finished==180 && overlays==180 && techniques==1980 ? 0 : 4;
+}
+int main(int argc, char **) {
+    for (int i=0;i<(argc>1?3:1);++i) {
+        HWND wnd=CreateWindowW(L"STATIC", L"SodiumLight test", WS_POPUP,0,0,960,544,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if(!wnd)return 5;
+        int result=run(wnd);
+        DestroyWindow(wnd);
+        // The public add-on can retain a module reference through process exit.
+        // Test device recreation without touching anyone else's reference count.
+        printf("cycle=%d resident_after_device_release=%d\n",i+1,GetModuleHandleW(L"Lightwarden.addon64")!=nullptr);
+        if(result)return result;
+    }
+    return 0;
+}

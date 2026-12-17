@@ -21,4 +21,7 @@
     </Reference>
     <Compile Include="../Configuration.cs;../DlssController.cs;../D3DUtil.cs;../Sharpener.cs;../FramePacing.cs;../FileLog.cs;../Reflex.cs" />
   </ItemGroup>
+  <ItemGroup Condition="'$(WithSodiumLight)' == 'true'">
+    <EmbeddedResource Include="obj/SodiumLight/SodiumLight.zip" LogicalName="SodiumLight.zip" />
+  </ItemGroup>
 </Project>

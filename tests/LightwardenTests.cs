@@ -82,6 +82,39 @@ internal static class LightwardenTests
             if(!System.Security.Cryptography.SHA256.HashData(expected).SequenceEqual(System.Security.Cryptography.SHA256.HashData(dll)))
                 throw new Exception("vendor DLL changed");
             Console.WriteLine("PASS official Lightwarden install, conflict/corruption, rollback, repair, unchanged DLL");
+            var clean=root.CreateSubdirectory("fresh").FullName;
+            File.WriteAllText(Path.Combine(clean,"ffxiv_dx11.exe"),"");
+            var fresh=new LightwardenSetup(clean,sodium);
+            using var resource=typeof(LightwardenSetup).Assembly.GetManifestResourceStream("SodiumLight.zip");
+            if(resource==null){
+                if(fresh.Inspect().Block=="")throw new Exception("no host in regular build");
+                return;
+            }
+            const LightwardenSetup.Host offer=LightwardenSetup.Host.OfferSodiumLight;
+            void InstallHost(LightwardenSetup.Host approved)=>fresh.Install(http,true,()=>false,_=>{},
+                (_,_)=>throw new Exception("private install edited ReShade.ini"),CancellationToken.None,approved).GetAwaiter().GetResult();
+            if(fresh.Inspect().Mode!=offer)throw new Exception("missing dedicated host option");
+            try{InstallHost(LightwardenSetup.Host.ReShade);throw new Exception("missing consent");}catch(IOException){}
+            foreach(var name in new[]{"dxgi.dll","d3d11.dll","ReShade64.dll","GShade.ini","SodiumLightPreset.ini"}){
+                var path=Path.Combine(clean,name);
+                File.WriteAllText(path,"mine");
+                try{InstallHost(offer);throw new Exception("ignored existing "+name);}catch(InvalidOperationException){}
+                if(File.ReadAllText(path)!="mine"||fresh.Inspect().Files!=0)throw new Exception("changed "+name);
+                File.Delete(path);
+            }
+            InstallHost(offer);
+            var result=fresh.Inspect();
+            if(result.Mode!=LightwardenSetup.Host.SodiumLight||!result.Complete||File.Exists(Path.Combine(clean,"ReShade.ini")))
+                throw new Exception($"dedicated host install {result} {result.Block}");
+            InstallHost(result.Mode);
+            using var hostZip=new ZipArchive(resource);
+            foreach(var entry in hostZip.Entries){
+                using var stream=entry.Open();
+                using var file=File.OpenRead(Path.Combine(clean,entry.Name));
+                if(!System.Security.Cryptography.SHA256.HashData(stream).SequenceEqual(System.Security.Cryptography.SHA256.HashData(file)))
+                    throw new Exception("corrupt payload "+entry.Name);
+            }
+            Console.WriteLine("PASS dedicated host opt-in, proxy conflicts, fresh installation and repair");
         }finally{root.Delete(true);}
     }
 }
