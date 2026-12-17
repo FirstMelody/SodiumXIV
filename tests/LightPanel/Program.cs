@@ -47,6 +47,7 @@ AssemblyLoadContext.Default.Resolving+=(alc,id)=>{
 var host=Assembly.Load(File.ReadAllBytes(args[0]));
 using var stream=host.GetManifestResourceStream("SodiumLightPanel.dll")!;
 var assembly=AssemblyLoadContext.Default.LoadFromStream(stream);
+if(args.Length==3)HookCheck.Run(assembly,lib,args[2]);
 var panel=assembly.GetType("Lightwarden.Plugin",true)!;
 var zh=assembly.GetType("Lightwarden.Zh",true)!;
 const BindingFlags flags=BindingFlags.Static|BindingFlags.NonPublic;

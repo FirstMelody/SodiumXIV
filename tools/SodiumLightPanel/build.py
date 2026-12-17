@@ -73,9 +73,40 @@ def limit_read(m):
     matched.add(key)
     return 'sodiumBudget.'+rules[key]
 
+integration=['Panel.cs','LightBudget.cs','Performance.cs','RestoringHook.cs']
 for p in src.glob('*.cs'):
-    if p.name in ('Panel.cs','LightBudget.cs','Performance.cs'):continue
+    if p.name in integration:continue
     s=p.read_text(encoding='utf-8-sig')
+    if p.name in ('FootIk.cs','SunAngle.cs'):
+        feet=p.name=='FootIk.cs'
+        delegate='AnimUpdateDelegate' if feet else 'HandOverDelegate'
+        edits={
+            f'private Hook<{delegate}>? hook;':f'private RestoringHook<{delegate}>? hook;',
+            f'interop.HookFromAddress<{delegate}>(':f'new RestoringHook<{delegate}>(',
+        }
+        if feet:
+            # Never put an inline hook over an unknown active redirect. Only
+            # allow pristine entries or the existing verified disabled chain.
+            start=s.index('            var hookedBefore =')
+            s=s[:start]+s[s.index('            ReadOnlySpan<byte> head',start):]
+            edits.update({
+                'if (!hookedBefore)\n            {':'var hookedBefore = false;\n            {',
+                'hook!.Original(a1, a2);':'using var call = hook!.Enter();\n        call.Original(a1, a2);',
+                '        CutRelease();\n        hook?.Disable();\n        Release();\n        hook?.Dispose();\n        hook = null;':
+                    '        try { hook?.Dispose(); }\n        catch (Exception ex) { Plugin.Log.Error(ex, "Lightwarden: feet: unhook failed."); }\n        CutRelease();\n        Release();',
+                '):X} hooked"':'):X} hooked via SafetyHook"',
+            })
+        else:
+            edits.update({
+                'var h = hook;':'using var call = hook!.Enter();',
+                'h!.OriginalDisposeSafe(env, dayTime, timeScale);':'call.Original(env, dayTime, timeScale);',
+                '        try { hook?.Disable(); } catch { }\n        try { hook?.Dispose(); } catch { }':
+                    '        try { hook?.Dispose(); }\n        catch (Exception ex) { Plugin.Log.Error(ex, "Lightwarden: sun: unhook failed."); }',
+                'ready (the environment':'ready via SafetyHook (the environment',
+            })
+        for old,new in edits.items():
+            if s.count(old)!=1:raise RuntimeError(f'{p.name}: expected one {old!r}')
+            s=s.replace(old,new)
     if p.name in ('Plugin.cs','FogFluid.cs','CloudsHn.cs','CharaBudgetPlugin.cs'):
         s=re.sub(r'\bconfig\.('+'|'.join(rules)+r')\b',limit_read,s)
     s=s.replace('ReShadePreset.ini','SodiumLightPreset.ini').replace('ReShade.ini','SodiumLight.ini')
@@ -133,7 +164,7 @@ for p in src.glob('*.cs'):
     if 'ImGui.' in s:s=translate(s)
     p.write_text(s,encoding='utf8')
 if rules.keys()-matched:raise RuntimeError(f'Missing render controls: {rules.keys()-matched}')
-for name in ['Panel.cs','LightBudget.cs','Performance.cs','zh.tsv','manual.tsv']:
+for name in integration+['zh.tsv','manual.tsv']:
     shutil.copyfile(here/name,src/name)
 project=src/'Lightwarden.csproj'
 s=project.read_text().replace('<AssemblyName>Lightwarden','<AssemblyName>SodiumLightPanel')
