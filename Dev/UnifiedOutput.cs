@@ -30,7 +30,7 @@ internal sealed unsafe partial class FrameGeneration
     private static string SupportFailure(uint code)=>code switch{
         2=>"显卡驱动版本过旧",
         3=>"Windows 版本过旧",
-        4=>"Windows 未开启硬件加速 GPU 计划（设置 → 系统 → 屏幕 → 显示卡 → 更改默认图形设置）",
+        4=>"请开启 Windows 硬件加速 GPU 计划（HAGS）并重启电脑",
         6=>"未找到支持的显卡",
         7=>"显卡不受支持",
         8=>"Streamline 插件文件不完整",
@@ -41,6 +41,17 @@ internal sealed unsafe partial class FrameGeneration
         36=>"功能依赖缺失",
         _=>$"Streamline 返回 0x{code:X}"
     };
+
+    private static string SupportMessage(int rc,uint code,bool cuda){
+        var feature=rc==-3105?"Streamline Reflex":cuda?"CUDA XeFG":"DLSS FG";
+        return $"{feature} 不可用 · {SupportFailure(code)}";
+    }
+
+    private string RecordSupportFailure(int rc){
+        uint code=detail(engine);
+        DlssError=SupportMessage(rc,code,DlssXefg);
+        return $"{DlssError}（{rc} / 0x{code:X8}）";
+    }
 
     private bool RecoverXeLL(long now){
         if(!IntelActive||session==0||engine==0||pendingMode!=null||latencyError==null)return false;
@@ -852,8 +863,7 @@ internal sealed unsafe partial class FrameGeneration
                     -3101=>"其他组件已加载 Streamline，无法创建第二个输出会话",
                     -3102=>"Streamline 运行库加载失败",
                     -3103=>$"Streamline 初始化失败 0x{detail(engine):X}，重启游戏前请使用其他引擎",
-                    -3104=>$"官方 DLSS FG 不可用 · {SupportFailure(detail(engine))}",
-                    -3105=>$"Streamline Reflex 不可用 · {SupportFailure(detail(engine))}",
+                    -3104 or -3105=>RecordSupportFailure(rc),
                     -3106=>$"Streamline 设备绑定失败 0x{detail(engine):X}，重启游戏前请使用其他引擎",
                     -3118=>"Streamline 设备或运行库已改变，请重启游戏",
                     -3121=>$"DLSSG GPU 围栏等待超时（{detail(engine)} ms）",
@@ -1042,6 +1052,7 @@ internal sealed unsafe partial class FrameGeneration
             }
             int rc=PlainFrames?unifiedPlain(engine,(void*)sessionSource):(IntelActive||DlssActive)?SubmitIntel():unifiedSubmit(engine,(void*)sessionSource);
             if(rc==-3122)Interlocked.Exchange(ref budgetFault,1);
+            else if(DlssActive&&(rc is -3104 or -3105))ComboFail(RecordSupportFailure(rc));
             else if(rc<0)ComboFail($"取帧失败 {rc}");
             else if(rc==0){
                 if(captureBusy)busySkips++;

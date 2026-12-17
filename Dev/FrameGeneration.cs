@@ -193,6 +193,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             }
             if(!first&&!Combined)captureTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(rc==-3122)Interlocked.Exchange(ref budgetFault,1);
+            else if(DlssActive&&(rc is -3104 or -3105))Fail(RecordSupportFailure(rc));
             else if(rc<0)Fail($"输入 {rc} / 0x{detail(engine):X8}");
             else if(first)Note("后台初始化中");
             else if(!Combined&&rc==0&&total==0&&Status=="后台初始化中")Note($"已取得深度和运动矢量 · {w}×{h}");

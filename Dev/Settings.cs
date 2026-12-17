@@ -323,7 +323,10 @@ public sealed partial class Plugin
             FpsSlider("手动上限",ref draft.Original,30,360);
         }
         outputDraft=draft==current?null:draft;
-        if(!gen.Changing&&gen.DlssError.Length!=0)ImGui.TextWrapped(gen.DlssError);
+        if(!gen.Changing&&gen.DlssError.Length!=0){
+            if(!ShowOutputError(gen)||ImGui.CalcTextSize(gen.DlssError).X>Space-Em*9)
+                ImGui.TextWrapped(gen.DlssError);
+        }
         else if(!gen.Changing&&gen.SelectedMode==OutputMode.Native){
             var note=gen.LastRequest switch{
                 OutputMode.Flip=>gen.FlipStatus,
@@ -333,6 +336,14 @@ public sealed partial class Plugin
             if(!string.IsNullOrEmpty(note)&&note is not ("已关闭" or "关闭" or "跟随游戏原生输出"))
                 ImGui.TextWrapped(note);
         }
+    }
+
+    private bool ShowOutputError(FrameGeneration gen)=>!outputDraft.HasValue&&!gen.Changing&&
+        gen.SelectedMode==OutputMode.Native&&gen.DlssError.Length!=0;
+
+    private static void DrawOutputError(string error){
+        ImGui.TextColored(Warn,ImGui.CalcTextSize(error).X<=Space?error:"补帧启动失败，悬停查看详情");
+        if(ImGui.IsItemHovered())ImGui.SetTooltip(error);
     }
 
     private void DrawOutputFooter(FrameGeneration gen)
@@ -352,7 +363,10 @@ public sealed partial class Plugin
         if(!gen.KeepsFlip(draft.Mode)&&gen.Runtimes.Missing(gen.RouteEngine(draft.Mode)) is {} missing){
             if(Primary("安装运行库",7)){page=2;Refresh();}
             ImGui.SameLine();
-            ImGui.TextColored(Warn,missing.Description);
+            // A failed Streamline session can fall back to Flip with no FSR runtime.
+            // Installing that runtime won't resolve the original support error.
+            if(ShowOutputError(gen))DrawOutputError(gen.DlssError);
+            else ImGui.TextColored(Warn,missing.Description);
             return;
         }
         if(gen.CaptureConflict&&draft.Generation){
@@ -373,6 +387,10 @@ public sealed partial class Plugin
         }
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
+        if(ShowOutputError(gen)){
+            DrawOutputError(gen.DlssError);
+            return;
+        }
         var status=outputDraft.HasValue?"待应用":gen.Changing?"正在应用":gen.ExclusiveOutput?(gen.Enabled?"独占全屏 · FSR FG":"独占全屏 · 原生输出"):gen.Paused?"后台暂停，切回自动恢复":
             gen.SettingsMode(quality)!=gen.SelectedMode?"等待前台窗口":gen.WaitingForWorld?"进入游戏后补帧":gen.Preparing?"正在准备":gen.RemainingSeconds>0?$"试用剩余 {gen.RemainingSeconds} 秒":
             gen.Combined?gen.ComboHud.Length>0?gen.ComboHud:"联合输出采样中":

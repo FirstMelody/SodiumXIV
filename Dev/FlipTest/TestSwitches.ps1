@@ -15,6 +15,16 @@ foreach($model in 'NVIDIA GeForce RTX 4090','NVIDIA GeForce RTX 5090','NVIDIA RT
     if($route.Invoke($null,@($model))){throw "Wrong SM86 route $model"}
 }
 'PASS: native and compatibility runtime isolation'
+$support=$type.GetMethod('SupportMessage',$static)
+foreach($cuda in $true,$false){
+    $label=if($cuda){'CUDA XeFG'}else{'DLSS FG'}
+    $hint=$support.Invoke($null,@(-3104,[uint32]4,$cuda))
+    if(!$hint.StartsWith($label) -or $hint -notmatch '硬件加速 GPU 计划.*HAGS.*重启电脑'){throw "Missing HAGS instructions: $hint"}
+    $hint=$support.Invoke($null,@(-3104,[uint32]7,$cuda))
+    if($hint -match 'HAGS' -or $hint -notmatch '显卡不受支持'){throw "Wrong GPU error: $hint"}
+}
+if($support.Invoke($null,@(-3105,[uint32]4,$true)) -notmatch 'Reflex.*HAGS'){throw 'Wrong Reflex error'}
+'PASS: Streamline HAGS instructions and CUDA XeFG, DLSS FG and Reflex labels'
 & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File "$PSScriptRoot/../DlssG/TestReload.ps1"
 if($LASTEXITCODE){throw 'Streamline reload test failed'}
 $expand=$type.GetMethod('ExpandCameraView',$static)
@@ -159,9 +169,22 @@ Copy-Item $restored "$xeFolder/libxell.dll" -Force
 'PASS: damaged XeLL, legacy cache reuse, unchanged partner reuse'
 # DLSS-G uses a private pinned SDK directory. The FSR/Xe runtime manager must not install it.
 $dlssProbe=$type.GetConstructors($flags)[0].Invoke(@($emptyRoot.FullName,[Action[string]]{param($line)}))
+$pluginType=$asm.GetType('FramePerfect.Plugin',$true)
+$panel=[Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject($pluginType)
+$showError=$pluginType.GetMethod('ShowOutputError',$flags)
+$dlssError=$type.GetProperty('DlssError',$flags)
+$dlssError.SetValue($dlssProbe,$support.Invoke($null,@(-3104,[uint32]4,$true)))
+if(!$showError.Invoke($panel,@($dlssProbe))){throw 'Missing HAGS notice after native fallback'}
+$draftField=$pluginType.GetField('outputDraft',$flags)
+$draftField.SetValue($panel,[Activator]::CreateInstance($asm.GetType('FramePerfect.OutputSettings',$true)))
+if($showError.Invoke($panel,@($dlssProbe))){throw 'Old failure obscures draft'}
+$draftField.SetValue($panel,$null)
 $type.GetMethod('SetCombined',$flags).Invoke($dlssProbe,@($true,$false))
+if($showError.Invoke($panel,@($dlssProbe))){throw 'Old failure obscures active output'}
 $dlssMode=[Enum]::Parse($asm.GetType('FramePerfect.OutputMode',$true),'DlssFlip')
 $type.GetMethod('RequestMode',$flags).Invoke($dlssProbe,@($dlssMode,$true))
+if($dlssError.GetValue($dlssProbe)){throw 'Stale failure on retry'}
+'PASS: HAGS footer after fallback, editing, active output and retry'
 $check=$type.GetField('dlssCheck',$flags).GetValue($dlssProbe)
 try { $check.GetAwaiter().GetResult() | Out-Null } catch { if($_.Exception.GetBaseException() -isnot [IO.IOException]){ throw } }
 $type.GetMethod('ApplyPending',$flags).Invoke($dlssProbe,@())
