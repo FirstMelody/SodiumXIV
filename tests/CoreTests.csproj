@@ -14,6 +14,6 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="../Dev/SodiumLight/Controls.txt" LogicalName="SodiumLight.Controls" />
-    <Compile Include="../Dev/NrInstaller.cs" />
+    <Compile Include="../Dev/DlssSrModule.cs;../Dev/NrInstaller.cs" />
   </ItemGroup>
 </Project>

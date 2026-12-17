@@ -11,7 +11,7 @@ public sealed partial class Plugin
     private float workScale;
     private bool editingScale;
     private int nrModelState;
-    private string standaloneError="";
+    private string standaloneError="",srWait="";
     private NrSetting[] nrDisplay=[];
     private NrSetting? nrPasses;
     private readonly NrSetting?[] nrFollow=new NrSetting?[5];
@@ -20,6 +20,7 @@ public sealed partial class Plugin
     {
         if(NrModule("renodx-dlss5.addon64")!=0)
         {
+            srWait="";
             if(standalone!=null)
             {
                 standalone.Dispose();
@@ -31,8 +32,7 @@ public sealed partial class Plugin
             }
             return;
         }
-        if(standalone!=null || nrInstalling || dlss?.HooksOk!=true || fg is not {Rtx:true} ||
-            NrModule("nvngx_dlss.dll")==0)return;
+        if(standalone!=null || nrInstalling || dlss?.HooksOk!=true || fg is not {Rtx:true})return;
         var directory=Path.Combine(qualityDir,"SodiumNR");
         if(!NrInstaller.Installed(directory))return;
         try
@@ -41,7 +41,13 @@ public sealed partial class Plugin
             if(NrModule("SodiumNR.dll")!=0)throw new InvalidOperationException("旧实例尚未释放");
             var ini=Path.Combine(directory,"SodiumNR.ini");
             bool active=File.Exists(ini)&&File.ReadLines(ini).Contains("NeuralUplift=1");
-            standalone=new StandaloneBridge(directory,Write);
+            var sr=DlssSrModule.Acquire(out srWait);
+            if(sr==null){
+                standaloneError="";
+                nextStandaloneCheck=Environment.TickCount64+3000;
+                return;
+            }
+            standalone=new StandaloneBridge(directory,Write,sr);
             standaloneError="";
             snapshot=default;
             nrModelState=0;
@@ -52,7 +58,7 @@ public sealed partial class Plugin
             nrMessage="";
             nextNrRead=0;
             RouteNr(active);
-            Write("SodiumNR · 已接入游戏 DLSS，等待 DX11 输入");
+            Write($"SodiumNR · 已接入 DLSS SR {sr.Label}，等待 DX11 输入");
         }
         catch(Exception e)
         {

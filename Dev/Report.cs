@@ -129,6 +129,7 @@ public sealed partial class Plugin
             .AppendLine($"保存 {OutputSettings.SavedMode(quality)} · 请求 {fg?.SelectedMode} · 当前引擎 {fg?.ActiveMode} · 角色已入场 {fg?.InWorld} · 正在切换 {fg?.Changing} · 后台暂停 {fg?.Paused} · 独占全屏 {fg?.ExclusiveOutput}")
             .AppendLine($"ChillFrame {fg?.ExternalPacing} · Acrylic {fg?.AcrylicLoaded} · CleanWindow 过滤 {cleanWindow?.Attached==true} · 冲突 {fg?.CaptureConflict}")
             .AppendLine($"NR {nrRouted} · 配置 {nrProfile} · 独立版 {standalone!=null} · {standaloneError} {standalone?.Failure}")
+            .AppendLine($"DLSS SR · {standalone?.SrLabel??srWait}")
             .AppendLine($"NR 工作尺寸 {snapshot.WorkW}×{snapshot.WorkH} · 目标 {snapshot.TargetW}×{snapshot.TargetH} · 交付 {snapshot.Delivered} · 跳过 {snapshot.Skipped} · 模型 {snapshot.ModelUs} us")
             .AppendLine($"{qualityInfo} · {fg?.DlssError} · {fg?.LatencyStats} · {pacing?.ReflexState}")
             .AppendLine($"{fg?.ComboHud} · {fg?.Rate} · {fg?.UiStatusText}")

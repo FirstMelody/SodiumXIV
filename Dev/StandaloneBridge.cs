@@ -17,28 +17,25 @@ internal sealed unsafe class StandaloneBridge : IDisposable
     private readonly Action<string> log;
     private readonly string root;
     private SodiumNRHost? host;
-    private nint library;
+    private readonly DlssSrModule library;
+    internal string SrLabel=>library.Label;
     private bool seenInput;
     private volatile bool closing,started;
     internal volatile string Failure="";
     [ThreadStatic] private static Evaluate? forwarding;
 
-    [DllImport("kernel32.dll",ExactSpelling=true,CharSet=CharSet.Unicode)]
-    private static extern bool GetModuleHandleExW(uint flags,string name,out nint module);
-
-    internal StandaloneBridge(string directory,Action<string> write)
+    // Takes ownership even when hook installation fails.
+    internal StandaloneBridge(string directory,Action<string> write,DlssSrModule sr)
     {
         log=write;
         root=directory;
-        if(!GetModuleHandleExW(0,"nvngx_dlss.dll",out library))
-            throw new InvalidOperationException("DLSS 模块已卸载");
+        library=sr;
         try
         {
-            nint Entry(string suffix)=>NativeLibrary.GetExport(library,"NVSDK_NGX_D3D11_"+suffix);
             host=new SodiumNRHost(Path.Combine(directory,"SodiumNR.dll"));
-            create=Plugin.GameInterop.HookFromAddress<Create>(Entry("CreateFeature"),OnCreate);
-            release=Plugin.GameInterop.HookFromAddress<Release>(Entry("ReleaseFeature"),OnRelease);
-            evaluate=Plugin.GameInterop.HookFromAddress<Evaluate>(Entry("EvaluateFeature"),OnEvaluate);
+            create=Plugin.GameInterop.HookFromAddress<Create>(library.Create,OnCreate);
+            release=Plugin.GameInterop.HookFromAddress<Release>(library.Release,OnRelease);
+            evaluate=Plugin.GameInterop.HookFromAddress<Evaluate>(library.Evaluate,OnEvaluate);
             release.Enable();
             create.Enable();
             evaluate.Enable();
@@ -161,8 +158,7 @@ internal sealed unsafe class StandaloneBridge : IDisposable
             cleanup.Release(create);
             cleanup.Release(release);
             cleanup.Run(StopHost);
-            var handle=Interlocked.Exchange(ref library,0);
-            if(handle!=0)NativeLibrary.Free(handle);
+            cleanup.Release(library);
         });
     }
 }

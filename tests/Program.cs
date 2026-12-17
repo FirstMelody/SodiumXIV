@@ -6,6 +6,7 @@ static void Check(bool ok,string reason)
     if(!ok)throw new InvalidOperationException(reason);
 }
 
+DlssSrTests.Run();
 LightwardenTests.Run();
 NrInstallerTests.Run().GetAwaiter().GetResult();
 var nrSample=new NrResolution();

@@ -13,6 +13,8 @@ internal static class ModuleInventory
     internal static string Identify(string name,string origin,string metadata)
     {
         name=name.ToLowerInvariant();
+        if(DlssSrModule.Candidate(name)&&metadata.Contains("NVIDIA Deep Learning SuperSampling",StringComparison.OrdinalIgnoreCase))return "DLSS SR";
+        if(name.EndsWith(".bin")&&metadata.Contains("DLSS-G",StringComparison.OrdinalIgnoreCase))return "DLSS-G";
         if(name=="sodiumlightapi.dll"||metadata.Contains("SodiumLight",StringComparison.OrdinalIgnoreCase))return "SodiumLight";
         if(name.Contains("reshade")||metadata.Contains("reshade",StringComparison.OrdinalIgnoreCase))return "ReShade";
         if(name.Contains("renodx")||name.EndsWith(".addon64")||name.EndsWith(".addon"))return "图形插件";
