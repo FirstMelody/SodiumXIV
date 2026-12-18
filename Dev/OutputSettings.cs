@@ -8,6 +8,7 @@ internal record struct OutputSettings
     internal bool Streamline,Cuda;
     internal int Multiplier,XeMultiplier,Flow;
     internal bool Flip,Generation,Intel,Adaptive,FollowRefresh,Protect,Limit,StopSlow,BalanceQueue;
+    internal bool AllowNrRelief,AllowDynamicRelief;
     internal int Target,Original,UiDetect,FsrUi;
     internal FrameCadence Cadence;
     internal readonly OutputMode Mode=>Flip
@@ -83,7 +84,8 @@ internal record struct OutputSettings
         XeMultiplier=ClampMultiplier(c.XeFgMultiplier),
         Multiplier=ClampMultiplier(c.FgMultiplier),
         Intel=mode is OutputMode.IntelFlip || (mode!=OutputMode.FsrFlip && c.PreferIntel),
-        BalanceQueue=c.BalanceFsrQueue,StopSlow=c.StopSlowGeneration,Cadence=c.Cadence,Adaptive=c.AdaptiveOutput,FollowRefresh=c.FollowRefresh,Protect=c.ProtectHud,Limit=c.LimitOriginal,
+        BalanceQueue=c.BalanceFsrQueue,AllowNrRelief=c.AllowNrRelief,AllowDynamicRelief=c.AllowDynamicRelief,
+        StopSlow=c.StopSlowGeneration,Cadence=c.Cadence,Adaptive=c.AdaptiveOutput,FollowRefresh=c.FollowRefresh,Protect=c.ProtectHud,Limit=c.LimitOriginal,
         Target=ResolveTarget(c,CachedRefreshTarget()),Original=c.OriginalLimit,UiDetect=Math.Clamp(c.UiDetection,0,2),FsrUi=SavedFsrUi(c)
     };
     internal readonly void Write(Configuration c){
@@ -96,6 +98,8 @@ internal record struct OutputSettings
         c.FgMultiplier=ClampMultiplier(Multiplier);
         c.StopSlowGeneration=StopSlow;
         c.BalanceFsrQueue=BalanceQueue;
+        c.AllowNrRelief=AllowNrRelief;
+        c.AllowDynamicRelief=AllowDynamicRelief;
         c.Cadence=Cadence;c.AdaptiveOutput=Adaptive;c.FollowRefresh=FollowRefresh&&!Adaptive;c.ProtectHud=Protect;c.LimitOriginal=Limit;
         if(Adaptive)c.OutputTarget=Math.Clamp(Target,60,480);
         c.OriginalLimit=Original;c.UiDetection=UiDetect;c.FsrUi=FsrUi;
@@ -106,7 +110,7 @@ internal sealed unsafe partial class FrameGeneration
 {
     internal volatile bool InWorld;
     internal bool WaitingForWorld=>!InWorld&&(Enabled||Combined);
-    internal bool PlainFrames=>Flip||!InWorld;
+    internal bool PlainFrames=>Flip||!InWorld||OriginalOnly;
     private bool stopSlow,resetInput=true;
     internal void UpdateGameplay(bool loggedIn,bool playerLoaded,bool stopIfSlow,bool gpose){
         // GPose may temporarily replace the local actor. Never open the
@@ -116,6 +120,7 @@ internal sealed unsafe partial class FrameGeneration
         if(InWorld==active)return;
         lock(gate){
             InWorld=active;
+            frameBudget.Reset();
             pressure.Reset();latencyPolicy.Reset();
             TrackDeficit(0,0,0);
             slowSamples=0;

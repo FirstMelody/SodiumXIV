@@ -8,4 +8,4 @@ cl %opts% ..\..\Xe\Test.cpp /Fe:Test.exe %libs% || exit /b 1
 :bridge
 cl %opts% /LD ..\..\Xe\Xe.cpp /Fe:FpXe.dll %libs% || exit /b 1
 if /i "%~1"=="build-only" exit /b 0
-Test.exe
+.\Test.exe

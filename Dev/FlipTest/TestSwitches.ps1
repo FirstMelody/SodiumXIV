@@ -1,10 +1,11 @@
-param([string]$Csv,[int]$GamePid,[UInt64]$Address)
+param([string]$Csv,[int]$GamePid,[UInt64]$Address,[string]$PackagePath="$PSScriptRoot/../bin/Release/SodiumXIV")
 $ErrorActionPreference='Stop'
 $lib=if($env:DALAMUD_LIB_PATH){$env:DALAMUD_LIB_PATH}else{Join-Path $env:APPDATA 'XIVLauncherCN\addon\Hooks\dev'}
 foreach($name in 'TerraFX.Interop.Windows','Dalamud.Bindings.ImGui','FFXIVClientStructs','Dalamud'){
     [void][Reflection.Assembly]::LoadFrom("$lib\$name.dll")
 }
-$asm=[Reflection.Assembly]::LoadFrom("$PSScriptRoot\..\bin\Release\SodiumXIV.dll")
+$package=(Resolve-Path -LiteralPath $PackagePath).Path
+$asm=[Reflection.Assembly]::LoadFrom("$package/SodiumXIV.dll")
 $type=$asm.GetType("FramePerfect.FrameGeneration",$true)
 $static=[Reflection.BindingFlags]'NonPublic,Static'
 $route=$type.GetMethod('CompatibleGpu',$static)
@@ -25,7 +26,7 @@ foreach($cuda in $true,$false){
 }
 if($support.Invoke($null,@(-3105,[uint32]4,$true)) -notmatch 'Reflex.*HAGS'){throw 'Wrong Reflex error'}
 'PASS: Streamline HAGS instructions and CUDA XeFG, DLSS FG and Reflex labels'
-& (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File "$PSScriptRoot/../DlssG/TestReload.ps1"
+& (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File "$PSScriptRoot/../DlssG/TestReload.ps1" -PackagePath $package
 if($LASTEXITCODE){throw 'Streamline reload test failed'}
 $expand=$type.GetMethod('ExpandCameraView',$static)
 $raw=[Numerics.Matrix4x4]::new(0,-0.70710665,0.7071067,4.5904e-41,0,0.70710665,0.7071067,7.64e-43,-0.9999999,0,0,0,111.22406,-155.8779,125.50266,0)
@@ -43,7 +44,6 @@ foreach($v in '310.6.0','310.9.16','311.0.0','','unknown'){
 }
 'PASS: DLSS upgrade only for known older versions'
 $blob=$asm.GetType('FramePerfect.RuntimeManager+Bundle',$true).GetMethod('Blob',$static)
-$package="$PSScriptRoot\..\bin\Release\SodiumXIV"
 $fixture=Join-Path $PSScriptRoot '../obj/RuntimeFixture'
 New-Item -ItemType Directory -Force "$fixture/FSR","$fixture/XeSS"|Out-Null
 Copy-Item "$PSScriptRoot/../obj/FsrCheck/amd_fidelityfx_framegeneration_dx12.dll" "$fixture/FSR" -Force
@@ -72,6 +72,7 @@ if($recover.Invoke($null,@($false,$false)).ToString() -ne 'IntelFlip' -or
 'PASS: one XeLL retry then available backend or native'
 $identify=$type.GetMethod('IsRtx',$static)
 $choose=$type.GetMethod('ChooseXe',$static)
+if($identify.Invoke($null,@([uint32]0x10de,'NVIDIA GeForce GTX 1660 SUPER'))){throw 'GTX 1660 classified as RTX'}
 foreach($case in @(@(0x10de,'NVIDIA GeForce RTX 3070 Laptop GPU',$true),@(0x10de,'NVIDIA GeForce GTX 1080',$false),@(0x1002,'AMD Radeon RX 7800 XT',$false),@(0x8086,'Intel Arc A770',$false))){
     $rtx=$identify.Invoke($null,@([uint32]$case[0],$case[1]))
     if($rtx -ne $case[2]){throw 'Adapter classification failed'}
@@ -380,6 +381,8 @@ foreach($backend in 'FsrFlip','IntelFlip','DlssFlip','CudaFlip'){
     $intelActive.SetValue($probe,($backend -eq 'IntelFlip'))
     $type.GetField('DlssActive',$flags).SetValue($probe,($backend -in 'DlssFlip','CudaFlip'))
     $type.GetField('DlssXefg',$flags).SetValue($probe,($backend -eq 'CudaFlip'))
+    $canBypass=$type.GetProperty('CanBypass',$flags)
+    if($canBypass.GetValue($probe) -ne ($backend -ne 'DlssFlip')){throw "Unsafe plain-frame policy for $backend"}
     if($backend -eq 'DlssFlip'){
         $type.GetField('AdapterName',$flags).SetValue($probe,'GeForce RTX 5080')
         $request.Invoke($probe,@([Enum]::Parse($modes,'Flip'),$false))
@@ -413,6 +416,43 @@ foreach($backend in 'FsrFlip','IntelFlip','DlssFlip','CudaFlip'){
 }
 'PASS: Flip remains active, official DLSSG requires a fresh proxy on resume'
 $world=$type.GetMethod("UpdateGameplay",$flags)
+$configure=$type.GetMethod('ConfigureGeneration',$flags)
+$step=$type.GetMethod('BudgetTransition',$flags)
+foreach($backend in 'FsrFlip','IntelFlip','CudaFlip','DlssFlip'){
+    $probe=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+    $active.SetValue($probe,$true)
+    $intelActive.SetValue($probe,($backend -eq 'IntelFlip'))
+    $type.GetField('DlssActive',$flags).SetValue($probe,($backend -in 'DlssFlip','CudaFlip'))
+    $type.GetField('DlssXefg',$flags).SetValue($probe,($backend -eq 'CudaFlip'))
+    $type.GetField('sessionCompat',$flags).SetValue($probe,$true)
+    $world.Invoke($probe,@($true,$true,$false,$false))
+    $cfg=[Activator]::CreateInstance($settings.GetType())
+    if($cfg.AllowNrRelief -or $cfg.AllowDynamicRelief){throw 'Unexpected automatic resolution changes'}
+    $configure.Invoke($probe,@($cfg))
+    $control=$type.GetField('frameBudget',$flags).GetValue($probe)
+    $observe=$control.GetType().GetMethod('Observe',$flags)
+    for($i=1;$i -le 7;$i++){
+        $observe.Invoke($control,@([long]($i*1000),[long]1000,$true,[long]20,[long]13,[long]26,7,7,99,[double]96,$canBypass.GetValue($probe),$false))
+    }
+    $plainMode=$type.GetProperty('PlainFrames',$flags)
+    $type.GetField('afterEval',$flags).SetValue($probe,$true)
+    $type.GetField('cameraReady',$flags).SetValue($probe,$true)
+    $step.Invoke($probe,@([long]7000))
+    if(!$plainMode.GetValue($probe) -or $actualMode.GetValue($probe).ToString() -ne $backend -or
+       $type.GetField('afterEval',$flags).GetValue($probe) -or $type.GetField('cameraReady',$flags).GetValue($probe) -or
+       $type.GetProperty('WantsStreamline',$flags).GetValue($probe) -or $type.GetProperty('WantsXeLL',$flags).GetValue($probe)){
+        throw "Stale HUD, latency or engine in bypass: $backend"
+    }
+    $pause.Invoke($probe,@($true,[long]8000))
+    $pause.Invoke($probe,@($false,[long]9000))
+    if(!$plainMode.GetValue($probe)){throw "Focus resumed without fresh input: $backend"}
+    $cfg.BalanceFsrQueue=$false
+    $configure.Invoke($probe,@($cfg))
+    if($plainMode.GetValue($probe) -or !$type.GetField('resetInput',$flags).GetValue($probe) -or
+       $actualMode.GetValue($probe).ToString() -ne $backend){throw "Protection opt-out: $backend"}
+    $probe.Dispose()
+}
+'PASS: adaptive bypass, fresh inputs, focus, manual opt-out and proxy restrictions'
 $track=$type.GetMethod('TrackDeficit',$flags)
 $behind=$type.GetProperty('GenerationBehind',$flags)
 $clock=[Environment]::TickCount64

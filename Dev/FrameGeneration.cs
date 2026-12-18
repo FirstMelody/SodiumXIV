@@ -138,7 +138,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
     {
         if(!InWorld||Paused||(!Enabled&&!Combined))return;
         lock(gate)try{
-            if(!InWorld||disposed||Paused||inside||Flip||retiringWorker!=null)return;
+            if(PlainFrames||disposed||Paused||inside||retiringWorker!=null)return;
             if(Combined ? (session==0||engine==0) : (!Enabled||session!=0))return;
             cameraReady=captureBusy=false;
             var rt=RenderTargetManager.Instance();

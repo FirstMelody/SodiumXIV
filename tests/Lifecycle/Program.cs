@@ -103,7 +103,7 @@ class Program
             var sample=history.GetType().GetElementType()!.GetConstructors().Single();
             var mode=asm.GetType("FramePerfect.OutputMode",true)!;
             object Row(int age,int gpu)=>sample.Invoke([Environment.TickCount64-age,60,16.66f,18f,20f,30f,
-                Enum.Parse(mode,"Flip"),Enum.Parse(mode,"FsrFlip"),true,false,true,false,60f,0f,59f,2f,gpu,true]);
+                Enum.Parse(mode,"Flip"),Enum.Parse(mode,"FsrFlip"),true,false,true,false,60f,0f,59f,2f,gpu,true,true,2,gpu==98]);
             history.SetValue(Row(31000,13),28);
             history.SetValue(Row(2000,98),29);
             history.SetValue(Row(1000,97),0);
@@ -113,7 +113,8 @@ class Program
             using(var zip=System.IO.Compression.ZipFile.OpenRead(job.GetAwaiter().GetResult())){
                 using var timing=new StreamReader(zip.GetEntry("timeline.csv")!.Open());
                 var rows=timing.ReadToEnd().Split('\n',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries);
-                if(rows.Length!=3||!rows[1].EndsWith(",98,NVML")||!rows[2].EndsWith(",97,NVML")||
+                if(rows.Length!=3||!rows[0].EndsWith(",gpose,relief_level,fg_bypass")||
+                   !rows[1].EndsWith(",98,NVML,True,2,True")||!rows[2].EndsWith(",97,NVML,True,2,False")||
                    !rows[1].Contains(",Flip,FsrFlip,")||rows[1].Split(',').Length!=rows[0].Split(',').Length)
                     throw new Exception("Invalid rolling performance history");
                 using var reader=new StreamReader(zip.GetEntry("plugins.txt")!.Open());

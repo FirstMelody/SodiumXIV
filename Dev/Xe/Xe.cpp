@@ -44,7 +44,9 @@ struct Xe{
     ComPtr<ID3D11Fence> sync;
     SharedImage image[4];
     ComPtr<ID3D11Texture2D> src,z,dest;
-    ComPtr<ID3D11CommandList> prepare,finish;
+    ComPtr<ID3D11CommandList> prepare,finish,sharpen;
+    ComPtr<ID3D11Buffer> casParams;
+    float uploaded=-1;
     HMODULE dll{};
     xess_context_handle_t model{};
     decltype(&xessD3D12Execute) execute{};
@@ -117,8 +119,33 @@ struct Xe{
         ComPtr<ID3D11DeviceContext> deferred;HR(dev->CreateDeferredContext(0,&deferred));
         const char* shaders[]={
             "Texture2D<float4> c:register(t0);Texture2D<float> z:register(t1);RWTexture2D<float4> o:register(u0);RWTexture2D<float> d:register(u1);[numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){o[p.xy]=c[p.xy];d[p.xy]=z[p.xy];}",
-            "Texture2D<float4> c:register(t0);RWTexture2D<float4> o:register(u0);[numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){o[p.xy]=float4(c[p.xy].rgb,1);}"};
-        for(int i=0;i<2;i++){
+            "Texture2D<float4> c:register(t0);RWTexture2D<float4> o:register(u0);[numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){o[p.xy]=float4(c[p.xy].rgb,1);}",
+            // Same CAS curve as Sharpener.cs, fused into the existing XeSS
+            // output conversion. Never retain an application back buffer.
+            R"(
+            Texture2D<float4> c:register(t0);
+            RWTexture2D<float4> o:register(u0);
+            cbuffer Settings:register(b0){float strength;float pad;uint W;uint H;};
+            float3 L(int2 p){return c.Load(int3(clamp(p,int2(0,0),int2(W-1,H-1)),0)).rgb;}
+            [numthreads(8,8,1)] void main(uint3 id:SV_DispatchThreadID){
+                if(id.x>=W||id.y>=H)return;
+                int2 p=id.xy;
+                float3 b=L(p+int2(0,-1)),d=L(p+int2(-1,0)),e=L(p),f=L(p+int2(1,0)),h=L(p+int2(0,1));
+                float3 a=L(p-1),g=L(p+int2(-1,1)),j=L(p+int2(1,-1)),i=L(p+1);
+                float3 mn=saturate(min(min(b,h),min(e,min(d,f))));
+                float3 mx=saturate(max(max(b,h),max(e,max(d,f))));
+                mn+=saturate(min(mn,min(min(a,i),min(j,g))));
+                mx+=saturate(max(mx,max(max(a,i),max(j,g))));
+                float3 weight=-sqrt(max(1e-5,saturate(min(mn,2-mx)/max(mx,1e-5))))/(8-3*strength);
+                float3 result=max(0,(e+(b+d+f+h)*weight)/(1+4*weight));
+                o[p]=float4(lerp(e,result,saturate(2*strength)),1);
+            })"};
+        for(int i=0;i<3;i++){
+            if(i==2){
+                D3D11_BUFFER_DESC cb{};cb.ByteWidth=16;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+                HR(dev->CreateBuffer(&cb,nullptr,&casParams));
+                deferred->CSSetConstantBuffers(0,1,casParams.GetAddressOf());
+            }
             ComPtr<ID3DBlob> blob;ComPtr<ID3D11ComputeShader> shader;
             HR(D3DCompile(shaders[i],strlen(shaders[i]),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&blob,nullptr));
             HR(dev->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&shader));
@@ -127,12 +154,12 @@ struct Xe{
             ID3D11UnorderedAccessView* target[]={i?result.Get():image[0].uav.Get(),image[2].uav.Get()};
             deferred->CSSetShaderResources(0,i?1:2,in);deferred->CSSetUnorderedAccessViews(0,i?1:2,target,nullptr);
             deferred->Dispatch(((i?W:w)+7)/8,((i?H:h)+7)/8,1);
-            HR(deferred->FinishCommandList(FALSE,(i?finish:prepare).GetAddressOf()));
+            HR(deferred->FinishCommandList(FALSE,(i==2?sharpen:i?finish:prepare).GetAddressOf()));
         }
         return 0;
     }
     int run(ID3D11Texture2D* color,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,ID3D11Texture2D* target,
-            UINT w,UINT h,float jx,float jy,float mx,float my,bool reset){
+            UINT w,UINT h,float jx,float jy,float mx,float my,bool reset,float strength){
         if(frame>=3&&timeline->GetCompletedValue()<(frame-2)*2){discontinuity=true;return 2;}
         auto& a=slot[frame%3];HR(a->Reset());HR(cmd->Reset(a.Get(),nullptr));
         if(mx!=vx||my!=vy){XE(setScale(model,mx,my));vx=mx;vy=my;}
@@ -163,7 +190,12 @@ struct Xe{
         ID3D12CommandList* list[]={cmd.Get()};queue->ExecuteCommandLists(1,list);
         HR(queue->Signal(timeline.Get(),value));++frame;
         HR(ctx->Wait(sync.Get(),value));
-        ctx->ExecuteCommandList(finish.Get(),TRUE);
+        if(strength>0&&strength!=uploaded){
+            struct Params{float strength,pad;UINT w,h;} params{strength,0,size.W,size.H};
+            ctx->UpdateSubresource(casParams.Get(),0,nullptr,&params,0,0);
+            uploaded=strength;
+        }
+        ctx->ExecuteCommandList(strength>0?sharpen.Get():finish.Get(),TRUE);
         ctx->CopyResource(target,dest.Get());
         prevW=w;prevH=h;discontinuity=false;
         return 0;
@@ -188,8 +220,8 @@ API void closeXe(Session* s){if(s)SetEvent(s->stop);}
 static bool allowed(DXGI_FORMAT f){
     return f==DXGI_FORMAT_R16G16B16A16_FLOAT||f==DXGI_FORMAT_R11G11B10_FLOAT||f==DXGI_FORMAT_R8G8B8A8_UNORM||f==DXGI_FORMAT_R10G10B10A2_UNORM;
 }
-API int applyXe(Session** ref,const wchar_t* path,ID3D11Texture2D* color,ID3D11Texture2D* z,ID3D11Texture2D* motion,ID3D11Texture2D* dst,
-    UINT w,UINT h,float jx,float jy,float mx,float my,int cut){
+static int dispatchXe(Session** ref,const wchar_t* path,ID3D11Texture2D* color,ID3D11Texture2D* z,ID3D11Texture2D* motion,ID3D11Texture2D* dst,
+    UINT w,UINT h,float jx,float jy,float mx,float my,int cut,int preset,float strength){
     try{
         if(!ref||!path||!color||!z||!motion||!dst||!std::isfinite(mx)||!std::isfinite(my)||!std::isfinite(jx)||!std::isfinite(jy))return -2;
         D3D11_TEXTURE2D_DESC c{},d{},v{},o{};
@@ -206,6 +238,8 @@ API int applyXe(Session** ref,const wchar_t* path,ID3D11Texture2D* color,ID3D11T
              w*100>=o.Width*63?XESS_QUALITY_SETTING_ULTRA_QUALITY:
              w*100>=o.Width*55?XESS_QUALITY_SETTING_QUALITY:
              w*100>=o.Width*43?XESS_QUALITY_SETTING_PERFORMANCE:XESS_QUALITY_SETTING_ULTRA_PERFORMANCE);
+        if(preset>=XESS_QUALITY_SETTING_ULTRA_PERFORMANCE&&preset<=XESS_QUALITY_SETTING_AA)
+            quality=static_cast<xess_quality_settings_t>(preset);
         Layout layout{o.Width,o.Height,o.Width,o.Height,c.Format,o.Format,quality};
         ComPtr<ID3D11Device5> current;HR(dev.As(&current));
         if(*ref&&((*ref)->size!=layout||(*ref)->dev.Get()!=current.Get())){closeXe(*ref);*ref=nullptr;}
@@ -224,16 +258,22 @@ API int applyXe(Session** ref,const wchar_t* path,ID3D11Texture2D* color,ID3D11T
         }
         auto& s=**ref;
         if(int code=s.status.load())return code;
-        int code=s.run(color,z,motion,dst,w,h,jx,jy,mx,my,cut!=0);
+        int code=s.run(color,z,motion,dst,w,h,jx,jy,mx,my,cut!=0,strength);
         if(code<0)s.status=code;
         return code;
     }catch(...){return -900;}
 }
 
+API int applyXe(Session** ref,const wchar_t* path,ID3D11Texture2D* color,ID3D11Texture2D* z,ID3D11Texture2D* motion,ID3D11Texture2D* dst,
+    UINT w,UINT h,float jx,float jy,float mx,float my,int cut){
+    return dispatchXe(ref,path,color,z,motion,dst,w,h,jx,jy,mx,my,cut,0,0);
+}
+
 // Called before the next render-target bind. Accept only a full-size colour
 // output fed by an actual render-size scene, never upscale a scaled backbuffer.
-API int replaceSpatial(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
-    ID3D11Texture2D* expected,UINT w,UINT h,int cut){
+API int replaceSpatialV2(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
+    ID3D11Texture2D* expected,UINT w,UINT h,int cut,int preset,float strength){
+    if(!std::isfinite(strength)||strength<0||strength>1||(preset&&(preset<100||preset>106)))return -2;
     if(!depth||!velocity||!expected)return 3;
     ComPtr<ID3D11Device> dev;expected->GetDevice(&dev);
     ComPtr<ID3D11DeviceContext> ctx;dev->GetImmediateContext(&ctx);
@@ -254,5 +294,9 @@ API int replaceSpatial(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID
     }
     if(w==out.Width&&h==out.Height)color=expected;
     if(!color)return 3;
-    return applyXe(s,path,color.Get(),depth,velocity,expected,w,h,0,0,float(w),float(h),cut);
+    return dispatchXe(s,path,color.Get(),depth,velocity,expected,w,h,0,0,float(w),float(h),cut,preset,strength);
+}
+API int replaceSpatial(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
+    ID3D11Texture2D* expected,UINT w,UINT h,int cut){
+    return replaceSpatialV2(s,path,depth,velocity,expected,w,h,cut,0,0);
 }

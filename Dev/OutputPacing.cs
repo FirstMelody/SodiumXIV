@@ -213,6 +213,125 @@ internal sealed class GpuReserve
     }
 }
 
+// One producer under the output gate. The limiter and the lighting panel
+// only read published ceilings. No waits, GPU queries or allocations per frame.
+internal sealed class FrameBudget
+{
+    private int attempts,rejected,hot,cool,backoff;
+    private long start,until,probeAt,resumedAt,nextScale;
+    private volatile float burst;
+    internal volatile int Level;
+    internal volatile bool Bypass;
+    private bool sampling;
+    private bool nrLimited;
+    internal bool ScaleRequested {get;private set;}
+
+    // The game's unlocked controller walks the current range in 9/18-line
+    // steps. Never change bounds, override its pending work or request a rebuild.
+    internal static ushort ScaleHint(uint output,uint render,ushort applied,ushort pending,ushort min,ushort max){
+        if(output<720||render!=applied||pending!=applied||min<360||min>=applied||applied>max||max>output)
+            return 0;
+        int steps=Math.Min((applied-min)/18,applied/180);
+        return steps>0?(ushort)(applied-steps*18):(ushort)0;
+    }
+
+    internal uint InferenceWidth(uint memoryLimit,uint target,bool allowed,uint modelUs){
+        if(!allowed||Level<2||target<640)nrLimited=false;
+        else if(modelUs>=4000)nrLimited=true;
+        // Once reduced, cheaper inference is not evidence of spare capacity.
+        if(!nrLimited)return memoryLimit;
+        uint cap=target*2/3;
+        return memoryLimit==0?cap:Math.Min(memoryLimit,cap);
+    }
+
+    internal void Hold(){
+        hot=cool=attempts=rejected=0;
+        start=0;
+        sampling=false;
+        ScaleRequested=false;
+        burst=0;
+    }
+    internal void Reset(){
+        Hold();
+        Bypass=false;
+        nrLimited=false;
+        Level=backoff=0;
+        probeAt=resumedAt=0;
+    }
+    internal void Record(long now,bool busy){
+        if(!sampling)return;
+        long elapsed=now-start;
+        if(start==0||elapsed>400){
+            attempts=rejected=0;
+            start=now;
+            return;
+        }
+        attempts++;
+        if(busy)rejected++;
+        if(elapsed<200)return;
+        // A single late frame is already handled by the bridge's history reset.
+        // Two or more real rejections can warrant brief producer backpressure.
+        if(rejected>=2&&rejected*6>=attempts&&attempts-rejected>=4){
+            burst=Math.Max(24,900f*(attempts-rejected)/elapsed);
+            Volatile.Write(ref until,now+600);
+        }
+        start=now;
+        attempts=rejected=0;
+    }
+    internal float Limit(long now,float fps){
+        if(now>=Volatile.Read(ref until))return fps;
+        float cap=burst;
+        return cap<=0?fps:fps<=0?cap:Math.Min(fps,cap);
+    }
+
+    internal void Observe(long now,long ms,bool eligible,long inputs,long real,long outputs,
+        int busy,int missed,int gpu,double reuseMs,bool canBypass=true,bool adaptiveAboveFloor=false){
+        if(Bypass)return;
+        if(!eligible||ms is <800 or >1600||inputs<=0||real<=0||outputs<=real){
+            Hold();
+            return;
+        }
+        // While adaptive MFG still has a cheaper multiplier, give the worker
+        // the first 200 ms response. Do not cut production at the same time.
+        if(adaptiveAboveFloor){Hold();return;}
+        sampling=true;
+        // Reuse is measured at the worker fence. A high board load on its
+        // own, a CPU stall or a missing HUD pair cannot authorize a bypass.
+        bool deficit=gpu is >=95 and <=100&&busy>=3&&busy<=missed&&missed<=inputs&&
+            busy*5L>=inputs&&busy*5L>=missed*4L&&real*5<=inputs*4&&real*1000<ms*40&&
+            outputs*2<=inputs*3&&reuseMs*inputs>=ms*.9;
+        hot=deficit?Math.Min(7,hot+1):0;
+        if(hot==2)Level=Math.Max(Level,1);
+        if(hot==4)Level=2;
+        ScaleRequested=hot==5&&now>=nextScale;
+        if(ScaleRequested)nextScale=now+30000;
+        if(hot>=7&&canBypass){
+            backoff=resumedAt!=0&&now-resumedAt<30000?Math.Min(4,backoff+1):0;
+            probeAt=now+(5000L<<backoff);
+            Bypass=true;
+            Hold();
+            return;
+        }
+        bool spare=missed<=inputs/50&&outputs*10>=inputs*17&&
+            (gpu is >=0 and <88||real*1000>=ms*55&&gpu<95||real*1000>=ms*75);
+        cool=spare&&Level>0?cool+1:0;
+        if(cool>=10){Level--;cool=0;}
+    }
+
+    internal void ObservePlain(long now,long ms,bool eligible,long outputs,int missed,int gpu){
+        if(!Bypass)return;
+        // A capped game may never reach 60. Uncapped rendering can saturate
+        // the GPU even after the expensive scene has ended.
+        bool spare=eligible&&ms is >=800 and <=1600&&missed<=outputs/25&&
+            (outputs*1000>=ms*48||(gpu is >=0 and <90&&outputs*1000>=ms*26));
+        cool=spare&&now>=probeAt?cool+1:0;
+        if(cool<3)return;
+        Hold();
+        resumedAt=now;
+        Bypass=false;
+    }
+}
+
 // The native watchdog detects no progress. A compositor can also advance at
 // a trickle while almost every source frame is rejected by the worker.
 internal enum CongestionAction { None, Drain, Rebuild, Original }

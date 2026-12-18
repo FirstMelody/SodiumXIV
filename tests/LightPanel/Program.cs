@@ -12,6 +12,14 @@ void Tick(int count,bool active=true){
 }
 void Check(bool ok,string name){if(!ok)throw new Exception(name);}
 Check(budget.Shadow(4096)==4096&&budget.Characters(0)==0&&!budget.HalfRate(false),"native pass through");
+budget.Protect(2,false);
+Check(budget.Level==0,"native opt-out");
+budget.Protect(1,true);
+Check(budget.Level==2&&budget.Shadow(4096)==4096&&budget.Characters(0)==5,"native relief without shadow reallocations");
+budget.Protect(2,true);
+Check(budget.Level==4&&budget.Mode==LightBudget.Original,"sustained relief");
+budget.Protect(0,true);
+Check(budget.Level==0,"restore native quality");
 budget.Configure(LightBudget.Balanced,50,now);
 Check(budget.Shadow(4096)==2048&&budget.Characters(0)==6&&budget.Characters(2)==2&&
     budget.ShadowSamples(4)==4&&budget.ShadowSamples(3)==2&&budget.HalfRate(false),"quality ceilings");
@@ -46,6 +54,16 @@ Tick(40);
 Check(budget.Level==1,"recovery");
 ms=float.NaN;Tick(5);
 Check(!budget.Sampling&&budget.Level==1,"stale timing");
+budget.Protect(1,true);
+ms=39;gpu=99;Tick(18);
+Check(budget.Level==4,"lighting can still adapt under sustained queue relief");
+ms=12;gpu=55;Tick(30);
+Check(budget.Level==4,"queue protection vetoes premature upgrades");
+budget.Protect(0,true);
+Tick(12);
+Check(budget.Level==3,"one step after the queue stabilizes");
+Tick(30);
+Check(budget.Level==1,"lighting resumes its previous target");
 budget.Configure(0,50,now);
 Check(budget.Level==0&&budget.ShadowSamples(3)==3&&budget.Shadow(4096)==4096&&budget.Below(true,2),"restore native");
 Console.WriteLine("PASS native, balanced, performance, pressure, hysteresis, inactive game and restoration");
@@ -80,7 +98,7 @@ var assembly=AssemblyLoadContext.Default.LoadFromStream(stream);
 if(args.Length==3)HookCheck.Run(assembly,lib,args[2]);
 var panel=assembly.GetType("Lightwarden.Plugin",true)!;
 var create=panel.GetMethod("CreatePanel")!.GetParameters();
-Check(create.Length==8&&create[7].ParameterType==typeof(Action<string>),"embedded performance reporting contract");
+Check(create.Length==9&&create[7].ParameterType==typeof(Action<string>)&&create[8].ParameterType==typeof(Func<int>),"embedded performance reporting contract");
 var zh=assembly.GetType("Lightwarden.Zh",true)!;
 const BindingFlags flags=BindingFlags.Static|BindingFlags.NonPublic;
 {

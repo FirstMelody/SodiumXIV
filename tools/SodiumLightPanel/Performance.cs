@@ -9,6 +9,8 @@ public sealed partial class Plugin
 {
     private readonly LightBudget sodiumBudget=new();
     private Func<(float Ms,int Load)>? readPerformance;
+    private Func<int>? readRelief;
+    private bool protectOriginal=true;
     private bool PanelTiming=>PanelRequest!=null&&window.IsOpen&&LwOn&&!SweepRunning;
     private string performanceError="";
     private static readonly string[] PerformanceModes=["原生","均衡","性能","自适应"];
@@ -18,7 +20,7 @@ public sealed partial class Plugin
         "皮肤与树叶透光","发丝边缘","灯光阴影","镜头光晕","","环境光","水面镜像",
         "雨天湿润表面","水面涟漪","雾效"];
     private static string PerformanceFile=>Path.Combine(PanelDirectory,"performance.json");
-    private sealed record Options(int Mode,int Target);
+    private sealed record Options(int Mode,int Target,bool? ProtectOriginal=null);
 
     private Action<string>? reportPerformance;
     private string shadowInfo="";
@@ -42,12 +44,16 @@ public sealed partial class Plugin
         var timing=b.Sampling?$" · 切换时 {b.FrameMs:F1} ms · GPU {b.Load}%":"";
         reportPerformance?.Invoke($"性能模式 {PerformanceModes[b.Mode]}{target} · 档位 {BudgetNames[b.Level]}{timing} · GPose {b.InPose}{shadowInfo}");
     }
-    private void InitPerformance(Func<(float Ms,int Load)> read,Action<string> report){
+    private void InitPerformance(Func<(float Ms,int Load)> read,Action<string> report,bool existing){
         readPerformance=read;
         reportPerformance=report;
         try{
             var prefs=File.Exists(PerformanceFile)?JsonConvert.DeserializeObject<Options>(File.ReadAllText(PerformanceFile)):null;
-            if(prefs!=null)sodiumBudget.Configure(prefs.Mode,prefs.Target,Environment.TickCount64);
+            protectOriginal=prefs?.ProtectOriginal??true;
+            // Older installations may have used Original without ever opening
+            // the performance selector. Keep that choice across upgrades.
+            if(prefs==null&&!existing){SetPerformance(LightBudget.Adaptive,50);return;}
+            sodiumBudget.Configure(prefs?.Mode??LightBudget.Original,prefs?.Target??50,Environment.TickCount64);
         }catch(Exception ex){performanceError="性能设置读取失败，已使用原生模式 · "+ex.Message;}
         ReportPerformance();
     }
@@ -59,7 +65,7 @@ public sealed partial class Plugin
             var path=PerformanceFile;
             var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
             try{
-                File.WriteAllText(temp,JsonConvert.SerializeObject(new Options(sodiumBudget.Mode,sodiumBudget.Target)));
+                File.WriteAllText(temp,JsonConvert.SerializeObject(new Options(sodiumBudget.Mode,sodiumBudget.Target,protectOriginal)));
                 File.Move(temp,path,true);
             }finally{if(File.Exists(temp))File.Delete(temp);}
             performanceError="";
@@ -71,8 +77,9 @@ public sealed partial class Plugin
         bool pose=sodiumBudget.InPose;
         bool scene=sodiumBudget.Scene(state,now);
         if(readPerformance==null)return;
-        sodiumBudget.Update(now,LwOn&&scene&&!fadeHeld&&!SweepRunning,
-            window.IsOpen,readPerformance);
+        bool active=LwOn&&scene&&!fadeHeld&&!SweepRunning;
+        sodiumBudget.Protect(active?readRelief?.Invoke()??0:0,protectOriginal);
+        sodiumBudget.Update(now,active,window.IsOpen,readPerformance);
         if(pose!=sodiumBudget.InPose){
             nextShadowRead=0;
             shadowInfo="";
@@ -93,6 +100,8 @@ public sealed partial class Plugin
                     SetPerformance(i,b.Target);
                 if(active)ImGui.PopStyleColor();
             }
+            if(b.Mode==LightBudget.Original&&ImGui.Checkbox("允许过载时降低光照质量",ref protectOriginal))
+                SetPerformance(b.Mode,b.Target);
             if(b.Mode==LightBudget.Adaptive){
                 ImGui.SetNextItemWidth(ImGui.GetFontSize()*5);
                 if(ImGui.BeginCombo("目标原始帧率##lwRaw",b.Target.ToString())){

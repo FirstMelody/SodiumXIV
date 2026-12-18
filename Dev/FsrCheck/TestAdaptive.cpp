@@ -36,6 +36,16 @@ int main(){
     };
     assert(feed(300,29)==2);
     assert(feed(210,60)==4);
+    a.elapsed=0;a.samples=a.missed=0;
+    assert(feed(10,60,10)==4); // one late frame
+    assert(feed(3,60,1)==3); // repeated rejections before 500 ms
+    a.resume();
+    assert(feed(90,60)==2);
+    assert(feed(150,60)==2); // preserve the congestion retry delay
+    assert(feed(300,60)==4);
+    assert(a.choose(4,4,16,0)==4);
+    a.resume();
+    assert(a.choose(4,4,16,4)==4); // manual selection survives a pause
     a={};
     assert(feed(300,60)==4);
     // Redistribute the two log windows evenly. No per-frame trace was recorded.

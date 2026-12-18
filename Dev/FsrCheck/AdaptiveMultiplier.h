@@ -6,6 +6,13 @@
 struct AdaptiveMultiplier {
     unsigned policy{}, level=2, samples{}, missed{};
     float elapsed{}, hold{}, mean{}, retry{};
+    void resume(){
+        if(!(policy>>8))return;
+        level=2;
+        elapsed=mean=0;
+        samples=missed=0;
+        hold=std::max(hold,2000.f);
+    }
     unsigned choose(unsigned request,unsigned maximum,float dt,unsigned busy){
         if(policy!=request || dt>500){
             *this={};
@@ -20,7 +27,11 @@ struct AdaptiveMultiplier {
         missed+=busy;
         ++samples;
         hold=std::max(0.f,hold-dt);
-        if(elapsed<500)return level;
+        // Let expensive multipliers yield first. A single slow capture never
+        // shortens the normal 500 ms window, and promotions still use it.
+        const bool burst=level>2 && elapsed>=200 && samples>=4 &&
+                         missed>=3 && missed*5>=samples+missed;
+        if(elapsed<500&&!burst)return level;
         const float fps=1000.f*(samples+missed)/elapsed;
         const bool congested=missed>=2 && missed*10>=samples+missed;
         mean=mean ? .4f*mean+.6f*fps : fps;

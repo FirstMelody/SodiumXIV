@@ -1,0 +1,74 @@
+namespace FramePerfect;
+
+// Applies only to the game's spatial input path. The RTX DLSS input path
+// already drives its own feature creation, range and sharpness.
+internal readonly record struct XeScale(int Mode,float Percent,bool Locked,float Sharpness)
+{
+    internal const int Custom=8;
+    internal static readonly XeScale Default=new(0,66.7f,true,0);
+    internal static XeScale From(int mode,float percent,bool locked,float sharpness)=>new(
+        mode is >=0 and <=Custom?mode:0,
+        float.IsFinite(percent)?Math.Clamp(percent,100f/3,100):Default.Percent,
+        locked,float.IsFinite(sharpness)?Math.Clamp(sharpness,0,1):0);
+    internal float Ratio=>Mode switch{
+        1=>1,2=>1/1.3f,3=>1/1.5f,4=>1/1.7f,5=>.5f,6=>1/2.3f,7=>1/3f,Custom=>Percent/100f,_=>0
+    };
+    internal int Quality{
+        get{
+            if(Mode==0)return 0;
+            if(Locked&&Mode!=Custom)return 107-Mode;
+            // The spatial controller can go down to 2/3 of its maximum.
+            // Pick one SDK range for that whole interval, never rebuild per frame.
+            float minimum=Locked?Ratio:Ratio*(2f/3);
+            return minimum>=1?106:minimum>=1/1.3f?105:minimum>=1/1.5f?104:
+                minimum>=1/1.7f?103:minimum>=.5f?102:minimum>=1/2.3f?101:100;
+        }
+    }
+    internal static bool SceneSize(uint outputW,uint outputH,ushort appliedH,float scale,ref uint w,ref uint h){
+        if(w==outputW&&h==outputH){
+            if(appliedH>=72&&appliedH<h){
+                // Some clients report the output allocation even for scaled
+                // rendering. The bridge still checks the exact scene SRV.
+                w=(uint)((ulong)outputW*appliedH/outputH);
+                h=appliedH;
+            }else if(scale<.999f)return false;
+        }
+        return w>=128&&h>=72&&w<=outputW&&h<=outputH&&w*3+2>=outputW&&h*3+2>=outputH;
+    }
+}
+
+// Remember only values we actually override. Changes from the game settings
+// menu while active become the new restore point, including dynamic scaling.
+internal sealed class XeScaleOverride
+{
+    private nint owner;
+    private float saved,last;
+    private byte savedDynamic,lastDynamic;
+    private long retry;
+    internal bool Active=>owner!=0;
+    internal bool Update(nint address,ref float scale,ref byte dynamicFlag,XeScale options,long now){
+        if(owner!=address){owner=0;retry=0;}
+        if(address==0)return false;
+        if(options.Mode==0){
+            if(!Active)return false;
+            owner=0;retry=0;
+            bool restoreScale=scale==last&&scale!=saved;
+            bool restoreDynamic=dynamicFlag==lastDynamic&&dynamicFlag!=savedDynamic;
+            if(restoreScale)scale=saved;
+            if(restoreDynamic)dynamicFlag=savedDynamic;
+            return restoreScale||restoreDynamic;
+        }
+        if(!float.IsFinite(scale)||scale<=0||scale>1.01f)return false;
+        var requested=options.Ratio;
+        byte dynamic=options.Locked?(byte)0:(byte)1;
+        if(Active&&last==requested&&lastDynamic==dynamic&&now<retry)return false;
+        if(!Active||scale!=last)saved=scale;
+        if(!Active||dynamicFlag!=lastDynamic)savedDynamic=dynamicFlag;
+        owner=address;
+        last=requested;lastDynamic=dynamic;
+        if(scale==requested&&dynamicFlag==dynamic)return false;
+        scale=requested;dynamicFlag=dynamic;
+        retry=now+3000;
+        return true;
+    }
+}

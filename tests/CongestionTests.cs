@@ -2,7 +2,80 @@ namespace FramePerfect;
 
 internal static class CongestionTests
 {
+    private static void CheckFrameBudget(){
+        var budget=new FrameBudget();
+        if(FrameBudget.ScaleHint(1440,864,864,864,720,1440)!=792||
+            FrameBudget.ScaleHint(1440,864,864,864,844,1440)!=846||
+            FrameBudget.ScaleHint(1440,864,864,864,864,864)!=0||
+            FrameBudget.ScaleHint(1440,864,864,846,720,1440)!=0||
+            FrameBudget.ScaleHint(1440,864,900,900,720,1440)!=0||
+            FrameBudget.ScaleHint(1440,864,864,864,720,2160)!=0)
+            throw new Exception("dynamic range, pending step, locked or stale dimensions");
+        // 0.16.11 GPose, CUDA XeFG x2. Present is fast throughout the deficit.
+        (int ms,int input,int real,int fps,int busy,double reuse)[] pose=[
+            (1000,16,11,22,4,99.63),(1014,19,13,26,7,90.07),(1012,19,13,26,6,86.41),
+            (1035,19,12,23,6,91.13),(1017,20,14,28,7,95.96),(1032,19,12,23,6,96.15),
+            (1036,20,14,27,7,96.46),(1015,19,12,24,6,96.94),(1017,20,14,28,7,94.65)];
+        long t=10000;
+        int steps=0;
+        void Replay(){
+            foreach(var w in pose){
+                t+=w.ms;
+                budget.Observe(t,w.ms,true,w.input,w.real,(long)Math.Round(w.fps*w.ms/1000d),
+                    w.busy,w.busy,99,w.reuse);
+                if(budget.ScaleRequested)steps++;
+                if(budget.Bypass)break;
+            }
+        }
+        void Window(bool eligible=true,int gpu=99,int busy=7,int outputs=26,double reuse=96)=>
+            budget.Observe(t+=1000,1000,eligible,20,13,outputs,busy,7,gpu,reuse);
+        void Plain(int fps,int gpu,bool eligible=true)=>budget.ObservePlain(t+=1000,1000,eligible,fps,0,gpu);
+        Window();
+        if(budget.Level!=0||budget.Bypass)throw new Exception("single spike");
+        Window(false);
+        for(int i=0;i<10;i++){
+            Window(gpu:-1);Window(gpu:75);Window(busy:1);Window(outputs:39);Window(reuse:15);
+        }
+        if(budget.Level!=0||budget.Bypass)throw new Exception("load without correlated evidence");
+        for(int i=0;i<8;i++)budget.Observe(t+=1000,1000,true,20,13,26,7,7,99,96,adaptiveAboveFloor:true);
+        if(budget.Level!=0||budget.Bypass)throw new Exception("multiplier must back off first");
+        Window();Window();
+        if(budget.Level!=1||budget.Bypass)throw new Exception("lighting first");
+        Window(false);
+        if(budget.Level!=1||budget.Bypass)throw new Exception("hold quality across guarded frames");
+        Replay();
+        if(!budget.Bypass||budget.Level<2||steps!=1)throw new Exception("pose deficit masked by generated frames");
+        if(budget.InferenceWidth(0,1920,false,16000)!=0||budget.InferenceWidth(0,1920,true,1500)!=0||
+            budget.InferenceWidth(0,1920,true,9000)!=1280||budget.InferenceWidth(960,1920,true,1200)!=960||
+            budget.InferenceWidth(0,1920,true,1200)!=1280||budget.InferenceWidth(0,1920,false,9000)!=0)
+            throw new Exception("NR opt-in, hysteresis or VRAM priority");
+        for(int i=0;i<20;i++)Plain(21,99);
+        Plain(60,60);Plain(60,60);Plain(60,60,false);Plain(60,60);
+        if(!budget.Bypass)throw new Exception("unsafe early probe");
+        Plain(60,60);Plain(60,60);
+        if(budget.Bypass||budget.Level==0)throw new Exception("resume before restoring quality");
+        Replay();
+        if(!budget.Bypass)throw new Exception("failed probe");
+        for(int i=0;i<6;i++)Plain(60,60);
+        if(!budget.Bypass)throw new Exception("probe oscillation");
+        for(int i=0;i<30;i++)Plain(60,60);
+        for(int i=0;i<40;i++)budget.Observe(t+=1000,1000,true,60,60,120,0,0,70,10);
+        if(budget.Bypass||budget.Level!=0)throw new Exception("restore quality");
+        for(int i=0;i<12;i++)budget.Record(t+=20,i==2);
+        if(budget.Limit(t,0)!=0)throw new Exception("single rejection limited source");
+        for(int i=0;i<14;i++)budget.Record(t+=20,i%3==0);
+        if(budget.Limit(t,0) is <24 or >40||budget.Limit(t,22)!=22||budget.Limit(t+1200,0)!=0)
+            throw new Exception("short queue pressure or manual limit");
+        budget.Hold();
+        if(budget.Limit(t,0)!=0)throw new Exception("stale cap across focus");
+        Replay();budget.Reset();
+        if(budget.Bypass||budget.Level!=0||budget.Limit(t,0)!=0)throw new Exception("mode change");
+        for(int i=0;i<15;i++)budget.Observe(t+=1000,1000,true,20,13,26,7,7,99,96,canBypass:false);
+        if(budget.Bypass||budget.Level!=2)throw new Exception("official proxy must not pause and reuse");
+        Console.WriteLine("PASS: GPU budget, queue bursts, GPose deficit, guarded windows and probe backoff");
+    }
     internal static void Run(){
+        CheckFrameBudget();
         ReplayFsr();
         CheckOriginalThroughput();
         CheckFocusAndUi();

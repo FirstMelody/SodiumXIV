@@ -1465,6 +1465,7 @@ struct Engine {
         CHECK(alloc->Reset());CHECK(cmd->Reset(alloc.Get(),nullptr));
         // Change modes only on the worker, at the boundary of a complete frame.
         // Keep the same HWND, proxy swap chain, device and queue throughout.
+        if(plainOutput&&!plain)adaptive.resume();
 #ifdef SODIUM_DLSSG
         if(useNv){
             // A missing HUD-less pair must never interpolate the game's interface.

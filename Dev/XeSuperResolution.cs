@@ -10,7 +10,10 @@ internal sealed unsafe partial class FrameGeneration
     private const string IntelHash=RuntimeManager.XeHash;
     private delegate* unmanaged<void*,DXGI_ADAPTER_DESC*,int> adapterInfo;
     private delegate* unmanaged<nint*,char*,void*,void*,void*,void*,uint,uint,float,float,float,float,int,int> applyXe;
-    private delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int> spatial;
+    private delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,int> spatial;
+    private readonly XeScaleOverride spatialOverride=new();
+    private XeScale spatialOptions=XeScale.Default;
+    internal volatile string XeDimensions="";
     private delegate* unmanaged<nint,void> closeXe;
     private nint xeModule,xeSession,adapterSource;
     private string xePath="";
@@ -85,7 +88,7 @@ internal sealed unsafe partial class FrameGeneration
     private void BindXe(){
         adapterInfo=(delegate* unmanaged<void*,DXGI_ADAPTER_DESC*,int>)NativeLibrary.GetExport(xeModule,"adapterInfo");
         applyXe=(delegate* unmanaged<nint*,char*,void*,void*,void*,void*,uint,uint,float,float,float,float,int,int>)NativeLibrary.GetExport(xeModule,"applyXe");
-        spatial=(delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int>)NativeLibrary.GetExport(xeModule,"replaceSpatial");
+        spatial=(delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,int>)NativeLibrary.GetExport(xeModule,"replaceSpatialV2");
         closeXe=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(xeModule,"closeXe");
     }
     private void ReleaseXe(){
@@ -115,7 +118,18 @@ internal sealed unsafe partial class FrameGeneration
         routedDlss=true;
         resetInput=true;
     }
+    private void ApplySpatialScale(GraphicsConfig* cfg,Device* dev,XeScale options,long now){
+        if(cfg==null||dev==null)return;
+        if(spatialOverride.Update((nint)cfg,ref cfg->GraphicsRezoScale,ref cfg->DynamicRezoEnable,options,now)){
+            dev->RequestResolutionChange=1;
+            log($"XeSS · 渲染比例 {cfg->GraphicsRezoScale:P1} · 动态 {cfg->DynamicRezoEnable}");
+        }
+    }
+    private void RestoreSpatialScale(){
+        if(spatialOverride.Active)ApplySpatialScale(GraphicsConfig.Instance(),Device.Instance(),XeScale.Default,0);
+    }
     private void DisposeXe(){
+        RestoreSpatialScale();
         if(routedDlss)RestoreRoute();
         UseXe=false;
         ReleaseXe();
@@ -125,7 +139,7 @@ internal sealed unsafe partial class FrameGeneration
         UseXe=false;xeUnavailable=true;
         XeStatus="XeSS 未接管 · "+error;log(XeStatus);
     }
-    internal void UpdateXe(bool manual,bool hooksOk){
+    internal void UpdateXe(bool manual,bool hooksOk,XeScale spatialSettings){
         if(disposed)return;
         if(Interlocked.Exchange(ref retryPending,0)!=0){
             // A UI request must not clear the path underneath an in-flight render callback.
@@ -136,7 +150,11 @@ internal sealed unsafe partial class FrameGeneration
         }
         // Unified output owns the foreground watchdog. A stale XeSS timestamp
         // while the game is minimized must not cancel a running session.
-        if(xeUnavailable)return;
+        if(xeUnavailable){
+            RestoreSpatialScale();
+            if(xeSession!=0)lock(gate)ReleaseXe();
+            return;
+        }
         var dev=Device.Instance();
         if(dev==null||dev->SwapChain==null||dev->SwapChain->DXGISwapChain==null)return;
         var sc=dev->SwapChain->DXGISwapChain;
@@ -194,7 +212,10 @@ internal sealed unsafe partial class FrameGeneration
                 log($"超分路由 · {reason} · 通道 {currentChannel} · RTX={Rtx}");
             }
             bool want=ChooseXe(manual,Rtx);
+            bool spatialRoute=want&&!Rtx&&currentChannel==1;
+            if(!spatialRoute)RestoreSpatialScale();
             if(want&&!Runtimes.XeSr.Installed){
+                RestoreSpatialScale();
                 XeStatus="需要安装 XeSS 超分，请前往「运行库与状态」";
                 return;
             }
@@ -207,13 +228,21 @@ internal sealed unsafe partial class FrameGeneration
                 if(!verifiedRuntime.IsCompleted){XeStatus="正在校验 Intel XeSS";return;}
                 xePath=verifiedRuntime.GetAwaiter().GetResult();
             }
-            if(want!=UseXe){
+            var next=spatialRoute?spatialSettings:XeScale.Default;
+            if(want!=UseXe||spatialOptions!=next){
                 lock(gate){
-                    ReleaseXe();
-                    UseXe=want;XeStatus=want?"等待超分输入":"使用 DLSS";
-                    log("超分 · "+XeStatus);
+                    if(want!=UseXe||spatialOptions.Ratio!=next.Ratio||spatialOptions.Quality!=next.Quality||
+                        spatialOptions.Locked!=next.Locked){
+                        ReleaseXe();
+                        resetInput=true;
+                        XeStatus=want?"等待超分输入":"使用 DLSS";
+                        log("超分 · "+XeStatus);
+                    }
+                    spatialOptions=next;
+                    UseXe=want;
                 }
             }
+            if(spatialRoute)ApplySpatialScale(graphics,dev,next,now);
             if(UseXe&&xeCode==0&&Environment.TickCount64-lastXe>750){
                 xeCode=int.MinValue;
                 XeStatus="等待新的场景帧";
@@ -237,6 +266,7 @@ internal sealed unsafe partial class FrameGeneration
         if(code!=xeCode||seenSpatial!=fromSpatial||code==0&&
             (w!=lastInputWidth||h!=lastInputHeight||outWidth!=lastOutputWidth||outHeight!=lastOutputHeight)){
             lastInputWidth=w;lastInputHeight=h;lastOutputWidth=outWidth;lastOutputHeight=outHeight;
+            XeDimensions=code==0?$"{w}×{h} → {outWidth}×{outHeight}":"";
             seenSpatial=fromSpatial;
             xeCode=code;
             XeStatus=code switch{
@@ -244,6 +274,7 @@ internal sealed unsafe partial class FrameGeneration
                 1=>"XeSS 正在初始化，暂用游戏画面",
                 2=>"XeSS 队列繁忙，暂用游戏画面",
                 3=>"未匹配缩放前的场景纹理，保留游戏画面",
+                4=>$"等待游戏调整尺寸 · 当前 {w}×{h}",
                 -1001=>"该显卡不支持 XeSS",
                 -1002=>"驱动不支持 XeSS",
                 _=>$"XeSS 未接管 · 错误 {code}"
@@ -293,16 +324,25 @@ internal sealed unsafe partial class FrameGeneration
         lock(gate){
             if(disposed||!UseXe)return;
             uint w=rt->Resolution_Width,h=rt->Resolution_Height;
-            if(w==dev->Width&&h==dev->Height&&(cfg->GraphicsRezoScale<.999f||rt->RenderHeight<h)){
+            // 0x700 is the applied height, 0x702 is the *next* requested height.
+            ushort applied=*(ushort*)((byte*)rt+0x700);
+            if(!XeScale.SceneSize(dev->Width,dev->Height,applied,cfg->GraphicsRezoScale,ref w,ref h)){
                 ReportXe(3,w,h,true);return;
+            }
+            if(spatialOptions is {Mode:>0,Locked:true}&&
+                Math.Abs(h-dev->Height*spatialOptions.Ratio)>3){
+                ReportXe(4,w,h,true);return;
             }
             processed=true;
             var reset=Environment.TickCount64-lastXe>100?1:0;
             fixed(nint* sessionPtr=&xeSession)fixed(char* file=xePath){
-                if(xeCode!=0)DescribeXe(target->D3D11Texture2D);
+                if(xeCode!=0||outWidth!=dev->Width||outHeight!=dev->Height)DescribeXe(target->D3D11Texture2D);
                 int rc=spatial(sessionPtr,file,rt->DepthStencil->D3D11Texture2D,rt->Velocity->D3D11Texture2D,
-                    target->D3D11Texture2D,w,h,reset);
-                if(!ReportXe(rc,w,h,true))return;
+                    target->D3D11Texture2D,w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness);
+                if(!ReportXe(rc,w,h,true)){
+                    if(rc<0){UseXe=false;xeUnavailable=true;}
+                    return;
+                }
             }
             Capture(w,h,0,0,w,h,(byte)reset);
             sceneBound=hudProbe.Color=true;

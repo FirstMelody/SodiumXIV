@@ -1,10 +1,10 @@
-param([string]$PreviousPackage)
+param([string]$PreviousPackage,[string]$PackagePath="$PSScriptRoot/../bin/Release/SodiumXIV")
 $ErrorActionPreference='Stop'
 $lib=if($env:DALAMUD_LIB_PATH){$env:DALAMUD_LIB_PATH}else{Join-Path $env:APPDATA 'XIVLauncherCN\addon\Hooks\dev'}
 foreach($name in 'TerraFX.Interop.Windows','Dalamud.Bindings.ImGui','FFXIVClientStructs','Dalamud'){
     [void][Reflection.Assembly]::LoadFrom("$lib\$name.dll")
 }
-$package=(Resolve-Path "$PSScriptRoot/../bin/Release/SodiumXIV").Path
+$package=(Resolve-Path -LiteralPath $PackagePath).Path
 if($PreviousPackage){
     $PreviousPackage=(Resolve-Path -LiteralPath $PreviousPackage).Path
     if((Get-Content -LiteralPath "$PreviousPackage/FSR/bridge.sha256" -Raw).Trim() -eq

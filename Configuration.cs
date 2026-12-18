@@ -62,6 +62,10 @@ public sealed class Configuration : IPluginConfiguration
 
     public bool Enabled { get; set; } = true;
     public bool ForceXeSS { get; set; }
+    public int XeSpatialMode { get; set; }
+    public float XeSpatialPercent { get; set; } = 66.7f;
+    public bool XeSpatialLock { get; set; } = true;
+    public float XeSpatialSharpness { get; set; }
 
     public DlssMode Mode { get; set; } = DlssMode.Balanced;
 
@@ -110,6 +114,8 @@ public sealed class Configuration : IPluginConfiguration
     public int FsrUi { get; set; } = -1; // Migrate the old shared ProtectHud switch on first read.
     public FrameCadence Cadence { get; set; } = FrameCadence.Balanced;
     public bool BalanceFsrQueue { get; set; } = true;
+    public bool AllowNrRelief { get; set; }
+    public bool AllowDynamicRelief { get; set; }
     public bool StopSlowGeneration { get; set; }
     public bool FollowRefresh { get; set; }
     public bool AdaptiveOutput { get; set; }

@@ -282,7 +282,12 @@ public sealed partial class Plugin
             bool fsrFlip=draft.Flip&&!draft.Streamline&&!draft.Intel;
             if(draft.Flip){
                 Switch("GPU 过载保护",ref draft.BalanceQueue);
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("GPU 满载或队列拥堵时暂时限制原始帧率。");
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("队列忙时限速，持续过载时暂停补帧，负载回落后自动恢复。");
+                if(draft.BalanceQueue&&gen.Rtx)Switch("允许降低 NR 推理分辨率",ref draft.AllowNrRelief);
+                if(draft.BalanceQueue&&gen.Rtx&&!quality.LockResolution){
+                    Switch("允许降低 DLSS 动态分辨率",ref draft.AllowDynamicRelief);
+                    if(ImGui.IsItemHovered())ImGui.SetTooltip("在游戏动态范围内降低一次，后续由游戏调节。");
+                }
             }
             if(fsrFlip){
                 Row("UI 处理");

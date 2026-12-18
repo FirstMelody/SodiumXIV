@@ -516,6 +516,25 @@ internal sealed unsafe class DlssController : IDisposable
 
     // ------------------------------------------------------------------ framework tick
 
+    internal void RelieveDynamicResolution()
+    {
+        if(!HooksOk||!config.Enabled||config.LockResolution||config.Mode==DlssMode.GameDefault||
+           pendingApply||verifyApplyAt.HasValue||forceRecreate||!FrameGeneration.GameForeground())return;
+        var cfg=(byte*)GraphicsConfig.Instance();
+        var rtm=(byte*)RenderTargetManager.Instance();
+        var device=(byte*)Device.Instance();
+        var live=Status;
+        if(cfg==null||cfg[CfgUpscaleType]!=2||cfg[CfgDynActive]!=1||rtm==null||device==null||
+           device[DevRequestResolutionChange]!=0||live.EvalsPerSecond<=0||live.OutputH!=*(uint*)(device+DevHeight))return;
+        ushort applied=*(ushort*)(rtm+RtmAppliedH);
+        ushort hint=FrameBudget.ScaleHint(live.OutputH,live.RenderH,applied,*(ushort*)(rtm+RtmTargetH),
+            *(ushort*)(rtm+RtmMinH),*(ushort*)(rtm+RtmMaxH));
+        if(hint==0)return;
+        // Leave the mode, min/max, GPose and all user settings untouched.
+        if(Interlocked.CompareExchange(ref *(ushort*)(rtm+RtmTargetH),hint,applied)==applied)
+            log.Info($"GPU pressure: DLSS dynamic target {applied} -> {hint}");
+    }
+
     public void Update(bool gpose)
     {
         if (!this.HooksOk) return;

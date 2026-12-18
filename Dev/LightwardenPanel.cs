@@ -103,7 +103,8 @@ public sealed partial class Plugin
                 panelAssembly=AssemblyLoadContext.GetLoadContext(host)!.LoadFromStream(stream);
             }
             var create=panelAssembly.GetType("Lightwarden.Plugin",true)!.GetMethod("CreatePanel",BindingFlags.Static|BindingFlags.Public)!;
-            object?[] args=[pi,(Action)OpenLighting,null,null,(Func<(float,int)>)LightPerformanceSample,shared,null,(Action<string>)ReportLightBudget];
+            object?[] args=[pi,(Action)OpenLighting,null,null,(Func<(float,int)>)LightPerformanceSample,shared,null,
+                (Action<string>)ReportLightBudget,(Func<int>)(()=>fg?.Relief??0)];
             fullPanel=(IDisposable)create.Invoke(null,args)!;
             panelDraw=(Action<bool>)args[2]!;
             panelEnabled=(Func<bool>)args[3]!;

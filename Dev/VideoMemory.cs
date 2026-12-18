@@ -56,15 +56,15 @@ internal sealed unsafe partial class FrameGeneration
     }
 
     // Run at framework boundaries, never inside a DLSS callback or GPU wait.
-    internal void CheckBudget(StandaloneBridge? bridge,uint target){
+    internal void CheckBudget(StandaloneBridge? bridge,uint target,bool allowNrRelief,uint modelUs){
         long now=Environment.TickCount64;
         if(now<nextBudget&&Volatile.Read(ref budgetFault)==0)return;
         if(!Monitor.TryEnter(gate))return;
         try{
-            if(!disposed)UpdateBudget(now,bridge,target);
+            if(!disposed)UpdateBudget(now,bridge,target,allowNrRelief,modelUs);
         }finally{Monitor.Exit(gate);}
     }
-    private void UpdateBudget(long now,StandaloneBridge? bridge,uint target){
+    private void UpdateBudget(long now,StandaloneBridge? bridge,uint target,bool allowNrRelief,uint modelUs){
         bool fault=Interlocked.Exchange(ref budgetFault,0)!=0;
         nextBudget=now+1000;
         if(!fault&&bridge==null&&NrPresent==null&&limitedBridge==null&&!Combined&&!Enabled&&!Changing&&
@@ -74,7 +74,8 @@ internal sealed unsafe partial class FrameGeneration
         var info=ReadBudget();
         budget.Observe(now,info.CurrentUsage,info.Budget,DlssActive);
         if(fault)budget.Exhausted(now);
-        uint width=bridge==null?0:budget.Width(target);
+        uint width=frameBudget.InferenceWidth(bridge==null?0:budget.Width(target),target,
+            bridge!=null&&allowNrRelief&&Combined&&InWorld,modelUs);
         if(bridge!=limitedBridge||budgetWidth!=width){
             if(bridge!=limitedBridge&&budgetWidth!=0)limitedBridge?.SetBudgetWidth(0);
             limitedBridge=bridge;

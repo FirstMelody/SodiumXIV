@@ -24,6 +24,8 @@ public sealed partial class Plugin
     private bool fixedScale=true,applyQuality,antiLag2,earlyWait;
     private int mvScale,mode,preset,reflexMode,superResolution;
     private float scale=66.7f,sharp;
+    private XeScale xeDraft=XeScale.Default;
+    private XeScale SavedXe=>XeScale.From(quality.XeSpatialMode,quality.XeSpatialPercent,quality.XeSpatialLock,quality.XeSpatialSharpness);
     private string qualityInfo="", inputInfo="";
     private string qualityDir="";
     private long nextQualityInit;
@@ -46,6 +48,7 @@ public sealed partial class Plugin
             earlyWait=quality.EarlyFrameWait;
             reflexMode=Math.Clamp((int)quality.Reflex,0,2);
             superResolution=quality.ForceXeSS?1:0;
+            xeDraft=SavedXe;
             quality.Mode=Modes[mode];
             quality.Preset=Presets[preset];
             quality.Reflex=(ReflexMode)reflexMode;
@@ -129,6 +132,11 @@ public sealed partial class Plugin
                 quality.Mode=Modes[mode];quality.Preset=Presets[preset];quality.LockResolution=fixedScale;
                 quality.CustomScalePercent=scale;
                 if(!applyNrDlss){
+                    if(fg is {Rtx:false,NeedsXeAttention:true}&&xeDraft!=SavedXe)fg.RetryXe();
+                    quality.XeSpatialMode=xeDraft.Mode;
+                    quality.XeSpatialPercent=xeDraft.Percent;
+                    quality.XeSpatialLock=xeDraft.Locked;
+                    quality.XeSpatialSharpness=xeDraft.Sharpness;
                     quality.Sharpness=sharp/100f;
                     quality.AntiLag2=antiLag2;
                     quality.EarlyFrameWait=earlyWait;
@@ -145,14 +153,16 @@ public sealed partial class Plugin
                 if(dlss?.HooksOk==true) dlss.OnSettingsChanged(rebuild);
                 qualityInfo="已保存";
             }
-            fg?.UpdateXe(!NrOwnsDlss() && quality.ForceXeSS,dlss?.HooksOk==true);
+            fg?.UpdateXe(!NrOwnsDlss() && quality.ForceXeSS,dlss?.HooksOk==true,SavedXe);
             // Pre-SR TargetW is the dynamic render width. Anchor limits to
             // display pixels so a varying render scale cannot churn NR buffers.
-            fg?.CheckBudget(nrRouted?standalone:null,dlss?.Status.OutputW??0);
+            fg?.CheckBudget(nrRouted?standalone:null,dlss?.Status.OutputW??0,quality.AllowNrRelief,snapshot.ModelUs);
             fg?.CheckDisplay(quality,trial.Owned);
             fg?.AutoFlip(quality,trial.Owned);
             fg?.OutputTick();
             dlss?.Update(pose);
+            if(!pose&&fg is {RequestScaleStep:true,Combined:true,Paused:false}&&quality.AllowDynamicRelief)
+                dlss?.RelieveDynamicResolution();
             SampleDiagnostics();
             if(visible && page==2 && Environment.TickCount64>=nextInputs)
             {
@@ -199,7 +209,30 @@ public sealed partial class Plugin
             ImGui.SetNextItemWidth(-1);
             ValueSlider("##cas",ref sharp,0,100,$"{sharp:F0}%");
         }
-        else if(gen.AdapterReady)ImGui.TextWrapped(!gen.Rtx?"当前显卡使用 XeSS，渲染尺寸跟随游戏。":"此客户端无法调整 DLSS 参数。");
+        else if(gen.AdapterReady&&!gen.Rtx&&!nrPage)DrawSpatialOptions(gen);
+        else if(gen.AdapterReady)ImGui.TextWrapped("此客户端无法调整 DLSS 参数。");
+    }
+
+    private void DrawSpatialOptions(FrameGeneration gen){
+        int selected=xeDraft.Mode;
+        Choice("质量模式",["跟随游戏","XeSS AA · 100%","超高质量+ · 76.9%","超高质量 · 66.7%",
+            "质量 · 58.8%","平衡 · 50%","性能 · 43.5%","超级性能 · 33.3%","自定义"],ref selected);
+        xeDraft=xeDraft with{Mode=selected};
+        float percent=selected is 0 or XeScale.Custom?xeDraft.Percent:xeDraft.Ratio*100;
+        Row("渲染比例");
+        ImGui.SetNextItemWidth(-1);
+        if(ValueSlider("##xeScale",ref percent,100f/3,100,selected==0?"跟随游戏":$"{percent:F1}%"))
+            xeDraft=xeDraft with{Mode=XeScale.Custom,Percent=percent};
+        if(xeDraft.Mode!=0){
+            bool locked=xeDraft.Locked;
+            Row("动态分辨率");
+            if(Switch("锁定比例",ref locked))xeDraft=xeDraft with{Locked=locked};
+        }
+        Row("CAS 锐化");
+        float amount=xeDraft.Sharpness*100;
+        ImGui.SetNextItemWidth(-1);
+        if(ValueSlider("##xeCas",ref amount,0,100,$"{amount:F0}%"))xeDraft=xeDraft with{Sharpness=amount/100};
+        if(gen.XeActive){Row("实际尺寸");ImGui.TextUnformatted(gen.XeDimensions);}
     }
 
     private void DrawQuality()
@@ -241,9 +274,10 @@ public sealed partial class Plugin
         if(Primary("应用设置"))applyQuality=true;
         ImGui.SameLine();
         if(ImGui.Button("恢复默认",new System.Numerics.Vector2(Em*7,Em*1.95f))){
+            if(!gen.Rtx)xeDraft=XeScale.Default;
             earlyWait=antiLag2=true;reflexMode=(int)ReflexMode.On;superResolution=mvScale=mode=preset=0;fixedScale=true;sharp=0;scale=66.7f;applyQuality=true;
         }
-        bool dirty=mvScale!=(int)quality.MvScale||earlyWait!=quality.EarlyFrameWait||antiLag2!=quality.AntiLag2||quality.Mode!=Modes[mode]||quality.Preset!=Presets[preset]||quality.LockResolution!=fixedScale||
+        bool dirty=xeDraft!=SavedXe||mvScale!=(int)quality.MvScale||earlyWait!=quality.EarlyFrameWait||antiLag2!=quality.AntiLag2||quality.Mode!=Modes[mode]||quality.Preset!=Presets[preset]||quality.LockResolution!=fixedScale||
             quality.ForceXeSS!=(superResolution==1)||quality.Reflex!=(ReflexMode)reflexMode||
             Math.Abs(quality.Sharpness*100-sharp)>.01f||Math.Abs(quality.CustomScalePercent-scale)>.01f;
         if(dirty||qualityInfo=="已保存"){

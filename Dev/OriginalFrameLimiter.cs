@@ -114,7 +114,7 @@ internal sealed unsafe partial class FrameGeneration
         bool pacing=Combined&&!Paused&&(showing||pressure.Resuming);
         float fps=Limiter.Resolve(settings,InWorld&&(pacing||Enabled),OutputSettings.ResolveTarget(settings,OutputSettings.CachedRefreshTarget()));
         if(settings.BalanceFsrQueue&&pacing&&!PlainFrames)
-            fps=pressure.Limit(fps);
+            fps=frameBudget.Limit(Environment.TickCount64,pressure.Limit(fps));
         if(fps>0)
         {
             GetWindowThreadProcessId(GetForegroundWindow(),out uint pid);

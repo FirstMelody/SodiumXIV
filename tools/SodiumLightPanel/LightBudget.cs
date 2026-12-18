@@ -8,7 +8,11 @@ internal sealed class LightBudget
     internal const int Original=0, Balanced=1, Fast=2, Adaptive=3;
     internal int Mode { get; private set; }
     internal int Target { get; private set; }=50;
-    internal int Level { get; private set; }
+    private int baseLevel,relief;
+    internal int Level=>Math.Max(baseLevel,relief);
+    internal void Protect(int pressure,bool allowNative){
+        relief=Mode==Original&&!allowNative?0:pressure switch{1=>2,2=>4,_=>0};
+    }
     internal float FrameMs { get; private set; }
     internal int Load { get; private set; }=-1;
     internal bool Sampling { get; private set; }
@@ -44,7 +48,8 @@ internal sealed class LightBudget
     internal void Configure(int mode,int target,long now){
         Mode=mode is >=0 and <=Adaptive?mode:Original;
         Target=Math.Clamp(target,30,90);
-        Level=Mode switch{Fast=>3,Original=>0,_=>1};
+        baseLevel=Mode switch{Fast=>3,Original=>0,_=>1};
+        relief=0;
         Array.Clear(retryAt);
         Reset(now);
     }
@@ -79,10 +84,10 @@ internal sealed class LightBudget
         float budget=1000f/Target;
         slow=load>=94&&FrameMs>budget*1.08f?Math.Min(4,slow+1):0;
         bool headroom=(load<90&&FrameMs<budget*.83f)||(load<78&&FrameMs<=budget*1.04f);
-        spare=headroom&&now>=retryAt[Level]?Math.Min(12,spare+1):0;
+        spare=relief==0&&headroom&&now>=retryAt[Level]?Math.Min(12,spare+1):0;
         int change=slow>=4&&Level<4?1:spare>=12&&Level>1?-1:0;
         if(change==0)return;
-        Level+=change;
+        baseLevel=Level+change;
         // When a quality increase immediately overloads the GPU, hold off
         // only on repeating that step. Deeper reductions remain available.
         if(change>0&&now<raisedUntil)retryAt[Level]=now+30000;
@@ -92,7 +97,7 @@ internal sealed class LightBudget
     }
 
     // Keep shadow texture allocation stable between all automated levels.
-    internal int Shadow(int v)=>Level==0?v:Math.Min(v,2048);
+    internal int Shadow(int v)=>baseLevel==0?v:Math.Min(v,2048);
     // Upstream orders 8 / 16 / 24 / 32 / 48 taps as 4 / 0 / 1 / 2 / 3.
     internal int ShadowSamples(int v)=>v==4||Level==4?4:Limit(v,2,2,1,0);
     internal int Characters(int v)=>Level==0?v:Math.Min(v<=0?int.MaxValue:v,Level switch{1=>6,2=>5,3=>3,_=>2});

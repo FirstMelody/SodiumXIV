@@ -31,6 +31,7 @@ internal sealed unsafe partial class FrameGeneration
     }
     internal void OutputTick()
     {
+        RequestScaleStep=false;
         ApplyPending();
         CheckFlipProgress();
         if(Combined||Flip||session!=0){ComboTick();return;}

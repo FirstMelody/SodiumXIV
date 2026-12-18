@@ -6,6 +6,33 @@ static void Check(bool ok,string reason)
     if(!ok)throw new InvalidOperationException(reason);
 }
 {
+    int[] widths=[1920,1477,1280,1130,960,835,640];
+    for(int i=1;i<=7;i++){
+        var xe=XeScale.From(i,75,true,0);
+        Check(xe.Quality==107-i&&Math.Abs(xe.Ratio*1920-widths[i-1])<1,"XeSS SDK preset");
+    }
+    Check(XeScale.From(99,float.NaN,true,float.NaN)==XeScale.Default,"bad XeSS settings");
+    Check(XeScale.From(8,80,true,2) is {Quality:105,Sharpness:1},"custom");
+    Check(XeScale.From(8,80,false,0).Quality==102,"dynamic minimum");
+    var scaleOverride=new XeScaleOverride();
+    float input=.85f;byte dyn=1;
+    var locked=XeScale.From(5,75,true,.5f);
+    bool Apply(XeScale value,long now=0,nint ptr=1)=>scaleOverride.Update(ptr,ref input,ref dyn,value,now);
+    Check(!Apply(XeScale.Default)&&Apply(locked)&&input==.5f&&dyn==0,"override");
+    Check(!Apply(locked with{Sharpness=.8f},3400),"sharpness-only rebuild");
+    input=.75f;
+    Check(!Apply(locked,1000)&&Apply(locked,3500),"game change debounce");
+    Check(Apply(XeScale.Default)&&input==.75f&&dyn==1,"restore last game setting");
+    Check(Apply(locked),"reaquire");
+    input=.9f;
+    Check(Apply(XeScale.Default)&&input==.9f&&dyn==1,"external override preserved");
+    Check(Apply(locked)&&!Apply(XeScale.Default,5000,2)&&input==.5f,"never write stale owner");
+    uint w=1920,h=1080;
+    Check(!XeScale.SceneSize(1920,1080,1080,.5f,ref w,ref h),"no scaled backbuffer");
+    Check(XeScale.SceneSize(1920,1080,720,.66f,ref w,ref h)&&w==1280&&h==720,"applied subrect");
+    Console.WriteLine("PASS XeSS spatial presets, dynamic bounds, CAS, restore, ownership and scene dimensions");
+}
+{
     // The player's 59.816% custom scale resolves to GraphicsConfig 4 (Balanced).
     // The original selection precedes our state observation by 322/108 ms.
     var policy=new PoseDlss();

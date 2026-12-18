@@ -169,13 +169,17 @@ internal sealed unsafe partial class FrameGeneration
     }
     private nint session,sessionSource;
     private delegate* unmanaged<nint,int,int,uint*,int> latencyStart;
-    internal bool WantsStreamline=>DlssActive&&Combined&&InWorld&&!Paused;
-    internal bool WantsXeLL=>IntelActive&&Combined&&InWorld&&!Paused;
+    internal bool WantsStreamline=>DlssActive&&Combined&&!PlainFrames&&!Paused;
+    internal bool WantsXeLL=>IntelActive&&Combined&&!PlainFrames&&!Paused;
     internal int LatencyResult {get;private set;}
     internal string LatencyStats {get;private set;}="";
     private long latencyTicks,nextLatencyStats;
     private readonly ReflexPlacement latencyPolicy=new();
     private readonly QueuePressure pressure=new();
+    private readonly FrameBudget frameBudget=new();
+    internal bool OriginalOnly=>Combined&&frameBudget.Bypass;
+    internal int Relief=>Combined&&InWorld?frameBudget.Level:0;
+    internal bool RequestScaleStep {get;private set;}
     internal bool ExternalPacing;
     internal PresentHistory? SourceTiming;
     private int latencyCalls,earlyCount,frameCount;
@@ -186,7 +190,7 @@ internal sealed unsafe partial class FrameGeneration
     internal static bool WantsAntiLag(bool enabled,bool radeon,bool combined,bool intel,bool world,bool paused)=>
         enabled&&radeon&&combined&&!intel&&world&&!paused;
     internal void BeginLatency(bool amd,bool reflexReleased){
-        bool request=WantsAntiLag(amd,Radeon,Combined,IntelActive,InWorld,Paused);
+        bool request=WantsAntiLag(amd,Radeon,Combined,IntelActive,!PlainFrames,Paused);
         if(session==0||(!IntelActive&&!Radeon&&!DlssActive)){
             LatencyResult=0;LatencyStats="";latencyCalls=0;latencyTicks=0;nextLatencyStats=0;return;
         }
@@ -261,7 +265,9 @@ internal sealed unsafe partial class FrameGeneration
     private int cudaFlow=1,sessionFlow=1;
     // An official DLSSG proxy that presented plain frames must retire before
     // reactivation. Keep the bound device, never resume the old proxy queue.
-    private bool CanReuseNv(OutputMode mode)=>DlssActive&&!(SessionFlip&&!sessionCompat&&mode==OutputMode.DlssFlip)&&NvMode==mode&&sessionCompat==WantsCompat(mode)&&(!DlssXefg||sessionFlow==cudaFlow);
+    private bool NeedsFreshProxy=>DlssActive&&!sessionCompat&&NvMode==OutputMode.DlssFlip;
+    private bool CanBypass=>!NeedsFreshProxy&&!budget.AvoidRebuild&&(!IntelActive||CanReuseXe);
+    private bool CanReuseNv(OutputMode mode)=>DlssActive&&!(SessionFlip&&NeedsFreshProxy)&&NvMode==mode&&sessionCompat==WantsCompat(mode)&&(!DlssXefg||sessionFlow==cudaFlow);
     private OutputMode NvMode=>DlssXefg?OutputMode.CudaFlip:OutputMode.DlssFlip;
     private OutputMode checkingMode;
     private delegate* unmanaged<nint,int,int,int> nvOptions;
@@ -287,7 +293,12 @@ internal sealed unsafe partial class FrameGeneration
         if(changed||balanceChanged){
             lock(gate){
                 balanceFsrQueue=c.BalanceFsrQueue;
-                if(balanceChanged||multiplierChanged)pressure.Reset();
+                if(balanceChanged||multiplierChanged){
+                    bool resume=frameBudget.Bypass;
+                    frameBudget.Reset();
+                    pressure.Reset();
+                    if(resume)BudgetTransition(Environment.TickCount64);
+                }
                 if(!changed)return;
                 if(multiplierChanged)Limiter.ResetSample();
                 requestedXe=xe;
@@ -658,6 +669,7 @@ internal sealed unsafe partial class FrameGeneration
         if(DlssActive)DlssError="";
         var currentBackend=DlssActive?NvMode:IntelActive?OutputMode.IntelFlip:OutputMode.FsrFlip;
         if(plain ? !Combined : !SessionFlip||mode!=currentBackend)return false;
+        frameBudget.Reset();
         reportPlain=plain;
         pressure.Reset();latencyPolicy.Reset();
         cameraReady=false;continuity=default;resetInput=true;
@@ -684,6 +696,7 @@ internal sealed unsafe partial class FrameGeneration
         return true;
     }
     private void CloseCombined(){
+        frameBudget.Reset();
         Recovering=false;
         if(session!=0){
             cancelledBeforeChain=DlssActive&&engine!=0&&nvStartup!=null&&nvStartup(engine,null)!=0;
@@ -724,8 +737,24 @@ internal sealed unsafe partial class FrameGeneration
         if(Flip){Flip=false;FlipStatus=reason;}
         ComboNote(reason+"，已请求恢复游戏输出");
     }
+    // Keep the output worker and the user's engine/multiplier. The existing
+    // plain-frame path composites the full image and invalidates FG history.
+    private void BudgetTransition(long now){
+        resetInput=true;cameraReady=captureBusy=false;continuity=default;
+        ResetUiSession();
+        pressure.Reset();
+        latencyPolicy.Reset();
+        Limiter.ResetSample();
+        TrackDeficit(0,0,0);
+        slowSamples=0;
+        showing=false;
+        requestedAt=now;
+        ComboHud=Rate=ActualRate=ScheduleStats="";
+        ComboNote(frameBudget.Bypass?"GPU 持续过载，暂时仅输出原帧":"恢复补帧，等待新画面");
+    }
     private void SetComboPaused(bool background,long now){
         if(Paused==background)return;
+        frameBudget.Hold();
         TrackDeficit(0,0,0);
         resetInput=true;cameraReady=false;continuity=default;
         latencyPolicy.Reset();
@@ -860,6 +889,7 @@ internal sealed unsafe partial class FrameGeneration
             if(Paused)SetComboPaused(false,now);
             Recovering=false;
             if(rc==3){
+                frameBudget.Hold();
                 // The native side hid its window until frames arrive again.
                 showing=false;requestedAt=now;slowSamples=0;
                 ComboHud=Rate="";
@@ -908,6 +938,7 @@ internal sealed unsafe partial class FrameGeneration
             }
             if(!showing){
                 if(rc==0)return;
+                frameBudget.Hold();
                 showing=true;
                 congestion.Start(now);
                 if(trialRequested&&combinedDeadline==0)combinedDeadline=now+15000;
@@ -930,9 +961,20 @@ internal sealed unsafe partial class FrameGeneration
                 int missed=Interlocked.Exchange(ref skipped,0)+locked;
                 long completed=info[0]-lastReal;
                 long submissions=info[2]-lastDisplay;
+                bool eligible=Combined&&!trialRequested&&lastDisplay!=0&&InWorld&&!Paused&&
+                    combinedSample>=Volatile.Read(ref AreaReadyAt)&&!pendingMode.HasValue&&GameForeground();
                 if(PlainFrames){
                     pressure.Reset();
                     FlipStatus=$"Flip · 原始帧 {submissions*1000.0/(now-combinedSample):F1}/s · 跳过 {missed}";
+                    if(frameBudget.Bypass){
+                        int load=GpuMonitor?.Read(AdapterLuid)?.Percent??-1;
+                        ActualRate=$"实际 {submissions*1000.0/(now-combinedSample):F0} FPS";
+                        Rate="过载保护 · 仅原帧";
+                        ComboStatus=ComboHud=$"{ActualRate}  ·  {Rate}";
+                        ScheduleStats=$"过载保护 · GPU {load}% · 跳过 {missed}";
+                        frameBudget.ObservePlain(now,now-combinedSample,eligible&&CanBypass,submissions,missed,load);
+                        if(!frameBudget.Bypass){BudgetTransition(now);return;}
+                    }
                     if(reportPlain||lastGenerated!=info[1]||trialRequested)
                         log($"{FlipStatus} · 额外生成 {info[1]-lastGenerated}");
                     reportPlain=false;
@@ -963,8 +1005,9 @@ internal sealed unsafe partial class FrameGeneration
                 double k=1000.0/(now-combinedSample);
                 if(IntelActive)ActiveXe=xeOptions==null?2:xeOptions(engine,0,0);
                 int activeMultiplier=DlssActive&&nvOptions!=null?nvOptions(engine,0,0):2;
-                Limiter.ProbeCapacity(!guarded&&GpuCap==0&&pressure.Cap==0&&((DlssActive&&requestedMultiplier==0)||(IntelActive&&xeMfgSession&&requestedXe==0)),
-                    IntelActive?ActiveXe:activeMultiplier,adaptiveTarget,missed,now);
+                bool adaptive=(DlssActive&&requestedMultiplier==0)||(IntelActive&&xeMfgSession&&requestedXe==0);
+                int factor=IntelActive?ActiveXe:activeMultiplier;
+                Limiter.ProbeCapacity(!guarded&&GpuCap==0&&pressure.Cap==0&&adaptive,factor,adaptiveTarget,missed,now);
                 Rate=DlssActive&&submittedInputs>0&&info[1]==lastGenerated
                     ?$"{NvLabel} +0/s · {(hudCaptured==0?"缺底图，补帧暂停":"未生成")}"
                     :$"{(DlssActive?NvLabel+$" ×{activeMultiplier}":IntelActive?$"XeFG ×{ActiveXe}":"FSR FG")} +{(info[1]-lastGenerated)*k:F0}/s";
@@ -986,6 +1029,7 @@ internal sealed unsafe partial class FrameGeneration
                 ScheduleStats+=$" · 输入重置 {inputResets} · 渲染 {renderW}×{renderH} · MV {sourceMx:F2}/{sourceMy:F2} → {usedMx:F2}/{usedMy:F2}";
                 inputResets=0;
                 if(pressure.Cap>0)ScheduleStats+=$" · 队列限速 {pressure.Cap:F1}";
+                if(Relief>0)ScheduleStats+=$" · 过载保护 {Relief}";
                 if(trialRequested || DlssActive || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · XeSS 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')} · 原帧完成 {completed}/{offered}");
                 // A frame accepted late in this window may complete in the next.
                 // Compare submissions against actual offers, not completions + misses.
@@ -998,8 +1042,7 @@ internal sealed unsafe partial class FrameGeneration
                 // Give the optional two-window stop priority while it is counting.
                 // It cannot detect a source deficit masked by generated frames.
                 var recovery=congestion.Observe(now,now-combinedSample,
-                    !trialRequested&&lastDisplay!=0&&InWorld&&now>=Volatile.Read(ref AreaReadyAt)&&!Paused&&
-                    !pendingMode.HasValue&&GameForeground(),offered,completed,submissions,busy,missed,presentMs,workerMs,
+                    eligible,offered,completed,submissions,busy,missed,presentMs,workerMs,
                     stopPending:slowSamples!=0);
                 if(recovery!=CongestionAction.None){
                     log($"持续拥堵 · {recovery} · 输入 {offered} · 原帧完成 {completed} · 提交 {submissions} · 忙 {busy}/{missed} · Present {presentMs?.ToString("F2")??"--"} ms · 队列 {workerMs:F2} ms");
@@ -1018,6 +1061,12 @@ internal sealed unsafe partial class FrameGeneration
                     }
                     return;
                 }
+                int before=frameBudget.Level;
+                frameBudget.Observe(now,now-combinedSample,eligible&&protect&&!guarded&&slowSamples==0&&
+                    combinedSample>=requestedAt+1500,offered,completed,submissions,busy,missed,gpu,workerMs,CanBypass,adaptive&&factor>2);
+                RequestScaleStep=frameBudget.ScaleRequested;
+                if(before!=frameBudget.Level)log($"过载保护 · {before} → {frameBudget.Level} · GPU {gpu}% · 原帧 {completed}/{offered} · 忙 {busy} · 队列 {workerMs:F2} ms");
+                if(frameBudget.Bypass){BudgetTransition(now);return;}
                 combinedSample=now;lastReal=info[0];lastGenerated=info[1];lastDisplay=info[2];
             }
         }catch(Exception ex){ComboFail(ex.Message);CloseCombined();}
@@ -1088,6 +1137,11 @@ internal sealed unsafe partial class FrameGeneration
                     if(confirmed)hudCaptured++;
                     hudWindow.Add(hudProbe,confirmed);
                 }
+            }
+            if((rc>0||rc==0&&captureBusy)&&balanceFsrQueue&&!PlainFrames){
+                long now=Environment.TickCount64;
+                if(now>=Volatile.Read(ref AreaReadyAt))frameBudget.Record(now,rc==0);
+                else frameBudget.Hold();
             }
             captureBusy=false;
         }catch(Exception ex){ComboFail(ex.Message);}
