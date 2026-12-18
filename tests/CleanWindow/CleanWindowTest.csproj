@@ -2,13 +2,10 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Dev/CleanWindowCompat.cs" />
-    <Reference Include="0Harmony" HintPath="$(DALAMUD_HOME)/0Harmony.dll" />
-    <Reference Include="TerraFX.Interop.Windows" HintPath="$(DALAMUD_HOME)/TerraFX.Interop.Windows.dll" />
   </ItemGroup>
 </Project>

@@ -163,18 +163,7 @@ internal sealed unsafe partial class FrameGeneration
     internal bool Changing=>pendingMode.HasValue;
     internal OutputMode LastRequest {get;private set;}
     internal volatile bool Paused;
-    internal bool CaptureConflict { get; private set; }
-    internal const string CaptureWarning="CleanWindow 兼容检查失败，为避免崩溃已暂停补帧。请先停用 CleanWindow 再试。";
     private static bool Generates(OutputMode mode)=>mode is OutputMode.Fsr or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip;
-
-    internal void SetCaptureConflict(bool loaded){
-        if(CaptureConflict==loaded)return;
-        CaptureConflict=loaded;
-        if(!loaded)return;
-        CancelAutomaticFg();
-        if(Generates(SelectedMode))RequestMode(WithoutGeneration(SelectedMode));
-        log(CaptureWarning);
-    }
 
     private OutputMode? deferredOutput;
     private bool resumeStartup;
@@ -196,11 +185,8 @@ internal sealed unsafe partial class FrameGeneration
         SetDisplayPolicy(exclusive,wanted);
         resumeStartup=startup;
     }
-    private OutputMode WithoutGeneration(OutputMode wanted)=>
-        WantsFlip(wanted)&&(KeepsFlip(OutputMode.Flip)||Runtimes.Fsr.Installed)?OutputMode.Flip:OutputMode.Native;
     private void SetDisplayPolicy(bool exclusive,OutputMode wanted){
         ExclusiveOutput=exclusive;
-        if(CaptureConflict&&Generates(wanted))wanted=WithoutGeneration(wanted);
         log(exclusive?"独占全屏，暂停 Flip":"窗口模式，恢复输出设置");
         if(!autoFlipDone&&wanted==OutputMode.Flip&&!Changing)return;
         RequestMode(wanted);
@@ -208,10 +194,6 @@ internal sealed unsafe partial class FrameGeneration
     internal void RequestMode(OutputMode mode,bool test=false){
         mode=RouteEngine(mode);
         CancelAutomaticFg();
-        if(CaptureConflict&&Generates(mode)){
-            log(CaptureWarning);
-            return;
-        }
         resumeStartup=false;
         autoFlipDone=true;
         if(flipCheck!=null)FinishFlipCheck(true);

@@ -201,7 +201,7 @@ public sealed partial class Plugin
         var draft=outputDraft??current;
         Section("输出方式");
         if(gen.ExclusiveOutput)ImGui.TextWrapped("独占全屏仅支持 FSR FG");
-        if(gen.CaptureConflict)ImGui.TextWrapped(FrameGeneration.CaptureWarning);
+        if(cleanWindow.NeedsUpdate)ImGui.TextColored(Warn,CleanWindowCompat.Warning);
         Switch("补帧",ref draft.Generation);
         if(gen.WaitingForVram)ImGui.TextColored(Warn,"显存不足 · 正在重试释放 Streamline");
         else if(gen.BudgetBlocked)ImGui.TextColored(Warn,"显存保护中 · 暂停补帧");
@@ -373,10 +373,6 @@ public sealed partial class Plugin
             // Installing that runtime won't resolve the original support error.
             if(ShowOutputError(gen))DrawOutputError(gen.DlssError);
             else ImGui.TextColored(Warn,missing.Description);
-            return;
-        }
-        if(gen.CaptureConflict&&draft.Generation){
-            ImGui.TextColored(Warn,"请关闭补帧开关或停用 CleanWindow");
             return;
         }
         if(Primary("应用",5)){

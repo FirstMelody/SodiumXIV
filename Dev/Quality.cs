@@ -1,5 +1,6 @@
 using Dalamud.Bindings.ImGui;
 using Dalamud.IoC;
+using Dalamud.Interface.ImGuiNotification;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
@@ -9,6 +10,7 @@ public sealed partial class Plugin
 {
     [PluginService] internal static IGameInteropProvider GameInterop {get;private set;}=null!;
     [PluginService] internal static ISigScanner SigScanner {get;private set;}=null!;
+    [PluginService] internal static INotificationManager Notifications {get;private set;}=null!;
     [PluginService] internal static IPluginLog PluginLog {get;private set;}=null!;
     [PluginService] internal static IDalamudPluginInterface PluginInterface {get;private set;}=null!;
     [PluginService] internal static IClientState ClientState {get;private set;}=null!;
@@ -71,7 +73,7 @@ public sealed partial class Plugin
         }
         catch(Exception e){qualityInfo=e.Message;Write("画质 "+e);DisposeQuality();}
     }
-    private CleanWindowCompat? cleanWindow;
+    private readonly CleanWindowCompat cleanWindow=new();
     private int checkCapturePlugins=1;
     private void OnActivePluginsChanged(IActivePluginsChangedEventArgs _){
         Interlocked.Exchange(ref checkCapturePlugins,1);
@@ -79,7 +81,7 @@ public sealed partial class Plugin
         scanRequested=true;
     }
 
-    private unsafe void UpdateQuality()
+    private void UpdateQuality()
     {
         if(fg==null)
         {
@@ -111,14 +113,13 @@ public sealed partial class Plugin
                     Write(chill?"ChillFrame 已加载，Streamline 固定在输出线程等待":"ChillFrame 已卸载，恢复帧首调度");
                 }
                 fg.AcrylicLoaded=plugins.Any(p=>p.IsLoaded && p.InternalName=="AcrylicXIV");
-                bool loaded=plugins.Any(p=>p.IsLoaded && p.InternalName=="CleanWindow");
-                if(loaded)cleanWindow??=new CleanWindowCompat(Write);
-                fg.SetCaptureConflict(cleanWindow?.Refresh(loaded)==false);
-            }
-            if(cleanWindow?.Attached==true){
-                var device=FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Device.Instance();
-                var chain=device==null?null:device->SwapChain;
-                CleanWindowCompat.Publish(chain==null?0:(nint)chain->DXGISwapChain);
+                var capture=plugins.FirstOrDefault(p=>p.IsLoaded && p.InternalName.Equals("CleanWindow",StringComparison.OrdinalIgnoreCase));
+                if(cleanWindow.Refresh(capture?.Version)){
+                    Write($"CleanWindow {cleanWindow.LoadedVersion} · {CleanWindowCompat.Warning}");
+                    Notifications.AddNotification(new Notification{
+                        Title="SodiumXIV",Content=CleanWindowCompat.Warning,Type=NotificationType.Warning
+                    });
+                }
             }
             if(applyQuality)
             {
@@ -329,6 +330,5 @@ public sealed partial class Plugin
         cleanup.Release(dlss);dlss=null;
         cleanup.Release(pacing);pacing=null;
         cleanup.Release(fg);fg=null;
-        cleanup.Release(cleanWindow);cleanWindow=null;
     }
 }

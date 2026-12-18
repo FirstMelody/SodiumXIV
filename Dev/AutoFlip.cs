@@ -88,7 +88,7 @@ internal sealed unsafe partial class FrameGeneration
         if(!autoFlipDone&&!config.UseAutomaticOutput&&!config.PreferFlip){
             if(config.PreferGeneration&&!Runtimes.Fsr.Installed)return;
             autoFlipDone=true;
-            if(config.PreferGeneration&&!CaptureConflict)RequestMode(OutputMode.Fsr);
+            if(config.PreferGeneration)RequestMode(OutputMode.Fsr);
             return;
         }
         if(flipBlocked||Changing||ActiveMode!=OutputMode.Native||!config.PreferFlip)return;
@@ -97,7 +97,7 @@ internal sealed unsafe partial class FrameGeneration
         nextFlipProbe=now+250;
         bool recovering=autoFlipDone;
         if(!(recovering ? CanRecoverFlip(config,now) : CanAutoFlip(config)))return;
-        var desired=recovering||config.UseAutomaticOutput||CaptureConflict?OutputMode.Flip:RouteEngine(OutputSettings.SavedMode(config));
+        var desired=recovering||config.UseAutomaticOutput?OutputMode.Flip:RouteEngine(OutputSettings.SavedMode(config));
         if(Runtimes.Missing(desired)!=null){
             if(!Runtimes.Fsr.Installed)return;
             desired=OutputMode.Flip;
@@ -113,7 +113,7 @@ internal sealed unsafe partial class FrameGeneration
             if(flipEligible(source)!=0){eligibleSource=0;return;}
             if(eligibleSource!=source){eligibleSource=source;eligibleSince=now;return;}
             if(now-eligibleSince<750)return;
-            bool waitForXe=!recovering&&config.UseAutomaticOutput&&AllowsAutoFg(config)&&!Rtx&&!xeUnavailable&&!CaptureConflict;
+            bool waitForXe=!recovering&&config.UseAutomaticOutput&&AllowsAutoFg(config)&&!Rtx&&!xeUnavailable;
             if(waitForXe&&!XeActive&&now-eligibleSince<4000)return;
             if(!BeginFlipCheck(false)){
                 flipBlocked=autoFlipDone=true;

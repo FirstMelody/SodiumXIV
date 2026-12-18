@@ -42,7 +42,7 @@ internal sealed unsafe partial class FrameGeneration
 
     internal bool TakeAutoRequest(bool allowed,bool active,bool foreground)
     {
-        if(CaptureConflict||!allowed||Rtx||!active||!foreground||Combined||Enabled||Flip)return false;
+        if(!allowed||Rtx||!active||!foreground||Combined||Enabled||Flip)return false;
         return Interlocked.CompareExchange(ref autoConsumed,1,0)==0;
     }
     private volatile bool seenSpatial;

@@ -734,23 +734,24 @@ foreach($cancelled in $false,$true){
     }finally{$done.Dispose();$probe.Dispose()}
 }
 'PASS: Intel XeFG switch during cancelled SDK startup and delayed Streamline retirement'
-$guard=$type.GetMethod('SetCaptureConflict',$flags)
-$guard.Invoke($live,@($true))
-foreach($name in 'Fsr','FsrFlip','IntelFlip'){
-    $request.Invoke($live,@([Enum]::Parse($modes,$name),$false))
-    $apply.Invoke($live,@())
-    if($actualMode.GetValue($live).ToString() -ne 'Native'){throw "CleanWindow allowed $name"}
+if('0Harmony' -in $asm.GetReferencedAssemblies().Name -or $type.GetMethod('SetCaptureConflict',$flags)){
+    throw 'CleanWindow detour dependency or output guard still present'
 }
-$guard.Invoke($live,@($false))
+$noticeType=$asm.GetType('FramePerfect.CleanWindowCompat',$true)
+$notice=[Activator]::CreateInstance($noticeType,$true)
+$refreshNotice=$noticeType.GetMethod('Refresh',$flags)
 $request.Invoke($live,@([Enum]::Parse($modes,'FsrFlip'),$false))
 $apply.Invoke($live,@())
-if(!$active.GetValue($live)){throw 'Manual recovery failed'}
-$guard.Invoke($live,@($true))
+if(!$refreshNotice.Invoke($notice,@([version]'1.0.0.2'))){throw 'Missing old CleanWindow warning'}
 $apply.Invoke($live,@())
-if($active.GetValue($live)){throw 'Late CleanWindow load did not request shutdown'}
-if($actualMode.GetValue($live).ToString() -ne 'Flip'){throw 'CleanWindow stopped plain Flip'}
-$guard.Invoke($live,@($false))
-'PASS: CleanWindow conflict, late load and manual recovery'
+if(!$active.GetValue($live) -or $actualMode.GetValue($live).ToString() -ne 'FsrFlip'){throw 'CleanWindow warning interrupted output'}
+if($refreshNotice.Invoke($notice,@([version]'1.0.0.3')) -or $noticeType.GetProperty('NeedsUpdate',$flags).GetValue($notice)){
+    throw 'Fixed CleanWindow still flagged'
+}
+$request.Invoke($live,@([Enum]::Parse($modes,'Flip'),$false))
+$apply.Invoke($live,@())
+if($actualMode.GetValue($live).ToString() -ne 'Flip'){throw 'Failed to restore plain Flip'}
+'PASS: CleanWindow update notice without detour or output guard'
 $policy=$type.GetMethod('SetDisplayPolicy',$flags)
 foreach($case in 'Flip','FsrFlip','IntelFlip','Fsr'){
     $desired=[Enum]::Parse($modes,$case)
