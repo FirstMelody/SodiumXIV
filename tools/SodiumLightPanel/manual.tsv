@@ -528,7 +528,7 @@ Lamps light the cache	灯光照亮缓存场景
 Lamps light the fog	灯光照亮雾气
 Lamps light the room from their glow	灯具辉光照亮室内
 Lamps light the room from their glow (baked)	灯具辉光照亮室内（烘焙）
-Lamps on characters at 16384 in GPose	集体动作中角色灯光使用 16384 分辨率
+Lamps on characters at 16384 in GPose	集体动作中提高角色灯光阴影精度（按显存和性能档位限制）
 Lamps shine through thin skin too	灯光也穿透薄皮肤
 Lamps within	灯光范围
 Lamps' light on them	照射其上的灯光

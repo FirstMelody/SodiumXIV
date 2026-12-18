@@ -134,6 +134,18 @@ for p in src.glob('*.cs'):
             s=s.replace(start,start+'\n        if (GameGui.GameUiHidden) return;')
         assert s.count('        GameOwnUpdate();')==1 and s.count('profFlags: (config.GpuMeter ?')==1
         s=s.replace('        GameOwnUpdate();','        GameOwnUpdate();\n        UpdatePerformance();')
+        # Apply the performance cap after the GPose override. Preserve the
+        # upstream editor, saved presets and BetterShadows exclusion.
+        pose='if (config.ShadowMapGposeLamps && state == "GPose") ask = ask with { Lamps = ShadowMapSizes.Max };'
+        reading='var vram = atmos.TryReadVram(out var vr) && vr.Fresh;'
+        fit='ask, config.ShadowMapFit, vram ? vr.BudgetMb'
+        update='try { UpdateShadowMaps(); }'
+        for part in (pose,reading,fit,update):
+            if s.count(part)!=1: raise RuntimeError('Lightwarden shadow integration changed: '+part)
+        s=s.replace(pose+'\n        '+reading,reading+'\n        ask = ask with { Lamps = sodiumBudget.PoseLamps(ask.Lamps, config.ShadowMapGposeLamps, vram ? vr.BudgetMb : 0, vram ? vr.UsageMb : 0) };')
+        if pose in s: raise RuntimeError('GPose shadow cap not installed')
+        s=s.replace(fit,'ask, config.ShadowMapFit || sodiumBudget.InPose, vram ? vr.BudgetMb')
+        s=s.replace(update,'try { UpdateShadowMaps(); ReportShadows(Environment.TickCount64); }')
         s=s.replace('profFlags: (config.GpuMeter ?', 'profFlags: ((config.GpuMeter || PanelTiming) ?')
         s=s.replace('PluginInterface.GetPluginConfig() as Configuration ?? MigrateFromDofBridge()','PanelRead()')
         s=s.replace('PluginInterface.SavePluginConfig(', 'PanelSave(')

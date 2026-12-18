@@ -10,12 +10,13 @@ public sealed partial class Plugin
     private readonly CancellationTokenSource reportCancel=new();
     private volatile string reportStatus="",reportPath="";
     private int exporting;
+    private bool inGPose;
 
     private string DisplayStatus()=>SwapChainStatus.Read()+"\n"+string.Join("  ", DisplayOptions.Select(n=>n+"="+(config.System.TryGetUInt(n,out var val)?val.ToString():"?")));
 
     private readonly record struct Sample(long Time,int Count,float Mean,float P95,float P99,float Max,
         OutputMode Active,OutputMode Requested,bool InWorld,bool Paused,bool Behind,bool Nr,
-        float Limit,float QueueCap,float GpuCap,float Ratio,int Gpu,bool Board);
+        float Limit,float QueueCap,float GpuCap,float Ratio,int Gpu,bool Board,bool GPose);
     private readonly Sample[] timeline=new Sample[30];
     private long nextSample,lastSequence;
     private int cursor;
@@ -35,7 +36,7 @@ public sealed partial class Plugin
         var gpu=gpuLoad.Peek(gen.AdapterLuid);
         var sample=new Sample(now,count,mean,p95,p99,max,gen.ActiveMode,gen.SelectedMode,gen.InWorld,gen.Paused,
             gen.GenerationBehind,nrRouted,gen.Limiter.Current,gen.QueueCap,gen.GpuCap,gen.Limiter.SubmissionRatio,
-            gpu?.Percent??-1,gpu?.Board??false);
+            gpu?.Percent??-1,gpu?.Board??false,inGPose);
         lock(timeline){
             timeline[cursor]=sample;
             cursor=(cursor+1)%timeline.Length;
@@ -44,14 +45,14 @@ public sealed partial class Plugin
 
     private string RecentPerformance()
     {
-        var csv=new StringBuilder("age_ms,samples,original_fps,mean_ms,p95_ms,p99_ms,max_ms,active,requested,in_world,paused,behind,nr,limit_fps,queue_cap_fps,gpu_cap_fps,submission_ratio,gpu_percent,gpu_source\n");
+        var csv=new StringBuilder("age_ms,samples,original_fps,mean_ms,p95_ms,p99_ms,max_ms,active,requested,in_world,paused,behind,nr,limit_fps,queue_cap_fps,gpu_cap_fps,submission_ratio,gpu_percent,gpu_source,gpose\n");
         lock(timeline){
             long now=Environment.TickCount64;
             for(int i=0;i<timeline.Length;i++){
                 var s=timeline[(cursor+i)%timeline.Length];
                 if(s.Time==0||now-s.Time>30000)continue;
                 string source=s.Gpu<0?"NA":s.Board?"NVML":"PDH";
-                csv.AppendLine(FormattableString.Invariant($"{now-s.Time},{s.Count},{(s.Mean>0?1000/s.Mean:0):F2},{s.Mean:F3},{s.P95:F3},{s.P99:F3},{s.Max:F3},{s.Active},{s.Requested},{s.InWorld},{s.Paused},{s.Behind},{s.Nr},{s.Limit:F2},{s.QueueCap:F2},{s.GpuCap:F2},{s.Ratio:F2},{s.Gpu},{source}"));
+                csv.AppendLine(FormattableString.Invariant($"{now-s.Time},{s.Count},{(s.Mean>0?1000/s.Mean:0):F2},{s.Mean:F3},{s.P95:F3},{s.P99:F3},{s.Max:F3},{s.Active},{s.Requested},{s.InWorld},{s.Paused},{s.Behind},{s.Nr},{s.Limit:F2},{s.QueueCap:F2},{s.GpuCap:F2},{s.Ratio:F2},{s.Gpu},{source},{s.GPose}"));
             }
         }
         return csv.ToString();
@@ -126,7 +127,7 @@ public sealed partial class Plugin
             .AppendLine($"{Environment.OSVersion} · {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} · Dalamud {typeof(Dalamud.Plugin.IDalamudPluginInterface).Assembly.GetName().Version}")
             .AppendLine($"DLSS Hook {dlss?.HooksOk} · Present Hook {pacing?.HookOk} · {pacing?.WaitStatus}")
             .AppendLine($"原始帧样本 {n} · 平均 {mean:F2} ms · P95 {p95:F2} ms · P99 {p99:F2} ms")
-            .AppendLine($"保存 {OutputSettings.SavedMode(quality)} · 请求 {fg?.SelectedMode} · 当前引擎 {fg?.ActiveMode} · 角色已入场 {fg?.InWorld} · 正在切换 {fg?.Changing} · 后台暂停 {fg?.Paused} · 独占全屏 {fg?.ExclusiveOutput}")
+            .AppendLine($"保存 {OutputSettings.SavedMode(quality)} · 请求 {fg?.SelectedMode} · 当前引擎 {fg?.ActiveMode} · 角色已入场 {fg?.InWorld} · GPose {inGPose} · 正在切换 {fg?.Changing} · 后台暂停 {fg?.Paused} · 独占全屏 {fg?.ExclusiveOutput}")
             .AppendLine($"ChillFrame {fg?.ExternalPacing} · Acrylic {fg?.AcrylicLoaded} · CleanWindow 过滤 {cleanWindow?.Attached==true} · 冲突 {fg?.CaptureConflict}")
             .AppendLine($"NR {nrRouted} · 配置 {nrProfile} · 独立版 {standalone!=null} · {standaloneError} {standalone?.Failure}")
             .AppendLine($"DLSS SR · {standalone?.SrLabel??srWait}")

@@ -16,6 +16,30 @@ internal sealed class LightBudget
     private int slow,spare;
     private readonly long[] retryAt=new long[5];
     private long raisedUntil;
+    private int lampCeiling=16384;
+    internal bool InPose { get; private set; }
+
+    internal bool Scene(string state,long now){
+        bool pose=state=="GPose";
+        if(InPose!=pose){
+            InPose=pose;
+            lampCeiling=16384;
+            Array.Clear(retryAt);
+            Reset(now);
+        }
+        return pose||state=="Gameplay";
+    }
+
+    // Twenty D16 character maps at 16K can consume 10 GiB. Keep the
+    // upstream allocation planner as the final check against live usage.
+    // Only tighten within a pose so a smaller allocation cannot cause a loop.
+    internal int PoseLamps(int normal,bool boost,long budgetMb,long usageMb){
+        if(!InPose)return normal;
+        int limit=usageMb<=0||budgetMb-usageMb<1024||budgetMb<=4096?2048:
+            budgetMb<=8192?4096:budgetMb<16384?8192:16384;
+        lampCeiling=Math.Min(lampCeiling,limit);
+        return Shadow(Math.Min(boost?16384:normal,lampCeiling));
+    }
 
     internal void Configure(int mode,int target,long now){
         Mode=mode is >=0 and <=Adaptive?mode:Original;

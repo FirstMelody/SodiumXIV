@@ -119,6 +119,7 @@ internal sealed unsafe class DlssController : IDisposable
     private long nextStats;
     private long lastApplyRequest = -1001;
     private (byte, byte)? lastWatch;
+    private readonly PoseDlss poseDlss=new();
     private long selectCalls;
     private long selectCallsAtApply;
     private long? verifyApplyAt;
@@ -243,6 +244,9 @@ internal sealed unsafe class DlssController : IDisposable
         var active = this.config.Enabled && this.config.Mode != DlssMode.GameDefault && cfg != null && cfg[CfgUpscaleType] == 2;
 
         var swappedScale = false;
+        var swappedDynamic = false;
+        byte dynamicBefore=cfg!=null?cfg[CfgDynActive]:(byte)0;
+        byte requestedMode=0;
         var savedScale = 0f;
         byte modeBefore = cfg != null ? cfg[CfgDlssMode] : (byte)0;
 
@@ -268,7 +272,8 @@ internal sealed unsafe class DlssController : IDisposable
             if (active)
             {
                 this.originalModeByte ??= cfg[CfgDlssMode];
-                cfg[CfgDlssMode] = this.EffectiveModeCode();
+                requestedMode=this.EffectiveModeCode();
+                cfg[CfgDlssMode] = requestedMode;
                 var custom = this.config.Mode == DlssMode.Custom;
                 *(byte*)(dlss + DlssUseRezoScale) = (byte)(custom ? 1 : 0);
                 if (custom)
@@ -277,6 +282,9 @@ internal sealed unsafe class DlssController : IDisposable
                     *(float*)(cfg + CfgRezoScale) = this.CustomScale;
                     swappedScale = true;
                 }
+                // Resolve the live GPose flag before the framework tick. A failed
+                // state query must still let the game's selection run.
+                swappedDynamic=dynamicBefore==0&&PoseDlss.NeedsMode(dynamicBefore,requestedMode,Plugin.ClientState.IsGPosing);
             }
         }
         catch (Exception e)
@@ -287,20 +295,27 @@ internal sealed unsafe class DlssController : IDisposable
         byte result;
         try
         {
+            // With this flag clear the game bypasses the mode byte and picks DLAA.
+            // Expose the requested mode only during this query, not during rendering.
+            if(swappedDynamic)cfg[CfgDynActive]=1;
             result = this.selectHook!.Original(dlss, displaySize, flag);
         }
         finally
         {
+            if(swappedDynamic)cfg[CfgDynActive]=dynamicBefore;
             if (swappedScale)
                 *(float*)(cfg + CfgRezoScale) = savedScale;
         }
 
         try
         {
+            poseDlss.Selected(dynamicBefore,requestedMode,*(int*)(dlss+DlssPerfQuality),
+                active&&result!=0&&*(uint*)(dlss+DlssOptimal)!=0&&*(uint*)(dlss+DlssOptimal+4)!=0,
+                Environment.TickCount64);
             var line = $"SelectMode -> {(result != 0 ? "ok" : "FAILED")} | display={Dim(displaySize)} cfgMode {modeBefore}->{(cfg != null ? cfg[CfgDlssMode] : 0)} " +
                        $"| NGX mode={PerfQualityName(*(int*)(dlss + DlssPerfQuality))} optimal={Dim((uint*)(dlss + DlssOptimal))} " +
                        $"min={Dim((uint*)(dlss + DlssMin))} max={Dim((uint*)(dlss + DlssMax))} useRezoScale={*(byte*)(dlss + DlssUseRezoScale)} " +
-                       $"flags=0x{*(byte*)(dlss + DlssFlags):X2}" + (active ? string.Empty : " (pass-through)");
+                       $"flags=0x{*(byte*)(dlss + DlssFlags):X2}" + (swappedDynamic?" (GPose)":active ? string.Empty : " (pass-through)");
             if (line != this.lastSelectLine)
             {
                 this.lastSelectLine = line;
@@ -501,7 +516,7 @@ internal sealed unsafe class DlssController : IDisposable
 
     // ------------------------------------------------------------------ framework tick
 
-    public void Update()
+    public void Update(bool gpose)
     {
         if (!this.HooksOk) return;
         // The DLSS mode is only re-selected when the render targets are rebuilt, so watch for the
@@ -513,9 +528,10 @@ internal sealed unsafe class DlssController : IDisposable
             if (this.lastWatch.HasValue && this.lastWatch.Value != watch)
             {
                 this.log.Info($"game state changed: upscaleType {this.lastWatch.Value.Item1}->{watch.Item1}, dynActive {this.lastWatch.Value.Item2}->{watch.Item2}");
-                if (this.config.Enabled && this.config.Mode != DlssMode.GameDefault)
-                    this.ApplyNow("game state changed (lobby/zone or upscaler switch)");
             }
+            if(poseDlss.Rebuild(Environment.TickCount64,gpose,
+                config.Enabled&&config.Mode!=DlssMode.GameDefault,EffectiveModeCode(),lastWatch,watch))
+                ApplyNow("game state changed (lobby/zone or upscaler switch)");
 
             this.lastWatch = watch;
         }
@@ -524,6 +540,7 @@ internal sealed unsafe class DlssController : IDisposable
         {
             if (this.RequestResolutionChange(this.pendingApplyReason))
             {
+                poseDlss.Applied();
                 this.pendingApply = false;
                 this.selectCallsAtApply = Interlocked.Read(ref this.selectCalls);
                 this.verifyApplyAt = Environment.TickCount64+3000;

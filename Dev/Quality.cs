@@ -90,7 +90,12 @@ public sealed partial class Plugin
             // Earliest framework callback available here, before plugin rendering work.
             if(Condition[ConditionFlag.BetweenAreas]||Condition[ConditionFlag.BetweenAreas51])
                 Volatile.Write(ref fg.AreaReadyAt,Environment.TickCount64+3000);
-            fg.UpdateGameplay(ClientState.IsLoggedIn,PlayerState.IsLoaded,quality.StopSlowGeneration,ClientState.IsGPosing);
+            var pose=ClientState.IsGPosing;
+            if(inGPose!=pose){
+                inGPose=pose;
+                Write(pose?"GPose · 进入":"GPose · 退出");
+            }
+            fg.UpdateGameplay(ClientState.IsLoggedIn,PlayerState.IsLoaded,quality.StopSlowGeneration,pose);
             OutputSettings.SampleRefresh();
             fg.ConfigureGeneration(quality);
             if(pacing!=null)pacing.FrameStart();
@@ -147,7 +152,7 @@ public sealed partial class Plugin
             fg?.CheckDisplay(quality,trial.Owned);
             fg?.AutoFlip(quality,trial.Owned);
             fg?.OutputTick();
-            dlss?.Update();
+            dlss?.Update(pose);
             SampleDiagnostics();
             if(visible && page==2 && Environment.TickCount64>=nextInputs)
             {

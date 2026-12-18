@@ -6,6 +6,38 @@ static void Check(bool ok,string reason)
     if(!ok)throw new InvalidOperationException(reason);
 }
 {
+    // The player's 59.816% custom scale resolves to GraphicsConfig 4 (Balanced).
+    // The original selection precedes our state observation by 322/108 ms.
+    var policy=new PoseDlss();
+    (byte,byte) game=(2,1),photo=(2,0);
+    Check(!policy.Rebuild(0,false,true,4,null,game),"startup");
+    Check(PoseDlss.NeedsMode(0,4,true)&&!PoseDlss.NeedsMode(1,4,true)&&
+        !PoseDlss.NeedsMode(0,4,false)&&!PoseDlss.NeedsMode(0,1,true)&&
+        !PoseDlss.NeedsMode(0,0,true),"respect DLAA, normal play and game default");
+    foreach(var (mode,ngx) in new (byte,int)[]{(1,5),(3,2),(4,1),(5,0),(6,3)})
+        Check(PoseDlss.Ngx(mode)==ngx,"NGX mapping");
+    policy.Selected(0,4,1,true,1000);
+    Check(!policy.Rebuild(1322,true,true,4,game,photo)&&!policy.Rebuild(1900,true,true,4,photo,photo),"duplicate entry");
+    policy.Rebuild(117200,true,true,4,photo,photo);
+    policy.Selected(1,4,1,true,117292);
+    Check(!policy.Rebuild(117400,false,true,4,photo,game)&&!policy.Rebuild(118000,false,true,4,game,game),"duplicate exit");
+    Check(!policy.Rebuild(120000,true,true,4,game,photo),"defer until native selection");
+    policy.Selected(0,4,1,true,120040);
+    Check(!policy.Rebuild(120600,true,true,4,photo,photo),"late selection");
+    foreach(var (ok,ngx,age) in new[]{(true,5,100),(false,1,100),(true,1,3000)}){
+        policy.Selected(0,4,ngx,ok,130000-age);
+        Check(!policy.Rebuild(130000,true,true,4,game,photo)&&policy.Rebuild(130500,true,true,4,photo,photo)&&
+              !policy.Rebuild(131000,true,true,4,photo,photo),"one fallback on mismatch, failure or stale result");
+    }
+    Check(!policy.Rebuild(140000,true,false,0,photo,game),"game default");
+    Check(policy.Rebuild(141000,true,true,4,photo,(1,0)),"upscaler switch");
+    Check(!policy.Rebuild(150000,false,true,4,game,photo)&&policy.Rebuild(150501,false,true,4,photo,photo),"non-pose transition");
+    policy.Rebuild(160000,true,true,4,game,photo);
+    policy.Applied();
+    Check(!policy.Rebuild(160501,true,true,4,photo,photo),"explicit setting already applied");
+    Console.WriteLine("PASS GPose DLSS selection, entry, exit, fallback and manual changes");
+}
+{
     var idle=new NrIdleRelease();
     Check(idle.Update(false,false,100)&&idle.Due==5100,"NR idle deadline");
     Check(idle.Update(false,false,800)&&idle.Due==5100,"NR timer cannot drift");

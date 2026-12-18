@@ -49,6 +49,26 @@ Check(!budget.Sampling&&budget.Level==1,"stale timing");
 budget.Configure(0,50,now);
 Check(budget.Level==0&&budget.ShadowSamples(3)==3&&budget.Shadow(4096)==4096&&budget.Below(true,2),"restore native");
 Console.WriteLine("PASS native, balanced, performance, pressure, hysteresis, inactive game and restoration");
+Check(!budget.Scene("Loading",now)&&!budget.Scene("Cutscene",now)&&budget.Scene("Gameplay",now),"sampling exclusions");
+Check(budget.PoseLamps(4096,true,6330,5843)==4096,"no change outside GPose");
+Check(budget.Scene("GPose",now)&&budget.PoseLamps(4096,true,6330,5843)==2048,"GPose low reserve");
+Check(budget.PoseLamps(4096,true,24576,4096)==2048,"do not oscillate after freeing memory");
+budget.Scene("Gameplay",now);
+budget.Scene("GPose",now);
+Check(budget.PoseLamps(4096,true,24576,4096)==16384&&budget.PoseLamps(4096,false,24576,4096)==4096,"native GPose with headroom");
+Check(budget.PoseLamps(4096,true,12288,4096)==8192&&budget.PoseLamps(4096,true,7127,4105)==4096,"GPose budget tiers");
+foreach(int mode in new[]{LightBudget.Balanced,LightBudget.Fast,LightBudget.Adaptive}){
+    budget.Configure(mode,50,now);
+    Check(budget.PoseLamps(4096,true,24576,4096)==2048,"GPose respects performance mode");
+}
+ms=85;gpu=99;Tick(8,budget.Scene("GPose",now));
+Check(budget.Level==2&&budget.Sampling,"GPose adaptive overload");
+budget.Scene("Gameplay",now);
+Check(!budget.Sampling&&budget.PoseLamps(4096,true,0,0)==4096,"return to gameplay");
+budget.Configure(0,50,now);
+budget.Scene("GPose",now);
+Check(budget.PoseLamps(4096,true,0,0)==2048,"missing memory reading");
+Console.WriteLine("PASS GPose adaptive quality, shadow limits and memory fallback");
 var lib=Environment.GetEnvironmentVariable("DALAMUD_HOME")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"XIVLauncherCN","addon","Hooks","dev");
 AssemblyLoadContext.Default.Resolving+=(alc,id)=>{
     var file=Path.GetFullPath(Path.Combine(lib,id.Name+".dll"));

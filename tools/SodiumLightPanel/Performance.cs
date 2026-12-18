@@ -21,11 +21,26 @@ public sealed partial class Plugin
     private sealed record Options(int Mode,int Target);
 
     private Action<string>? reportPerformance;
+    private string shadowInfo="";
+    private long nextShadowRead;
+    private (int,int,int,int,int,int,int,int) lastMaps;
+    private bool lastManaged;
+    private void ReportShadows(long now){
+        if(reportPerformance==null||now<nextShadowRead)return;
+        nextShadowRead=now+1000;
+        bool managed=shadowMaps.Active&&shadowMaps.Installed;
+        var maps=managed?shadowMaps.SizeFields():default;
+        if(lastManaged==managed&&lastMaps==maps&&shadowInfo.Length!=0)return;
+        lastManaged=managed;
+        lastMaps=maps;
+        shadowInfo=managed?$" · 阴影 日光 {maps.Item1}×{maps.Item2} 角色 {maps.Item5}×{maps.Item6} 场景 {maps.Item3}×{maps.Item4}":" · 阴影未接管";
+        ReportPerformance();
+    }
     private void ReportPerformance(){
         var b=sodiumBudget;
         var target=b.Mode==LightBudget.Adaptive?$" · 目标 {b.Target} FPS":"";
         var timing=b.Sampling?$" · 切换时 {b.FrameMs:F1} ms · GPU {b.Load}%":"";
-        reportPerformance?.Invoke($"性能模式 {PerformanceModes[b.Mode]}{target} · 档位 {BudgetNames[b.Level]}{timing}");
+        reportPerformance?.Invoke($"性能模式 {PerformanceModes[b.Mode]}{target} · 档位 {BudgetNames[b.Level]}{timing} · GPose {b.InPose}{shadowInfo}");
     }
     private void InitPerformance(Func<(float Ms,int Load)> read,Action<string> report){
         readPerformance=read;
@@ -51,11 +66,18 @@ public sealed partial class Plugin
         }catch(Exception ex){performanceError="当前模式已生效，但未能保存 · "+ex.Message;}
     }
     private void UpdatePerformance(){
-        if(readPerformance==null)return;
+        long now=Environment.TickCount64;
         var previous=sodiumBudget.Level;
-        sodiumBudget.Update(Environment.TickCount64,LwOn&&state=="Gameplay"&&!fadeHeld&&!SweepRunning,
+        bool pose=sodiumBudget.InPose;
+        bool scene=sodiumBudget.Scene(state,now);
+        if(readPerformance==null)return;
+        sodiumBudget.Update(now,LwOn&&scene&&!fadeHeld&&!SweepRunning,
             window.IsOpen,readPerformance);
-        if(sodiumBudget.Level!=previous)ReportPerformance();
+        if(pose!=sodiumBudget.InPose){
+            nextShadowRead=0;
+            shadowInfo="";
+        }
+        if(pose!=sodiumBudget.InPose||sodiumBudget.Level!=previous)ReportPerformance();
     }
 
     private void DrawPerformance(){
