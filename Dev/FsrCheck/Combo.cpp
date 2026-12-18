@@ -262,7 +262,8 @@ int main(int argc,char** argv){
     ComPtr<ID3D11DeviceContext1> ctx1;CHECK(ctx.As(&ctx1));
     ComPtr<ID3D11RenderTargetView> color,motion;
     CHECK(a->CreateRenderTargetView(back.Get(),nullptr,&color));
-    if(argc>1&&std::string_view(argv[1])=="sync-cost"){
+    const bool plainSync=argc>1&&std::string_view(argv[1])=="sync-plain";
+    if(plainSync||(argc>1&&std::string_view(argv[1])=="sync-cost")){
         Engine sync;
         ComPtr<IDXGIDevice> dx;ComPtr<IDXGIAdapter> gpu;
         CHECK(a.As(&dx));CHECK(dx->GetAdapter(&gpu));
@@ -305,13 +306,18 @@ int main(int argc,char** argv){
         ID3D12CommandList* lists[]={sync.cmd.Get()};
         void* mapped{};CHECK(out->Map(0,nullptr,&mapped));
         double producer[2]{},copy[2]{};
-        for(UINT i=1;i<=1200;i++){
+        ComPtr<ID3D12Fence> delay;
+        if(plainSync){
+            sync.useNv=sync.plainOutput=true;
+            CHECK(sync.b->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&delay)));
+        }
+        for(UINT i=1;i<=(plainSync?120:1200);i++){
             heartbeat=GetTickCount64();tick=i;
             int mode=(i/50)%2;
             const float clear[]={0,0,0,1};ctx->ClearRenderTargetView(color.Get(),clear);
             ctx->CopyResource(image.Get(),back.Get());
             D3D11_BOX box{0,0,0,1,1,1};ctx->UpdateSubresource(image.Get(),0,&box,&i,4,0);
-            CHECK(sync.ctx->Signal(sync.sharedFence.Get(),i));ctx->Flush();
+            CHECK(sync.ctx->Signal(sync.sharedFence.Get(),plainSync?2*i-1:i));ctx->Flush();
             auto start=steady_clock::now();
             CHECK(sync.allocators[0]->Reset());
             CHECK(sync.cmd->Reset(sync.allocators[0].Get(),nullptr));
@@ -321,6 +327,24 @@ int main(int argc,char** argv){
             std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
             sync.cmd->ResourceBarrier(1,&barrier);
             std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
+            if(plainSync){
+                CHECK(sync.cmd->Close());
+                // Stall the copy queue periodically. Inspect the pixel at
+                // the exact point where a proxy could consume the buffer.
+                std::thread unblock;
+                if(i%10==1){
+                    CHECK(sync.queue->Wait(delay.Get(),i));
+                    unblock=std::thread([&,i]{Sleep(8);delay->Signal(i);});
+                }
+                int rc=sync.submitBackBuffer(i);
+                const auto done=sync.displayFence->GetCompletedValue();
+                const bool ready=!rc&&done==2*i-1&&*static_cast<volatile UINT*>(mapped)==i;
+                if(unblock.joinable())unblock.join();
+                CHECK(sync.queue->Signal(sync.displayFence.Get(),2*i));
+                if(sync.awaitInput(sync.displayFence.Get(),2*i))return 195;
+                if(!ready){printf("FAIL plain frame %u, copy fence %llu, rc %d\n",i,done,rc);return 196;}
+                continue;
+            }
             if(mode&&sync.fence->GetCompletedValue()<i){
                 if(sync.queueInputCopy(i,sync.allocators[0].Get()))return 166;
             }
@@ -339,6 +363,7 @@ int main(int argc,char** argv){
             }
         }
         out->Unmap(0,nullptr);
+        if(plainSync){puts("PASS: 120 plain proxy frames, including 12 delayed copies, ready before Present");return 0;}
         for(int k=0;k<2;k++)printf("PASS %s producer %.2f copy %.2f us, 500 verified frames\n",k?"overlap":"serial",producer[k]/500,copy[k]/500);
         return 0;
     }

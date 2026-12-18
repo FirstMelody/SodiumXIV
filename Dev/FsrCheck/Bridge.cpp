@@ -1242,6 +1242,24 @@ struct Engine {
         CHECK(cmd->Reset(allocator,nullptr));
         return 0;
     }
+    int submitBackBuffer(UINT64 frame){
+        const UINT64 target=frame*2-1;
+        // FG has already gated the producer before tagging. Plain frames
+        // skip tagging, so order the copy behind the D3D11 producer here.
+        if(useNv&&plainOutput)CHECK(queue->Wait(fence.Get(),target));
+        ID3D12CommandList* work[]={cmd.Get()};
+        queue->ExecuteCommandLists(1,work);
+        if(!useNv)return 0;
+        // Turning FG off retains the Streamline proxy. Its private queue
+        // can consume the back buffer as soon as Present is called. Confirm
+        // this copy (odd fence) before Present, in both modes. The even
+        // fence after Present still controls retirement.
+        CHECK(queue->Signal(displayFence.Get(),target));
+#ifdef SODIUM_DLSSG
+        if(!plainOutput)return timedReady(displayFence.Get(),target,nvCopyWait);
+#endif
+        return awaitInput(displayFence.Get(),target);
+    }
     int presentUnified(UINT64 frame,bool cleanBack,float delta,bool cut, Snapshot* snapshot=nullptr){
         ComPtr<ID3D12Resource> back;
         CHECK(chain->GetBuffer(chain->GetCurrentBackBufferIndex(),IID_PPV_ARGS(&back)));
@@ -1272,11 +1290,7 @@ struct Engine {
         if(simulateStall && frame==6)Sleep(1100);
         markTime(0);
 #endif
-        if(useNv){
-            // Plain output has no tag-time readiness check. Active FG already
-            // queued the dependency or observed the completed producer fence.
-            if(plainOutput)CHECK(queue->Wait(fence.Get(),frame*2-1));
-        }else{
+        if(!useNv){
             const auto target=frame*2-1;
             auto value=fence->GetCompletedValue();
             if(value<target){
@@ -1296,16 +1310,9 @@ struct Engine {
 #ifdef FPCN_COMBO_TEST
         markTime(1);
 #endif
-        ID3D12CommandList* work[]={cmd.Get()};
-        queue->ExecuteCommandLists(1,work);
+        if(int rc=submitBackBuffer(frame))return rc;
 #ifdef SODIUM_DLSSG
         const bool earlyInput=useNv&&!plainOutput&&lastInputValue&&UINT64(W)*H>=6000000&&cadence.load()!=Cadence::LowLatency;
-        if(useNv&&!plainOutput){
-            // Do not let the proxy present the previous contents of this
-            // back buffer before the copy of this frame has completed.
-            CHECK(queue->Signal(displayFence.Get(),frame*2-1));
-            if(int rc=timedReady(displayFence.Get(),frame*2-1,nvCopyWait))return rc;
-        }
 #endif
         phase=4;
         // Reflex already schedules Streamline. Do not add a second worker timer.
