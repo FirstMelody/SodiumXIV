@@ -7,8 +7,29 @@ namespace FramePerfect;
 
 // Keep the upstream archives paired. Only an explicit, backed-up upgrade
 // may replace an existing renderer, using unmodified official bytes.
-internal sealed partial class LightwardenSetup(string game,string sodium,bool useControls=true,RuntimeCatalog.LightRelease? release=null)
+internal sealed partial class LightwardenSetup(string game,string configDirectory,bool useControls=true,RuntimeCatalog.LightRelease? release=null)
 {
+    // Pin a relocated launcher root once. Both the plugin and the post-exit
+    // helper then use the same physical backup and inventory directories.
+    // Never resolve a link inside pluginConfigs, installedPlugins or the game.
+    readonly string sodium=LauncherConfig(configDirectory);
+    static string LauncherConfig(string path){
+        var plugin=new DirectoryInfo(path);
+        var configs=plugin.Parent;
+        if(configs?.Parent is not {} launcher||
+           !plugin.Name.Equals("SodiumXIV",StringComparison.OrdinalIgnoreCase)||
+           !configs.Name.Equals("pluginConfigs",StringComparison.OrdinalIgnoreCase)||
+           !(launcher.Name.Equals("XIVLauncherCN",StringComparison.OrdinalIgnoreCase)||
+             launcher.Name.Equals("XIVLauncher",StringComparison.OrdinalIgnoreCase)))return path;
+        try{
+            if(launcher.Exists&&launcher.LinkTarget!=null&&
+               launcher.ResolveLinkTarget(true) is DirectoryInfo {Exists:true} target)
+                return Path.Combine(target.FullName,configs.Name,plugin.Name);
+        }catch(Exception e) when(e is IOException or UnauthorizedAccessException){
+            // Keep the original path so Safe can reject an unresolved link.
+        }
+        return path;
+    }
     internal RuntimeCatalog.LightRelease Target {get;}=release??RuntimeCatalog.Bundled.Light;
     internal string Version=>Target.Version;
     private Dictionary<string,string> Pinned=>Target.Hashes;
@@ -185,6 +206,8 @@ internal sealed partial class LightwardenSetup(string game,string sodium,bool us
         internal bool IncompleteHost {get;init;}
         internal string Invalid {get;init;}="";
         internal LightUpgrade? Upgrade {get;init;}
+        internal bool VersionUpgrade=>Upgrade!=null&&OlderRenderer;
+        internal bool OlderRenderer {get;init;}
         internal bool OldController {get;init;}
         internal bool InstalledThisSession {get;init;}
         internal bool CanAddControls=>!Newer&&Upgrade==null&&Invalid==""&&MissingControls&&Files==Resources.Length&&Standard&&Mode!=Host.OfferSodiumLight;
@@ -268,7 +291,7 @@ internal sealed partial class LightwardenSetup(string game,string sodium,bool us
         string invalid=Integrity(mode,hashes);
         bool prior=RuntimeCatalog.Older(local,Version);
         return new(files,File.Exists(Standard),configured,block,warning,mode,live,BuiltIn&&!File.Exists(controller)){
-            LocalVersion=local??"",RendererHash=hashes["Lightwarden.addon64"],
+            LocalVersion=local??"",RendererHash=hashes["Lightwarden.addon64"],OlderRenderer=prior,
             Upgrade=block==""&&(prior&&invalid==""||Resources.Contains(invalid)||invalid=="ReShade.fxh")?PlanUpgrade(mode):null,
             AddonHint=hint,
             IncompleteHost=mode==Host.SodiumLight&&HostFiles.Any(name=>name!="SodiumLight-Notices.txt"&&!File.Exists(Path.Combine(game,name))),

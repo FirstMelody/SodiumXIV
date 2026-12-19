@@ -67,7 +67,10 @@ internal sealed partial class LightwardenSetup
         }
     }
     FileStream LockChanges(){
-        var guard=new FileStream(Path.Combine(sodium,"lightwarden.lock"),FileMode.OpenOrCreate,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
+        string lockFile=Path.Combine(sodium,"lightwarden.lock");
+        LightInventory.Safe(lockFile);
+        LightInventory.Safe(Path.Combine(Backups,"pending.lock"));
+        var guard=new FileStream(lockFile,FileMode.OpenOrCreate,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
         try{
             Directory.CreateDirectory(Backups);
             using var pending=new FileStream(Path.Combine(Backups,"pending.lock"),FileMode.OpenOrCreate,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
@@ -119,7 +122,11 @@ internal sealed partial class LightwardenSetup
         void Add(string name,string expected){
             var file=Path.Combine(game,name);
             CheckPath(game,file);
-            plan.Files.Add((name,File.Exists(file)?CachedHash(file):"",expected));
+            string before=File.Exists(file)?CachedHash(file):"";
+            // Keep the exact accepted bytes in the plan. The helper still
+            // verifies the raw hash again after the game exits.
+            if(name==LightInventory.Header&&before!=""&&MatchesHeader(before))expected=before;
+            plan.Files.Add((name,before,expected));
         }
         foreach(var name in Resources)Add(name,Pinned[Path.GetFileName(name)]);
         Add(LightInventory.Header,Header.Hash);
@@ -213,6 +220,23 @@ internal sealed partial class LightwardenSetup
             ForgetHashes();
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
     }
+    // ReShade.fxh is shared with other installers. Accept UTF-8 BOM and
+    // CRLF only here, without relaxing verification of downloaded files.
+    string? equivalentHeader;
+    bool MatchesHeader(string hash){
+        if(hash==Header.Hash||hash==equivalentHeader)return true;
+        if(new FileInfo(Standard).Length>2L*Header.Size+3)return false;
+        byte[] bytes=File.ReadAllBytes(Standard);
+        if(LightInventory.Digest(bytes)!=hash)return false;
+        int used=0;
+        for(int i=bytes.AsSpan().StartsWith(System.Text.Encoding.UTF8.Preamble)?3:0;i<bytes.Length;i++){
+            if(bytes[i]=='\r'&&i+1<bytes.Length&&bytes[i+1]=='\n')continue;
+            bytes[used++]=bytes[i];
+        }
+        if(used!=Header.Size||Convert.ToHexString(SHA256.HashData(bytes.AsSpan(0,used)))!=Header.Hash)return false;
+        equivalentHeader=hash;
+        return true;
+    }
     string Integrity(Host mode,Dictionary<string,string> hashes){
         if(BuiltIn){
             foreach(var name in new[]{Controller,"SodiumLightApi.dll","dxgi.dll"}){
@@ -229,7 +253,7 @@ internal sealed partial class LightwardenSetup
             string path=Path.Combine(game,name);
             if(File.Exists(path)&&CachedHash(path)!=hashes[Path.GetFileName(name)])return name;
         }
-        if(File.Exists(Standard)&&CachedHash(Standard)!=Header.Hash)return "ReShade.fxh";
+        if(File.Exists(Standard)&&!MatchesHeader(CachedHash(Standard)))return "ReShade.fxh";
         return "";
     }
 }

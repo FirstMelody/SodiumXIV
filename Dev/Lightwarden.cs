@@ -166,19 +166,21 @@ public sealed partial class Plugin
         if(lwManagement is not {} m)return;
         var status=lwStatus;
         bool upgrade=!KeepLight&&status?.Upgrade!=null&&LwBlock==""&&lwError=="";
+        bool versionChange=status?.VersionUpgrade==true;
         if(m.Registered)ImGui.TextDisabled($"托管 {m.Created} · 复用 {m.Borrowed}"+
             (m.Restorable>0?$" · 可还原 {m.Restorable}":"")+(m.Paused?" · RenoDX 已停用":""));
         if(m.Drift!="")ImGui.TextColored(Warn,m.Drift);
         if(lwRunning)return;
         if(lwResult=="等待退出"){ImGui.TextColored(Warn,"等待退出 · 请重启游戏");return;}
         if(!KeepLight&&status is {Invalid.Length:>0} st)
-            ImGui.TextColored(Warn,(upgrade?"与 "+lwSetup.Version+" 不一致 · ":"校验不符 · ")+Path.GetFileName(st.Invalid));
-        if(lwResult=="Lightwarden 升级完成"&&status?.Installed==true)ImGui.TextDisabled(lwResult);
+            ImGui.TextColored(Warn,st.Invalid=="ReShade.fxh"?"共享文件 ReShade.fxh 内容不同，修复前请确认是否有自定义修改":
+                "校验不符 · "+Path.GetFileName(st.Invalid));
+        if(lwResult is "Lightwarden 升级完成" or "Lightwarden 组件已更新"&&status?.Installed==true)ImGui.TextDisabled(lwResult);
         if(lwResult.StartsWith("已解除管理")||lwResult.StartsWith("RenoDX"))ImGui.TextDisabled(lwResult);
         void Button(string key,string text){
             if(ImGui.Button(text))lwAction=key;
         }
-        if(upgrade&&ImGui.Button("备份并升级 Lightwarden")){
+        if(upgrade&&ImGui.Button(versionChange?"备份并升级 Lightwarden":"备份并修复光照组件")){
             lwUpgrade=status;
             lwAction="upgrade";
         }
@@ -215,7 +217,7 @@ public sealed partial class Plugin
             if(approved.AddonHint!="")ImGui.TextWrapped(approved.AddonHint);
         }
         ImGui.TextColored(Warn,action switch{
-            "upgrade"=>"退出游戏后升级至 "+lwSetup.Version+" · 需重启游戏",
+            "upgrade"=>versionChange?"退出游戏后升级至 "+lwSetup.Version+" · 需重启游戏":"退出游戏后备份并修复上述文件 · 需重启游戏",
             "repair"=>"备份后替换 "+Path.GetFileName(m.Repairable),
             "configure"=>"退出游戏后备份并配置深度和特效路径",
             "adopt"=>"登记 ReShade、Lightwarden 和 RenoDX，保留原文件",
@@ -263,7 +265,8 @@ public sealed partial class Plugin
         if(lwExpand)ImGui.SetNextItemOpen(true);
         var label=KeepLight?$"Lightwarden · 本地新版 {(RuntimeCatalog.Newer(lwVersion,lwSetup.Version)?lwVersion:lwStatus?.LocalVersion)}":
             lwStatus?.NeedsHost==true?"Lightwarden · 缺少特效宿主":
-            lwStatus?.Upgrade!=null?$"Lightwarden · {lwStatus.LocalVersion} → {lwSetup.Version}":
+            lwStatus?.VersionUpgrade==true?$"Lightwarden · {lwStatus.LocalVersion} → {lwSetup.Version}":
+            lwStatus?.Upgrade!=null?$"Lightwarden · {lwSetup.Version} · 文件待修复":
             LightInstalled?$"Lightwarden · 已安装 {lwStatus?.LocalVersion}":$"光照组件 · Lightwarden {lwSetup.Version} / ReShade / RenoDX";
         if(!ImGui.CollapsingHeader(label+"###lwSetup")){lwAction=null;lwConfirm=null;return;}
         if(lwExpand){lwExpand=false;ImGui.SetScrollHereY(0);}

@@ -30,7 +30,7 @@ internal static class Program
                 if(args[4].StartsWith(LightUpgrade.Prefix,StringComparison.Ordinal)){
                     try{LightUpgrade.Apply(args[2],backup,args[4]);}
                     finally{LightUpgrade.CleanStage(backup);}
-                    File.WriteAllText(log,"Lightwarden 升级完成");
+                    File.WriteAllText(log,"Lightwarden 组件已更新");
                     return 0;
                 }
                 string result;

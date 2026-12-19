@@ -272,6 +272,35 @@ internal static class LightwardenTests
             if(handler.Requests!=0)throw new Exception("redownloaded complete LW");
             if(!setup.Inspect().Complete||File.ReadAllText(ini)!=output||File.ReadAllText(settings)!=profile||
                Directory.GetFiles(setup.Backups,"*",SearchOption.AllDirectories).Length!=3)throw new Exception("repair");
+            // Formatting differences in this shared file must not trigger a
+            // same-version upgrade. Real edits still require explicit consent.
+            string header=Path.Combine(game,LightInventory.Header);
+            byte[] originalHeader=File.ReadAllBytes(header);
+            var lf=File.ReadAllText(header);
+            var crlf=lf.ReplaceLineEndings("\r\n");
+            foreach(var text in new[]{crlf,"\uFEFF"+lf,"\uFEFF"+crlf}){
+                File.WriteAllText(header,text);
+                setup.ForgetHashes();
+                if(setup.Inspect() is not {Complete:true,Upgrade:null,Invalid:""}||
+                   File.ReadAllText(header)!=text.TrimStart('\uFEFF'))throw new Exception("shared header false positive");
+            }
+            File.WriteAllText(header,crlf+"#define CUSTOM 1\n");
+            setup.ForgetHashes();
+            var repair=setup.Inspect();
+            if(repair.Invalid!="ReShade.fxh"||repair.Upgrade==null||repair.VersionUpgrade||
+               !repair.Upgrade.Replacements.SequenceEqual(new[]{LightInventory.Header}))
+                throw new Exception("shared header repair not isolated");
+            var editedHeader=File.ReadAllBytes(header);
+            string repairBackup="",repairAction="";
+            setup.StageUpgrade(repair,http,_=>{},(_,folder,action)=>{repairBackup=folder;repairAction=action;},
+                CancellationToken.None).GetAwaiter().GetResult();
+            if(!File.ReadAllBytes(header).SequenceEqual(editedHeader))throw new Exception("edited shared file written early");
+            LightUpgrade.Apply(game,repairBackup,repairAction);
+            setup.ForgetHashes();
+            if(!File.ReadAllBytes(header).SequenceEqual(originalHeader)||!setup.Inspect().Complete||
+               !File.ReadAllBytes(Path.Combine(repairBackup,"previous",LightInventory.Header)).SequenceEqual(editedHeader))
+                throw new Exception("same-version header repair or backup failed");
+            Console.WriteLine("PASS shared ReShade header LF, CRLF, BOM, real edit and same-version repair");
             using var zip=ZipFile.OpenRead(Path.Combine(dir,"latest.zip"));
             using var expected=zip.GetEntry("Lightwarden.dll")!.Open();
             using var dll=File.OpenRead(Directory.GetFiles(plugins,"Lightwarden.dll",SearchOption.AllDirectories).Single());
@@ -331,12 +360,19 @@ internal static class LightwardenTests
                 Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
                 File.Copy(Path.Combine(ext,name),dest);
             }
+            var shared=Path.Combine(oldGame,LightInventory.Header);
+            File.WriteAllText(shared,crlf);
+            var sharedHash=LightInventory.Hash(shared);
             var legacyRenderer=Path.Combine(oldGame,"Lightwarden.addon64");
             var legacyFx=Path.Combine(oldGame,LightInventory.Resources.Last());
             var oldIni=Path.Combine(oldGame,"ReShade.ini");
             File.WriteAllText(Path.Combine(oldGame,"d3d11.dll"),"external proxy");
             var oldControl=Path.Combine(oldGame,LightInventory.Control);
             File.WriteAllText(oldIni,input);
+            File.WriteAllText(legacyRenderer,"MZ"+new string(' ',256)+"Lightwarden add-on 1.208.4: loaded (test)");
+            var previous=oldSetup.Inspect();
+            if(!previous.VersionUpgrade||previous.LocalVersion!="1.208.4")
+                throw new Exception("older renderer must still offer an upgrade");
             File.WriteAllText(legacyRenderer,"legacy renderer");
             File.WriteAllText(legacyFx,"custom shader");
             oldSetup.Manage("adopt",(_,_,_)=>throw new Exception("adopt queued"));
@@ -361,6 +397,7 @@ internal static class LightwardenTests
             File.WriteAllText(legacyRenderer,"legacy renderer");
             Stage();
             LightUpgrade.Apply(oldGame,pending,operation);
+            if(LightInventory.Hash(shared)!=sharedHash)throw new Exception("upgrade rewrote equivalent shared header");
             if(!oldSetup.Inspect().Complete||oldSetup.ManagementState().Restorable!=2||!File.Exists(oldControl)||File.ReadAllText(oldIni)!=output)
                 throw new Exception("migration incomplete");
             oldSetup.Inventory().Remove(root.CreateSubdirectory("remove-upgrade").FullName);

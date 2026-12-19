@@ -316,6 +316,7 @@ if(!$check.IsFaulted -or $type.GetProperty('SelectedMode',$flags).GetValue($dlss
 if($type.GetProperty('ReserveLatency',$flags).GetValue($dlssProbe)){throw 'DLSS trial retained Reflex'}
 'PASS: DLSS trial rejects missing SDK and preserves active FSR and Reflex'
 & "$PSScriptRoot/TestPresets.ps1" -Assembly $asm -Generation $dlssProbe
+& "$PSScriptRoot/TestLightPaths.ps1" -Assembly $asm
 'PASS: bridge-only install, dependency detection, existing runtime reuse'
 if(!('SodiumTestHandler' -as [type])){
     Add-Type -TypeDefinition @"
