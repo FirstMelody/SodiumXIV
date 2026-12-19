@@ -3,7 +3,7 @@ import os, sys, subprocess as sp, pathlib, shutil, re, zipfile, json
 P=pathlib.Path
 here=P(__file__).resolve().parent
 dest=here.parents[1]/'Dev/obj/SodiumLight'
-rev='84f5e7e4cb278a77050e42436494005bc8fe70f8'
+rev='09cf01747d4284bf49add62ee8c6c67ce55fabc0'  # Lightwarden 1.208.6
 repo=P(os.environ.get('LW_SOURCE',dest/'upstream'))
 def run(*args,**kw): return sp.run(args,check=True,**kw)
 if not (repo/'.git').is_dir():
@@ -185,19 +185,6 @@ for p in src.glob('*.cs'):
         s=re.sub(r'^        (?:var desc = p\.PresetFind|if \(desc\.Length > 0\) \{ ImGui\.PushTextWrapPos).*\n','',s,flags=re.M)
         s=s.replace('PluginInterface.GetPluginConfigDirectory()', 'PanelDirectory')
         s=s.replace('"Loaded: none."','"未载入预设"').replace('"Loaded: "', '"当前预设 · "')
-    if p.name=='AtmosBridge.cs':
-        # Public source omits fields present in the 1.208.4 managed release.
-        s=s.replace('public uint FsrCtl;', 'public uint FsrCtl, FxCeil;')
-        s=s.replace('FsrCtl) = FsrCtl;', 'FsrCtl) = FsrCtl;\n        *(uint*)(ptr + 632) = FxCeil;')
-        s=s.replace('float rimScale = -1f)', 'float rimScale = -1f, float glow = -1f)')
-        s=s.replace('| rimBits;', '| rimBits | (float.IsFinite(glow) && glow >= 0 ? 8u | ((uint)MathF.Round(Math.Min(glow,1)*4095) << 4) : 0u);')
-        s=s.replace('public bool HasGearRim;', 'public bool HasGearRim, HasGlow, GlowRefused; public uint GlowDraws;')
-        s=s.replace('r.HasGearRim =', 'r.HasGlow=(r.Status & 256)!=0; r.GlowRefused=(r.Status & 512)!=0; r.GlowDraws=r.HasGlow?r.Status>>16:0;\n        r.HasGearRim =')
-        s=s.replace('float wideDark = 0f)', 'float wideDark = 0f, uint lendRadius = 0)')
-        s=s.replace('test, opacity, opacityCompare);', 'test, opacity, opacityCompare) | (Math.Min(lendRadius,63u)<<8);')
-        s=s.replace('byte> tag = default)', 'byte> tag = default, int limRays=0, float sizeFar=0)')
-        s=s.replace('limThick, 0, CharaBudgetMax) << 12) : 0u);',
-           'limThick, 0, CharaBudgetMax) << 12) | ((uint)Math.Clamp(limRays,0,12)<<16) : 0u) | (float.IsFinite(sizeFar) && sizeFar>0 ? 32u:0u);\n        *(float*)(ptr+1788)=float.IsFinite(sizeFar)&&sizeFar>0 ? Math.Clamp(sizeFar,1,1000) : 0;')
     if p.name=='Showcase.cs':
         s=s.replace('internal bool LwOn => config.Enabled', 'internal bool LwOn => !userOnly && config.Enabled')
         s=s.replace('ImGui.TextWrapped(GameOwnStatusText(p, c));','if (showing) ImGui.TextUnformatted(ExternalReShade ? "LW 已暂停" : "游戏原画");')

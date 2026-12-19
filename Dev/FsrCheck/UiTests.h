@@ -640,7 +640,7 @@ static int testUiState(ID3D11Device* device,ID3D11DeviceContext* context,ID3D11R
         puts("PASS: Acrylic overlay-only and paired transitions, glass, background and late text");
     }
     const char draws[]=R"(
-        float4 vs(uint vertex:SV_VertexID):SV_Position{return float4(vertex==2?3:-1,vertex==1?3:-1,0,1);}
+        float4 vs(uint vertex:SV_VertexID):SV_Position{return float4(vertex==2?3:-1,vertex==1?3:-1,vertex==2?1:0,1);}
         float4 ps():SV_Target{return float4(1,0,0,.25);}
     )";
     ComPtr<ID3D11VertexShader> vertex;
@@ -656,6 +656,7 @@ static int testUiState(ID3D11Device* device,ID3D11DeviceContext* context,ID3D11R
     ComPtr<ID3D11DepthStencilView> depthView;
     CHECK(device->CreateTexture2D(&desc,nullptr,&depth));
     CHECK(device->CreateDepthStencilView(depth.Get(),nullptr,&depthView));
+    context->ClearDepthStencilView(depthView.Get(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,1,0);
     context->OMSetRenderTargets(1,&target,depthView.Get());
     D3D11_RASTERIZER_DESC rasterDesc{};
     rasterDesc.CullMode=D3D11_CULL_NONE;rasterDesc.FillMode=D3D11_FILL_SOLID;rasterDesc.ScissorEnable=TRUE;
@@ -710,6 +711,52 @@ static int testUiState(ID3D11Device* device,ID3D11DeviceContext* context,ID3D11R
     context->Unmap(read.Get(),0);
     if(abs(transmittance-191)>1)return 180;
     printf("PASS: private mask %u, back buffer RGBA intact, OM/RS/VS/PS restored, UAV slot %u guarded\n",transmittance,engine.uiUavSlots-1);
+    // The triangle crosses z=.125 at x=16. Replay the same draw repeatedly
+    // without clearing the game DSV. Even its write-enabled state must survive.
+    desc.Width=32;
+    CHECK(device->CreateTexture2D(&desc,nullptr,read.ReleaseAndGetAddressOf()));
+    auto checkOcclusion=[&](ID3D11DepthStencilState* ds,float wall,UINT ref,int left,int right)->int{
+        context->ClearDepthStencilView(depthView.Get(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,wall,42);
+        context->OMSetDepthStencilState(ds,ref);
+        for(int frame=0;frame<4;frame++){
+            engine.uiAccepted=0;
+            engine.uiDraw(context,0,3,1,0,0,0);
+            ComPtr<ID3D11DepthStencilState> restoredState;
+            UINT stencilRef{};
+            context->OMGetDepthStencilState(&restoredState,&stencilRef);
+            if(restoredState.Get()!=ds||stencilRef!=ref||engine.uiUnsafe||engine.uiAccepted!=1)return 315;
+            const D3D11_BOX row{0,4,0,32,5,1};
+            context->CopySubresourceRegion(read.Get(),0,0,0,0,engine.uiT.Get(),0,&row);
+            CHECK(context->Map(read.Get(),0,D3D11_MAP_READ,0,&data));
+            auto values=static_cast<const BYTE*>(data.pData);
+            int l=values[4],r=values[28];
+            context->Unmap(read.Get(),0);
+            if(abs(l-left)>1||abs(r-right)>1){
+                printf("FAIL: mask frame %d reads %d/%d, expected %d/%d (wall %.3f, ref %u)\n",frame,l,r,left,right,wall,ref);
+                return 316;
+            }
+        }
+        return 0;
+    };
+    D3D11_DEPTH_STENCIL_DESC ds=CD3D11_DEPTH_STENCIL_DESC(D3D11_DEFAULT);
+    ds.DepthFunc=D3D11_COMPARISON_GREATER;
+    ds.StencilEnable=TRUE;
+    ds.FrontFace=ds.BackFace={D3D11_STENCIL_OP_INCR_SAT,D3D11_STENCIL_OP_INCR_SAT,
+                              D3D11_STENCIL_OP_INCR_SAT,D3D11_COMPARISON_EQUAL};
+    ComPtr<ID3D11DepthStencilState> reversed,readOnly;
+    CHECK(device->CreateDepthStencilState(&ds,&reversed));
+    if(int rc=checkOcclusion(reversed.Get(),1,42,255,255))return rc;
+    if(int rc=checkOcclusion(reversed.Get(),.125f,42,255,191))return rc;
+    if(int rc=checkOcclusion(reversed.Get(),0,41,255,255))return rc;
+    ds.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
+    ds.StencilEnable=FALSE;
+    CHECK(device->CreateDepthStencilState(&ds,&readOnly));
+    if(int rc=checkOcclusion(readOnly.Get(),.125f,0,255,191))return rc;
+    if(int rc=checkOcclusion(nullptr,.125f,0,191,255))return rc;
+    context->OMSetRenderTargets(1,&target,nullptr);
+    if(int rc=checkOcclusion(reversed.Get(),1,41,191,191))return rc;
+    context->OMSetDepthStencilState(nullptr,0);
+    puts("PASS: fully and partly occluded UI, reverse Z, stencil, default depth and HUD without a DSV");
     printf("PASS: OM UAV and stream output guards, PS alias isolation, straight and premultiplied RGBA8 ramps\n");
     return 0;
 }

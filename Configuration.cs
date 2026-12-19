@@ -93,6 +93,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool NrPromptSeen { get; set; }
     public int StreamlinePromptSeen { get; set; }
     public bool ShowPerformance { get; set; } = true;
+    public bool ShowDtr { get; set; } = true;
     public bool CompactPerformance { get; set; }
     // Older saved configs already contain PreferFlip/PreferGeneration/PreferIntel.
     // Only a fresh install uses adapter-based defaults until the first Apply.
@@ -125,6 +126,8 @@ public sealed class Configuration : IPluginConfiguration
     public int OutputTarget { get; set; } = 144;
     public bool LimitOriginal { get; set; }
     public int OriginalLimit { get; set; } = 60;
+    public bool LimitBackground { get; set; }
+    public int BackgroundLimit { get; set; } = 30;
     public List<GraphicsPreset> GraphicsPresets { get; set; } = [];
     public GraphicsPreset? PreviousPreset { get; set; }
     public void Save() => Plugin.PluginInterface.SavePluginConfig(this);

@@ -7,7 +7,7 @@ internal sealed partial class LightwardenSetup
 {
     internal LightInventory Inventory()=>new(game,Backups);
     internal sealed record Management(bool Registered,int Created,int Borrowed,int Restorable,bool Reno,bool Paused,bool HasReShade,bool Legacy,string Drift,string Repairable);
-    internal Management ManagementState(){
+    internal Management ManagementState(Status? status=null){
         var inventory=Inventory();
         bool Exists(string name)=>File.Exists(Path.Combine(game,name));
         var drift="";
@@ -16,7 +16,8 @@ internal sealed partial class LightwardenSetup
             var path=Path.Combine(game,name+(inventory.Paused&&LightInventory.Reno.Contains(name)?LightInventory.Disabled:""));
             if(expected!=""&&(!File.Exists(path)||CachedHash(path)!=expected)){drift=name+" 已变更";break;}
         }
-        var repairable=Resources.FirstOrDefault(name=>name!="Lightwarden.addon64"&&inventory.Owns(name)&&Exists(name)&&
+        status??=Inspect();
+        var repairable=status.Newer||RuntimeCatalog.Older(status.LocalVersion,Version)?"":Resources.FirstOrDefault(name=>name!="Lightwarden.addon64"&&inventory.Owns(name)&&Exists(name)&&
             CachedHash(Path.Combine(game,name))!=Pinned[Path.GetFileName(name)])??"";
         return new(inventory.Exists,inventory.Created,inventory.Borrowed,inventory.Restorable,LightInventory.Reno.Any(Exists),inventory.Paused,
             Exists("ReShade.ini"),LegacyFiles().Any(name=>!inventory.Owns(name)),drift,repairable);
@@ -187,6 +188,8 @@ internal sealed partial class LightwardenSetup
     internal async Task RepairAsset(string name,HttpClient http,CancellationToken ct){
         using var guard=LockChanges();
         var inventory=Inventory();
+        var status=Inspect();
+        if(status.Newer)return;
         if(!Resources.Contains(name)||name=="Lightwarden.addon64"||!inventory.Owns(name))
             throw new IOException("仅可修复托管的着色器和纹理");
         string target=Path.Combine(game,name);
@@ -204,11 +207,13 @@ internal sealed partial class LightwardenSetup
             ct.ThrowIfCancellationRequested();
             CheckPath(game,target);
             if(LightInventory.Hash(tmp)!=expected||LightInventory.Hash(target)!=before)throw new IOException("文件校验失败");
+            ForgetHashes();
+            if(Inspect().Newer)return;
             File.Replace(tmp,target,null);
             ForgetHashes();
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
     }
-    string Integrity(Host mode){
+    string Integrity(Host mode,Dictionary<string,string> hashes){
         if(BuiltIn){
             foreach(var name in new[]{Controller,"SodiumLightApi.dll","dxgi.dll"}){
                 if(name!=Controller&&mode!=Host.SodiumLight)continue;
@@ -222,7 +227,7 @@ internal sealed partial class LightwardenSetup
         }
         foreach(var name in Resources){
             string path=Path.Combine(game,name);
-            if(File.Exists(path)&&CachedHash(path)!=Pinned[Path.GetFileName(name)])return name;
+            if(File.Exists(path)&&CachedHash(path)!=hashes[Path.GetFileName(name)])return name;
         }
         if(File.Exists(Standard)&&CachedHash(Standard)!=Header.Hash)return "ReShade.fxh";
         return "";

@@ -91,6 +91,7 @@ Copy-Item "$root\XeMfg\LICENSE" "$fg\XeMFG-LICENSE.txt"
 Copy-Item "$root\FsrCheck\ANTILAG-LICENSE.txt" $fg
 Copy-Item "$root\..\assets\icon.png" $stage
 Copy-Item "$root\..\README.md" $stage
+Copy-Item "$root\..\assets\NR\SodiumNR-Notices.txt" $stage
 $zip = Join-Path $root "bin\Release\$package.zip"
 if ($WithSodiumLight) {
     Copy-Item "$root\obj\SodiumLight\SodiumLight-Notices.txt" $stage

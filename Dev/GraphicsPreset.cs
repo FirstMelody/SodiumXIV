@@ -138,6 +138,7 @@ public sealed record GraphicsPreset
         output.FsrUi=Math.Clamp(output.FsrUi,0,3);
         output.Rgb10=Math.Clamp(output.Rgb10,0,2);
         output.Original=Math.Clamp(output.Original,30,360);
+        output.BackgroundLimit=OriginalFrameLimiter.ClampBackground(output.BackgroundLimit);
         output.Target=output.Adaptive?Math.Clamp(output.Target,60,480):refresh;
         output.FollowRefresh&=!output.Adaptive;
         if(!Enum.IsDefined(output.Cadence))output.Cadence=FrameCadence.Balanced;

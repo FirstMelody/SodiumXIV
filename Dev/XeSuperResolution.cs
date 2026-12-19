@@ -13,6 +13,10 @@ internal sealed unsafe partial class FrameGeneration
     private delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,int> spatial;
     [StructLayout(LayoutKind.Sequential)]
     private struct SpatialPass {public nint Target,Input;}
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SpatialProbe {public nint Reason;public int Slot;}
+    private long nextSpatialLog;
+    private delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,SpatialPass*,SpatialProbe*,int> spatialV4;
     private SpatialPass priorSpatial;
     private delegate* unmanaged<SpatialPass*,void*,void> observeSpatial;
     private delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,SpatialPass*,int> spatialV3;
@@ -108,12 +112,14 @@ internal sealed unsafe partial class FrameGeneration
            NativeLibrary.TryGetExport(xeModule,"replaceSpatialV3",out var replace)){
             observeSpatial=(delegate* unmanaged<SpatialPass*,void*,void>)observe;
             spatialV3=(delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,SpatialPass*,int>)replace;
+            if(NativeLibrary.TryGetExport(xeModule,"replaceSpatialV4",out var report))
+                spatialV4=(delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,SpatialPass*,SpatialProbe*,int>)report;
         }
         closeXe=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(xeModule,"closeXe");
     }
     private void ReleaseXe(){
         if(xeSession!=0){closeXe(xeSession);xeSession=0;}
-        xeCode=int.MinValue;lastXe=0;lastLoggedXe=0;seenSpatial=false;
+        xeCode=int.MinValue;lastXe=0;lastLoggedXe=0;seenSpatial=false;nextSpatialLog=0;
         Interlocked.Exchange(ref lastGameInput,0);
         ResetScene();
     }
@@ -291,6 +297,13 @@ internal sealed unsafe partial class FrameGeneration
         }
         targetCount=0;scenePass=processed=false;
     }
+    private void LogSpatialMiss(uint w,uint h,int? rc,SpatialProbe probe,string route){
+        long now=Environment.TickCount64;
+        if(now<nextSpatialLog)return;
+        nextSpatialLog=now+10000;
+        string reason=probe.Reason==0?"-":Marshal.PtrToStringAnsi(probe.Reason)!;
+        log($"XeSS 空间通道 · {w}×{h} → {outWidth}×{outHeight} · rc={rc?.ToString()??"未调用"} · {reason} · PS={probe.Slot} · 连续={consecutiveSpatial} · {route}");
+    }
     private uint lastInputWidth,lastInputHeight,lastOutputWidth,lastOutputHeight;
     private bool ReportXe(int code,uint w,uint h,bool fromSpatial){
         if(lastGameInput!=0&&!capturingSpatialGame){
@@ -383,6 +396,10 @@ internal sealed unsafe partial class FrameGeneration
             ushort applied=*(ushort*)((byte*)rt+0x700);
             if(!XeScale.SceneSize(dev->Width,dev->Height,applied,cfg->GraphicsRezoScale,ref w,ref h,
                rt->DepthStencil->ActualWidth,rt->DepthStencil->ActualHeight,rt->Velocity->ActualWidth,rt->Velocity->ActualHeight)){
+                if(Environment.TickCount64>=nextSpatialLog){
+                    outWidth=dev->Width;outHeight=dev->Height;
+                    LogSpatialMiss(w,h,null,new(){Slot=-1},$"尺寸预检失败 · 深度 {rt->DepthStencil->ActualWidth}×{rt->DepthStencil->ActualHeight} · 运动 {rt->Velocity->ActualWidth}×{rt->Velocity->ActualHeight} · 已应用高度 {applied}");
+                }
                 ReportXe(3,w,h,true);return;
             }
             if(spatialOptions is {Mode:>0,Locked:true}&&
@@ -395,15 +412,25 @@ internal sealed unsafe partial class FrameGeneration
                 if(xeCode!=0||outWidth!=dev->Width||outHeight!=dev->Height)DescribeXe(target->D3D11Texture2D);
                 var depth=rt->DepthStencil->D3D11Texture2D;
                 var motion=rt->Velocity->D3D11Texture2D;
-                int rc=consecutiveSpatial
-                    ?spatialV3(sessionPtr,file,depth,motion,target->D3D11Texture2D,w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness,pass)
+                // scenePass proves a scene was bound this frame. If a different
+                // bind interrupted tracking, ClearSpatialPass already released
+                // both pointers. V3+ can still validate the game's output.
+                SpatialProbe probe=new(){Slot=-1};
+                int rc=spatialV4!=null
+                    ?spatialV4(sessionPtr,file,depth,motion,target->D3D11Texture2D,w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness,pass,&probe)
+                    :spatialV3!=null?spatialV3(sessionPtr,file,depth,motion,target->D3D11Texture2D,w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness,pass)
                     :spatial(sessionPtr,file,depth,motion,target->D3D11Texture2D,w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness);
                 // 5 means that only the already rendered game frame was
                 // verified. Never claim a XeSS frame or rescale it again.
-                capturingSpatialGame=rc==5&&!Rtx&&InWorld&&(Enabled||Combined)&&!Paused&&!PlainFrames&&
-                    !pendingColorChange&&dev->RequestResolutionChange==0&&outWidth==dev->Width&&outHeight==dev->Height&&
-                    sc->DepthStencil!=null&&cmd->DepthBuffer->D3D11Texture2D!=null&&
-                    cmd->DepthBuffer->D3D11Texture2D==sc->DepthStencil->D3D11Texture2D;
+                if(rc==5){
+                    string route=Rtx?"RTX":!InWorld?"未进入游戏":!(Enabled||Combined)?"未开启补帧":
+                        Paused||PlainFrames?"补帧暂停":pendingColorChange?"颜色模式变化":
+                        dev->RequestResolutionChange!=0||outWidth!=dev->Width||outHeight!=dev->Height?"尺寸变化":
+                        sc->DepthStencil==null||cmd->DepthBuffer->D3D11Texture2D==null||
+                        cmd->DepthBuffer->D3D11Texture2D!=sc->DepthStencil->D3D11Texture2D?"交换链深度不匹配":"";
+                    capturingSpatialGame=route.Length==0;
+                    LogSpatialMiss(w,h,rc,probe,capturingSpatialGame?"使用游戏画面补帧":route);
+                }else if(rc==3)LogSpatialMiss(w,h,rc,probe,"无法验证游戏画面");
                 if(!ReportXe(rc==5?3:rc,w,h,true)&&!capturingSpatialGame){
                     if(rc<0){UseXe=false;xeUnavailable=true;}
                     return;

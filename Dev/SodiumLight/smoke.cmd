@@ -1,7 +1,7 @@
 ﻿@echo off
 setlocal
 if not defined LW_FIXTURES (
-    echo Set LW_FIXTURES to a directory containing Lightwarden-1.208.4.zip and ReShade.fxh.
+    echo Set LW_FIXTURES to a directory containing the Lightwarden ZIP in runtimes.json and ReShade.fxh.
     exit /b 1
 )
 for %%I in ("%LW_FIXTURES%") do set "LW_FIXTURES=%%~fI"

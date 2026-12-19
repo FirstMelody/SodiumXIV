@@ -58,17 +58,17 @@ public sealed partial class Plugin
         lightMessage=message;
     }
 
-    private static (bool Single,bool Valid,long Window) ProbeLighting(bool verify){
+    private static (bool Single,bool Valid,long Window) ProbeLighting(string? expected){
         using var self=Process.GetCurrentProcess();
         var games=Process.GetProcessesByName("ffxiv_dx11");
         try{
             if(games.Length!=1||games[0].Id!=self.Id)return (false,false,0);
         }finally{foreach(var p in games)p.Dispose();}
         var window=self.MainWindowHandle;
-        if(verify){
+        if(expected!=null){
             var path=Path.Combine(AppContextGameDir(),"Lightwarden.addon64");
             using var file=File.OpenRead(path);
-            if(Convert.ToHexString(SHA256.HashData(file))!=LightLink.RendererHash)return (true,false,0);
+            if(Convert.ToHexString(SHA256.HashData(file))!=expected)return (true,false,0);
         }
         return (true,true,window);
     }
@@ -94,7 +94,7 @@ public sealed partial class Plugin
                 lightProbe=null;
                 var (single,valid,window)=check.GetAwaiter().GetResult();
                 if(!single){StopLightLink("多开时已暂停内置光照，避免写入其他游戏窗口");return;}
-                if(!valid){StopLightLink("渲染组件与官方 1.208.4 校验值不同，已暂停");return;}
+                if(!valid){StopLightLink("渲染组件校验值已变化，内置控制已暂停");return;}
                 if(window==0){StopLightLink("等待游戏窗口");return;}
                 lightVerified=true;
                 if(lightWindow!=window)StopLightLink("重新匹配游戏窗口");
@@ -119,7 +119,7 @@ public sealed partial class Plugin
                     return;
                 }
                 if(lightProbe==null&&panelFailure==""){
-                    var verify=!lightVerified;
+                    var verify=lightVerified?null:lwStatus.RendererHash;
                     lightProbe=Task.Run(()=>ProbeLighting(verify));
                 }
             }

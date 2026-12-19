@@ -32,11 +32,10 @@ internal static class LightMaster
     }
 }
 
-// Lightwarden 1.208.4. The renderer owns status fields in both blocks. Only
+// Lightwarden shared layout. The renderer owns status fields in both blocks. Only
 // write documented input offsets and publish each block with its own sequence.
 internal sealed class LightLink : IDisposable
 {
-    internal const string RendererHash="FA8DEB58652DA6CC1A568B7E3D00D1E29328C6209E0562D000EC2FC35CC30D5E";
     const int Scene=256;
     readonly MemoryMappedViewAccessor fx,game;
     readonly long window;

@@ -8,7 +8,8 @@ internal sealed unsafe partial class FrameGeneration
     internal volatile bool Flip;
     internal volatile string FlipStatus="跟随游戏原生输出";
     [DllImport("user32.dll")]private static extern nint GetForegroundWindow();
-    [DllImport("user32.dll")]private static extern uint GetWindowThreadProcessId(nint window,out uint id);
+    [DllImport("user32.dll")]private static extern bool IsIconic(nint window);
+    [DllImport("user32.dll")]private static extern bool IsWindowVisible(nint window);
     private void FlipNote(string value){FlipStatus=value;log("Flip · "+value);}
     internal void ToggleOutput(bool enable,bool test=false)
     {
@@ -27,7 +28,8 @@ internal sealed unsafe partial class FrameGeneration
     }
     internal static bool GameForeground(){
         var device=Device.Instance();
-        return device!=null && (nint)device->hWnd!=0 && GetForegroundWindow()==(nint)device->hWnd;
+        var window=device==null?0:(nint)device->hWnd;
+        return window!=0&&GetForegroundWindow()==window&&!IsIconic(window)&&IsWindowVisible(window);
     }
     internal void OutputTick()
     {

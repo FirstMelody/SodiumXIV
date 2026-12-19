@@ -180,6 +180,7 @@ public sealed partial class Plugin
         string cap=o.Generation&&o.Adaptive?$"目标 {o.Target} FPS":
             o.Generation&&o.FollowRefresh?$"跟随刷新率 {o.Target} Hz":"";
         if(o.Limit)cap+=(cap.Length==0?"":" · ")+$"原帧 ≤ {o.Original} FPS";
+        if(o.LimitBackground)cap+=(cap.Length==0?"":" · ")+$"后台 ≤ {o.BackgroundLimit} FPS";
         return cap.Length==0?"不限制原帧":cap;
     }
 

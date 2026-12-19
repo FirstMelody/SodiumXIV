@@ -1,6 +1,7 @@
 #define FPCN_COMBO_TEST
 #include "Bridge.cpp"
 #include "UiTests.h"
+#include "PopupTests.h"
 #include "../DlssG/Retirement.h"
 #define XE_TEST
 #undef API
@@ -62,6 +63,8 @@ int main(int argc,char** argv){
         }
     }).detach();
     if(argc>1 && std::string_view(argv[1])=="focus"){
+        if(int rc=testPopupFocus(true))return rc;
+        if(int rc=testPopupFocus(false))return rc;
         {
             using R=sl::Result;
             unsigned waited=0;

@@ -119,7 +119,42 @@ internal static class CongestionTests
         if(budget.Bypass||budget.Level!=2)throw new Exception("official proxy must not pause and reuse");
         Console.WriteLine("PASS: GPU budget, queue bursts, GPose deficit, guarded windows and probe backoff");
     }
+    private static void CheckCudaRetirement(){
+        var policy=new OutputCongestion();
+        long now=90000;
+        policy.Start(now-5000);
+        CongestionAction Feed(int offered=24,int real=14,int busy=10,int shown=56,double ms=98,
+            int gpu=35,int factor=2,bool active=true,int missed=-1)=>
+            policy.Observe(now+=1000,1000,active,offered,real,shown,busy,missed<0?busy:missed,
+                .43,ms,cudaMultiplier:factor,gpu:gpu);
+        for(int i=0;i<6;i++){
+            if(Feed()!=0||Feed(14,14,0,28)!=0||Feed(factor:0)!=0||Feed(ms:15)!=0||
+                Feed(factor:4,gpu:99)!=0||Feed(busy:1,missed:10)!=0||Feed(active:false)!=0||
+                Feed(29,30,0,120,1.08,41,4)!=0)throw new Exception("CUDA false positive");
+        }
+        if(policy.SuspectCuda)throw new Exception("single slow input poisoned CUDA session");
+        // Dec 19, 22:29:33: a fast Present, then queue protection capped input at 24.
+        if(Feed(77,14,63,56,128.28,47)!=0||Feed(24,14,11,56,88.1,20)!=0||
+           !policy.SuspectCuda||Feed(ms:84)!=CongestionAction.Drain)throw new Exception("missed stale CUDA state");
+        foreach(var expected in new[]{CongestionAction.Rebuild,CongestionAction.Original}){
+            policy.Start(now);
+            for(int i=1;i<9;i++)if(Feed()!=0)throw new Exception("early CUDA retry");
+            if(Feed()!=expected)throw new Exception("unbounded CUDA retry");
+            if(expected==CongestionAction.Rebuild){
+                policy.Rebuilt(now);
+                policy.NewSession();
+                if(policy.SuspectCuda)throw new Exception("new swap chain inherited congestion");
+            }
+        }
+        policy=new OutputCongestion();
+        policy.Start(now-5000);
+        if(Feed(shown:28)!=0||Feed(shown:28)!=0||Feed(shown:28)!=CongestionAction.Drain)
+            throw new Exception("low GPU CUDA stall with consistent counters");
+        Console.WriteLine("PASS CUDA timeout replay, bounded recovery, fresh session and low-rate exclusions");
+    }
+
     internal static void Run(){
+        CheckCudaRetirement();
         CheckFrameBudget();
         ReplayFsr();
         CheckOriginalThroughput();

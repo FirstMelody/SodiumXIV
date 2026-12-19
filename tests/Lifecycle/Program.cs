@@ -16,11 +16,26 @@ class Program
     static string dll="",root="";
     static bool fail,decline,wrongRemoval;
     static bool gameUiHidden,gposing;
-    static int saves;
+    static int saves,dtrGets,dtrRemovals;
+    static bool loggedIn,dtrShown,dtrUserHidden;
+    static string? dtrText;
     static object? Handle(MethodInfo method,object?[] args){
         var name=method.Name;
         var result=method.ReturnType;
         switch(name){
+            case "get_IsLoggedIn":return loggedIn;
+            case "Get" when method.DeclaringType?.Name=="IDtrBar":{
+                if(!Equals(args[0],"SodiumXIV"))throw new Exception("Unexpected DTR title");
+                dtrGets++;
+                return Proxy(result);
+            }
+            case "get_Shown":return dtrShown;
+            case "get_UserHidden":return dtrUserHidden;
+            case "set_Shown":dtrShown=(bool)args[0]!;return null;
+            case "set_Text" when method.DeclaringType?.Name=="IDtrBarEntry":
+                dtrText=args[0]?.GetType().GetProperty("TextValue")?.GetValue(args[0])?.ToString()??args[0]?.ToString();
+                return null;
+            case "Remove" when method.DeclaringType?.Name=="IDtrBarEntry":dtrRemovals++;return null;
             case "get_GameUiHidden":return gameUiHidden;
             case "get_IsGPosing":return gposing;
             case "GetPluginConfigDirectory":return root;
@@ -130,6 +145,83 @@ class Program
         if(saves!=4||Read("XeSpatialMode") is not 0||Read("UseAutomaticOutput") is not true||
            gt.GetProperty("Changing",flags)!.GetValue(gen) is true)throw new Exception("SR undo depended on missing FG");
     }
+    static void TestDtr(object plugin,object row){
+        const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
+        var type=plugin.GetType();
+        var gen=type.GetField("fg",fields)!.GetValue(plugin)!;
+        var gt=gen.GetType();
+        var cfg=type.GetField("quality",fields)!.GetValue(plugin)!;
+        var hud=cfg.GetType().GetProperty("ShowPerformance")!;
+        hud.SetValue(cfg,false);
+        void Set(string name,object value)=>gt.GetField(name,fields)!.SetValue(gen,value);
+        long now=(long)row.GetType().GetProperty("Time")!.GetValue(row)!;
+        int initial=dtrGets;
+        dtrText=null;
+        dtrShown=dtrUserHidden=loggedIn=false;
+        Set("hasAdapter",false);
+        Set("InWorld",true);
+        Set("Paused",false);
+        Set("Flip",false);
+        Set("Combined",false);
+        Set("Enabled",false);
+        void Tick(int ms)=>type.GetMethod("UpdateDtr",fields)!.Invoke(plugin,[now+ms]);
+        void Check(string value){
+            if(!dtrShown||dtrText!=value)throw new Exception($"DTR expected {value}, got {dtrText}, shown={dtrShown}");
+        }
+        void Output(int ms,long count,long elapsed)=>gt.GetMethod("RecordOutput",fields)!.Invoke(gen,[now+ms,count,elapsed]);
+        void Toggle()=>type.GetMethod("HandleCommand",fields)!.Invoke(plugin,["/sodium","dtr"]);
+        Tick(-500);
+        if(dtrGets!=initial)throw new Exception("DTR registered before login");
+        loggedIn=true;
+        Tick(0);
+        Check("原始 60 · 实际 60 · GPU --");
+        Set("Flip",true);
+        Set("showing",true);
+        Output(500,57,1000);
+        Tick(500);
+        Check("原始 60 · 实际 57 · GPU --");
+        Set("Flip",false);
+        Set("Combined",true);
+        Output(1000,140,1250);
+        Tick(1000);
+        Check("原始 60 · 实际 112 · GPU --");
+        Set("Paused",true);
+        Tick(1500);
+        Check("原始 60 · 实际 60 · GPU --");
+        Set("Paused",false);
+        Tick(3000);
+        Check("原始 -- · 实际 -- · GPU --");
+        Set("Combined",false);
+        Set("Enabled",true);
+        Set("Rate","FG");
+        Output(3500,89,1000);
+        Tick(3500);
+        Check("原始 -- · 实际 89 · GPU --");
+        dtrUserHidden=true;
+        Output(4000,180,1000);
+        Tick(4000);
+        Check("原始 -- · 实际 89 · GPU --");
+        dtrUserHidden=false;
+        Output(4500,180,3500);
+        Tick(4500);
+        Check("原始 -- · 实际 -- · GPU --");
+        var text=type.GetMethod("DtrText",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,[60,117,41]);
+        if(!Equals(text,"原始 60 · 实际 117 · GPU 41%"))throw new Exception("DTR fields: "+text);
+        Toggle();
+        Tick(4501);
+        if(dtrShown)throw new Exception("DTR still visible after command");
+        Toggle();
+        Tick(4502);
+        Check("原始 -- · 实际 -- · GPU --");
+        loggedIn=false;
+        Tick(5100);
+        if(dtrShown)throw new Exception("DTR still visible after logout");
+        loggedIn=true;
+        Tick(5600);
+        Check("原始 -- · 实际 -- · GPU --");
+        if(dtrGets!=initial+1||hud.GetValue(cfg) is not false)throw new Exception("DTR registered twice or enabled HUD");
+        loggedIn=false;
+    }
     static void TestFilterOutput(object plugin){
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
         var type=plugin.GetType();
@@ -187,7 +279,7 @@ class Program
             TestPresetSwitch(plugin);
             TestFilterOutput(plugin);
             // Collapsed ImGui windows keep the open flag and the last selected tab.
-            foreach(var name in new[]{"GameGui","ClientState","Condition"}){
+            foreach(var name in new[]{"GameGui","ClientState","Condition","DtrBar"}){
                 var prop=type.GetProperty(name,BindingFlags.Static|BindingFlags.NonPublic)!;
                 prop.SetValue(null,Proxy(prop.PropertyType));
             }
@@ -238,8 +330,11 @@ class Program
                    zip.GetEntry("modules.txt")?.Length is null or 0||zip.GetEntry("timeline.csv")?.Length is null or 0)
                     throw new Exception("Missing report");
             }
+            int before=dtrRemovals;
+            TestDtr(plugin,history.GetValue(0)!);
             plugin.Dispose();
             plugin.Dispose();
+            if(dtrRemovals!=before+1)throw new Exception("DTR entry was leaked or removed twice");
         }catch(TargetInvocationException ex) when(fail && ex.InnerException?.Message=="simulated Draw registration failure"){}
         if(wrongRemoval)throw new Exception("Removed another plugin's command");
         using(var log=File.Open(Path.Combine(root,"startup.log"),FileMode.Open,FileAccess.Read,FileShare.None)){
@@ -273,6 +368,7 @@ class Program
                 }
                 if(weak.IsAlive)throw new Exception($"Plugin retained at round {i}");
             }
+            Console.WriteLine("PASS DTR native, Flip, FG, standalone, pause, expiry, GPU, command, visibility, relog and cleanup");
             Console.WriteLine("PASS 12 plugin unloads with normal disposal, failed startup and command conflict");
         }finally{temp.Delete(true);}
     }

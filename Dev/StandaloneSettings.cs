@@ -167,9 +167,7 @@ public sealed partial class Plugin
     {
         bool extended=(snapshot.Capabilities&32)!=0;
         if(ImGui.SmallButton("RenoDX 经典")){
-            var model=new FileInfo(Path.Combine(NrRoot,NrInstaller.Model));
-            bool native=model.Exists && model.Length==NrInstaller.Native.Size;
-            var classic=NrPreset.Classic(native);
+            var classic=NrPreset.Classic();
             if(classic.Keys.Any(key=>!NrPreset.Routing(key)&&!nrSettings.Exists(x=>x.Key==key)))
                 nrMessage="请更新 SodiumNR 运行库";
             else StageNrPreset(classic,true);

@@ -309,56 +309,67 @@ API void observeSpatial(SpatialPass* pass,ID3D11Texture2D* back){
 }
 // A game-rendered frame can still feed FG when the pre-scale colour is
 // unavailable. Validate the actual output, viewport, depth and motion first.
-static bool spatialFrame(ID3D11DeviceContext* ctx,ID3D11Device* dev,ID3D11Texture2D* depth,
-                         ID3D11Texture2D* velocity,const D3D11_TEXTURE2D_DESC& o,UINT w,UINT h){
-    if(!allowed(o.Format)||o.SampleDesc.Count!=1||o.ArraySize!=1||o.MipLevels!=1||
-       w<128||h<72||w>=o.Width||h>=o.Height||w*3+2<o.Width||h*3+2<o.Height||
-       std::abs(INT64(w)*o.Height-INT64(h)*o.Width)>3LL*std::max(o.Width,o.Height))return false;
+// Only static strings cross the call boundary, consumed before unloading Xe.
+struct SpatialProbe {const char* reason=nullptr;int slot=-1;};
+static const char* spatialRejection(ID3D11DeviceContext* ctx,ID3D11Device* dev,ID3D11Texture2D* depth,
+                          ID3D11Texture2D* velocity,const D3D11_TEXTURE2D_DESC& o,UINT w,UINT h){
+    if(!allowed(o.Format)||o.SampleDesc.Count!=1||o.ArraySize!=1||o.MipLevels!=1)return "output format";
+    if(w<128||h<72||w>=o.Width||h>=o.Height||w*3+2<o.Width||h*3+2<o.Height||
+       std::abs(INT64(w)*o.Height-INT64(h)*o.Width)>3LL*std::max(o.Width,o.Height))return "scale/aspect";
     D3D11_TEXTURE2D_DESC d{},v{};depth->GetDesc(&d);velocity->GetDesc(&v);
     if(v.Format!=DXGI_FORMAT_R16G16_FLOAT||
-       (d.Format!=DXGI_FORMAT_R24G8_TYPELESS&&d.Format!=DXGI_FORMAT_D24_UNORM_S8_UINT))return false;
-    for(auto a:{d,v})if(a.Width!=w||a.Height!=h||a.SampleDesc.Count!=1||a.ArraySize!=1||a.MipLevels!=1)return false;
-    for(auto t:{depth,velocity}){ComPtr<ID3D11Device> gpu;t->GetDevice(&gpu);if(gpu.Get()!=dev)return false;}
+       (d.Format!=DXGI_FORMAT_R24G8_TYPELESS&&d.Format!=DXGI_FORMAT_D24_UNORM_S8_UINT))return "depth/motion format";
+    for(auto a:{d,v})if(a.Width!=w||a.Height!=h||a.SampleDesc.Count!=1||a.ArraySize!=1||a.MipLevels!=1)return "depth/motion dimensions";
+    for(auto t:{depth,velocity}){ComPtr<ID3D11Device> gpu;t->GetDevice(&gpu);if(gpu.Get()!=dev)return "device";}
     UINT count=1;D3D11_VIEWPORT vp{};ctx->RSGetViewports(&count,&vp);
-    return count==1&&vp.TopLeftX==0&&vp.TopLeftY==0&&vp.Width==o.Width&&vp.Height==o.Height;
+    if(count!=1||vp.TopLeftX!=0||vp.TopLeftY!=0||vp.Width!=o.Width||vp.Height!=o.Height)return "viewport";
+    return nullptr;
 }
 // Called before the UI target bind. Only consume a render-sized scene,
 // never pass a game-upscaled backbuffer to XeSS as low-resolution colour.
-API int replaceSpatialV3(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
-    ID3D11Texture2D* expected,UINT w,UINT h,int cut,int preset,float strength,const SpatialPass* pass){
+API int replaceSpatialV4(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
+    ID3D11Texture2D* expected,UINT w,UINT h,int cut,int preset,float strength,const SpatialPass* pass,SpatialProbe* probe){
+    if(probe)*probe={};
+    auto reject=[&](const char* reason){if(probe)probe->reason=reason;return 3;};
     if(!std::isfinite(strength)||strength<0||strength>1||(preset&&(preset<100||preset>106)))return -2;
-    if(!depth||!velocity||!expected)return 3;
+    if(!depth||!velocity||!expected)return reject("missing texture");
     ComPtr<ID3D11Device> dev;expected->GetDevice(&dev);
     ComPtr<ID3D11DeviceContext> ctx;dev->GetImmediateContext(&ctx);
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11DepthStencilView> boundDepth;
-    ctx->OMGetRenderTargets(1,&rtv,&boundDepth);if(!rtv)return 3;
+    ctx->OMGetRenderTargets(1,&rtv,&boundDepth);if(!rtv)return reject("missing RTV");
     ComPtr<ID3D11Resource> target;rtv->GetResource(&target);
-    if(target.Get()!=expected)return 3;
+    if(target.Get()!=expected)return reject("RTV mismatch");
     D3D11_TEXTURE2D_DESC out{};expected->GetDesc(&out);
-    if(w>out.Width||h>out.Height||!h||!w)return 3;
+    if(w>out.Width||h>out.Height||!h||!w)return reject("dimensions");
     if(w==out.Width&&h==out.Height)
         return dispatchXe(s,path,expected,depth,velocity,expected,w,h,0,0,float(w),float(h),cut,preset,strength);
-    ComPtr<ID3D11ShaderResourceView> view;ctx->PSGetShaderResources(0,1,&view);
-    ComPtr<ID3D11Resource> first;
-    if(view)view->GetResource(&first);
-    // For a two-stage upscale the final pass must actually read the
-    // intermediate just rendered. A same-sized, unrelated SRV is not proof.
-    if(!boundDepth&&pass&&pass->input&&pass->target==first.Get())view=pass->input;
-    else if(!boundDepth&&pass&&pass->target&&!first){
-        // Some final passes use a nonzero slot. Require the exact preceding
-        // render target, not the first texture of a plausible size.
-        ID3D11ShaderResourceView* slots[7]{};
-        ctx->PSGetShaderResources(1,7,slots);
-        for(auto item:slots)if(item){
-            ComPtr<ID3D11Resource> r;item->GetResource(&r);
-            if(pass->target==r.Get())view=pass->input?pass->input:item;
-            item->Release();
+    ComPtr<ID3D11ShaderResourceView> first,view;ctx->PSGetShaderResources(0,1,&first);
+    ComPtr<ID3D11Resource> source;
+    if(first)first->GetResource(&source);
+    int slot=first?0:-1;
+    // Prefer an exact resource match even if PS 0 contains a different input.
+    // Never pick a nonzero slot by dimensions alone.
+    if(!boundDepth&&pass&&pass->target){
+        if(pass->target==source.Get())view=pass->input;
+        else{
+            ID3D11ShaderResourceView* slots[7]{};
+            ctx->PSGetShaderResources(1,7,slots);
+            for(int i=0;i<7;i++)if(auto item=slots[i]){
+                if(!view){
+                    ComPtr<ID3D11Resource> r;item->GetResource(&r);
+                    if(pass->target==r.Get()){view=pass->input?pass->input:item;slot=i+1;}
+                }
+                item->Release();
+            }
         }
     }
-    if(view){
-        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};view->GetDesc(&srv);
-        ComPtr<ID3D11Resource> r;view->GetResource(&r);
+    // A stale or unusable intermediate must not hide a valid direct scene.
+    for(auto candidate:{view.Get(),first.Get()}){
+        if(!candidate)continue;
+        if(probe)probe->slot=candidate==view.Get()?slot:0;
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};candidate->GetDesc(&srv);
+        ComPtr<ID3D11Resource> r;candidate->GetResource(&r);
         ComPtr<ID3D11Texture2D> color;
         if(srv.ViewDimension==D3D11_SRV_DIMENSION_TEXTURE2D&&!srv.Texture2D.MostDetailedMip&&
            inputFormat(srv.Format)&&r.Get()!=expected&&r.Get()!=depth&&r.Get()!=velocity&&SUCCEEDED(r.As(&color))){
@@ -367,7 +378,15 @@ API int replaceSpatialV3(Session** s,const wchar_t* path,ID3D11Texture2D* depth,
                 return dispatchXe(s,path,color.Get(),depth,velocity,expected,w,h,0,0,float(w),float(h),cut,preset,strength,srv.Format);
         }
     }
-    return !boundDepth&&pass&&spatialFrame(ctx.Get(),dev.Get(),depth,velocity,out,w,h)?5:3;
+    if(boundDepth)return reject("depth bound");
+    if(!pass)return reject("V2");
+    if(auto reason=spatialRejection(ctx.Get(),dev.Get(),depth,velocity,out,w,h))return reject(reason);
+    if(probe)probe->reason="verified game frame";
+    return 5;
+}
+API int replaceSpatialV3(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
+    ID3D11Texture2D* expected,UINT w,UINT h,int cut,int preset,float strength,const SpatialPass* pass){
+    return replaceSpatialV4(s,path,depth,velocity,expected,w,h,cut,preset,strength,pass,nullptr);
 }
 API int replaceSpatialV2(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
     ID3D11Texture2D* expected,UINT w,UINT h,int cut,int preset,float strength){

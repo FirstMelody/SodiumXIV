@@ -6,7 +6,7 @@ SodiumLight 是 SodiumXIV 内置的可选光照组件。它采用 ReShade 6.8.0 
 
 1. 通过卫月安装或更新 SodiumXIV。未选择 Lightwarden 时，插件不会往游戏目录安装光照组件。
 2. 输入 /sodium lw。已有 ReShade 的环境沿用原有安装。只有未检测到现有代理或配置冲突时，才会显示安装 SodiumLight 的选项。
-3. 确认后，插件下载并校验 Lightwarden 1.208.4 的渲染包，安装 SodiumLightControl.addon64。内置模式不需要额外安装 Lightwarden 卫月插件。原版渲染文件已就绪时可选择“补齐内置控制组件”。选择专用宿主时会在游戏目录新增 dxgi.dll、SodiumLightApi.dll、SodiumLight.ini、SodiumLightPreset.ini 和许可声明。不要同时安装其他 DXGI 代理。
+3. 确认后，插件按运行库清单下载并校验配套的 Lightwarden 渲染包，安装 SodiumLightControl.addon64。内置模式不需要额外安装 Lightwarden 卫月插件。原版渲染文件已就绪时可选择“补齐内置控制组件”。选择专用宿主时会在游戏目录新增 dxgi.dll、SodiumLightApi.dll、SodiumLight.ini、SodiumLightPreset.ini 和许可声明。不要同时安装其他 DXGI 代理。
 4. 完整退出并重新启动游戏。卫月的 ReShade 处理选 reshade_overlay。用 /sodium lw 打开内置光照。若已在卫月中启用原版 Lightwarden，请先停用它，内置调节会自动让位。超分、补帧交给 SodiumXIV，使用 SDR。
 5. 首次编译可能暂时卡顿。若有异常，保留游戏目录的 SodiumLight.log，并记录所用补帧引擎、UI 分离设置、分辨率和触发场景。
 
@@ -14,7 +14,7 @@ SodiumLight 是 SodiumXIV 内置的可选光照组件。它采用 ReShade 6.8.0 
 
 每个插件版本首次检查依赖时，未安装的用户可选择 Lightwarden。默认不勾选。也可以在「运行库与状态」中补装。安装后显示独立的 Lightwarden 标签页。输入 /sodium lw 可直接打开对应页面。原版卫月插件运行时优先由原版接管。多开时暂停内置控制。
 
-Light 包配合 SodiumLight 专用宿主时，使用基于 Lightwarden 1.208.4 的中文面板。首次接入时将原版设置和 .lwpreset 文件复制到 SodiumXIV 配置目录下的 Lightwarden 子目录。原版设置不再随内置控制更新。导入时关闭原版 HDR 和超分接管，避免与 SodiumXIV 重复控制。后期独立保存到游戏目录的 SodiumLightPreset.ini。关闭总开关或对比游戏原画时暂停专用宿主的全部后期绘制，保留预设勾选和参数。游戏版本自检失败的功能会受限。部分动态提示保留英文。
+Light 包配合 SodiumLight 专用宿主时，使用基于 Lightwarden 1.208.6 的中文面板。首次接入时将原版设置和 .lwpreset 文件复制到 SodiumXIV 配置目录下的 Lightwarden 子目录。原版设置不再随内置控制更新。导入时关闭原版 HDR 和超分接管，避免与 SodiumXIV 重复控制。后期独立保存到游戏目录的 SodiumLightPreset.ini。关闭总开关或对比游戏原画时暂停专用宿主的全部后期绘制，保留预设勾选和参数。游戏版本自检失败的功能会受限。部分动态提示保留英文。
 
 外部 ReShade 完整附加组件版配合新版控制组件也可使用中文面板。旧版可在「运行库与状态」选择退出游戏后更新控制组件。更新前沿用兼容面板。
 
@@ -40,4 +40,4 @@ Light 包配合 SodiumLight 专用宿主时，使用基于 Lightwarden 1.208.4 �
 
 使用 PowerShell 7 执行 Dev/Pack.ps1 -WithSodiumLight。需要常规打包环境以及 Git、Python 3.9+、MSVC、Visual Studio CMake、Ninja 和 Windows SDK 的 fxc。首次构建会在 Dev/obj 下获取锁定的上游源码。普通构建只使用其 SDK 头文件编译控制组件，不包含专用宿主。Light 包另需构建宿主依赖的子模块。
 
-将环境变量 LW_FIXTURES 设为包含原版 Lightwarden-1.208.4.zip、latest.zip 和 ReShade.fxh 的目录。运行 Dev/SodiumLight/smoke.cmd repeat 在独立进程重建设备三次，再运行 dotnet run --project tests/CoreTests.csproj -c Release -p:WithSodiumLight=true 检查安装和冲突处理。额外设置 LW_RESHADE_DLL 指向可信的原版 ReShade 6.8.0 64 位完整附加组件 DLL，可验证双代理启动和原版接管。合成测试不覆盖游戏场景识别、视觉效果或真实输入延迟。
+将环境变量 LW_FIXTURES 设为包含与 runtimes.json 版本一致的原版 Lightwarden 渲染包、latest.zip 和 ReShade.fxh 的目录。运行 Dev/SodiumLight/smoke.cmd repeat 在独立进程重建设备三次，再运行 dotnet run --project tests/CoreTests.csproj -c Release -p:WithSodiumLight=true 检查安装和冲突处理。额外设置 LW_RESHADE_DLL 指向可信的原版 ReShade 6.8.0 64 位完整附加组件 DLL，可验证双代理启动和原版接管。合成测试不覆盖游戏场景识别、视觉效果或真实输入延迟。

@@ -147,6 +147,7 @@ public sealed partial class Plugin
             .AppendLine($"NR 工作尺寸 {snapshot.WorkW}×{snapshot.WorkH} · 目标 {snapshot.TargetW}×{snapshot.TargetH} · 交付 {snapshot.Delivered} · 跳过 {snapshot.Skipped} · 模型 {snapshot.ModelUs} us")
             .AppendLine($"{qualityInfo} · {fg?.DlssError} · {fg?.LatencyStats} · {pacing?.ReflexState}")
             .AppendLine($"{fg?.ComboHud} · {fg?.Rate} · {fg?.UiStatusText}")
+            .AppendLine($"后台原帧限制 {quality.LimitBackground} · 上限 {quality.BackgroundLimit} FPS · 当前后台限速 {fg?.Limiter.Background} · 服务器信息栏 {quality.ShowDtr}")
             .AppendLine($"原帧上限 {fg?.Limiter.Current:F1} · 队列保护 {fg?.QueueCap:F1} · GPU 保护 {fg?.GpuCap:F1} · 提交倍率估计 {fg?.Limiter.SubmissionRatio:F2}")
             .AppendLine("timeline.csv · age_ms 为导出前毫秒数，GPU 或显存 -1 表示无近期读数，NVML 为整卡，PDH 为进程。上限 0 表示未限制。原帧与提交倍率不能代表实际显示帧率。")
             .AppendLine(DiagnosticSummary());

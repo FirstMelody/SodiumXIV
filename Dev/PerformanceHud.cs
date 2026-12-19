@@ -48,6 +48,9 @@ public sealed partial class Plugin
     }
     private void HudSettings()
     {
+        var dtr=quality.ShowDtr;
+        if(Switch("服务器信息栏",ref dtr))SetDtr(dtr);
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("显示原始 FPS、实际提交 FPS 和 GPU 占用。");
         var show=quality.ShowPerformance;
         if(Switch("性能浮窗",ref show)) SetHud(show);
         if(!show) return;

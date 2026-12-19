@@ -9,6 +9,7 @@ struct UnifiedSession {
     HWND popup{};
     RECT bounds{};
     bool shown{},paused{};
+    OutputFocus focus;
     UINT resumeCount{},resumeFrame{};
     bool resuming{};
     ULONGLONG resumeUntil{},drainStarted{};
@@ -109,6 +110,7 @@ API HRESULT unifiedOpenColor(UnifiedRef** out,Engine** engine,IDXGISwapChain* so
         auto& s=**handle;
         s.owner=d.OutputWindow;
         if(!Borderless::active(s.owner,s.bounds)||GetWindowThreadProcessId(s.owner,nullptr)!=GetCurrentThreadId())return E_ACCESSDENIED;
+        s.focus.stable(GetTickCount64());
         UINT w=s.bounds.right-s.bounds.left,h=s.bounds.bottom-s.bounds.top;
         if(d.BufferDesc.Width!=w||d.BufferDesc.Height!=h||w>3840||h>2160)return E_INVALIDARG;
         ComPtr<ID3D11Device> dev;
@@ -231,9 +233,10 @@ API int unifiedSubmit(Engine* e,IDXGISwapChain* sc){
 // Only the owner thread changes visibility. Keep the worker and swap chain alive
 // through Alt+Tab, without presenting stale content or charging idle time to the watchdog.
 static void pauseUnified(UnifiedSession& s){
-    if(s.paused)return;
-    if(s.shown)ShowWindow(s.popup,SW_HIDE);
+    // Windows may re-show owned popups when their owner is restored.
+    if(s.popup&&(s.shown||IsWindowVisible(s.popup)))ShowWindow(s.popup,SW_HIDE);
     s.shown=false;
+    if(s.paused)return;
     s.paused=true;
     s.e->adaptiveLoad=0;
     s.e->closeEvents();
@@ -259,6 +262,9 @@ static int progressStatus(UnifiedSession& s,UINT* info,ULONGLONG now){
         const auto elapsed=now-s.drainStarted;
         if(e.busy||e.rendering||info[0]!=UINT(e.frame))return elapsed>=1500?-1001:4;
         if(elapsed<200)return 4;
+#ifdef SODIUM_DLSSG
+        if(e.useNv&&(e.nvFlags&1))e.refreshCuda=true;
+#endif
         s.drainStarted=0;
     }
     if(s.paused){
@@ -316,21 +322,30 @@ static int trackWindow(UnifiedSession& s,const RECT& r){
     }
     return 0;
 }
-API int unifiedPoll(UnifiedRef* ref,UINT* info){
-    auto& s=**ref;
+static int backgroundUnified(UnifiedSession& s){
+    s.focus.lost();
+    s.drainStarted=0;
+    pauseUnified(s);
+    return 2;
+}
+template<class ReadActive>
+static int pollUnifiedWindow(UnifiedSession& s,UINT* info,ULONGLONG now,ReadActive readActive){
     if(!IsWindow(s.owner)||!IsWindow(s.popup))return -1002;
     RECT r{};
-    if(!Borderless::active(s.owner,r)){
-        s.drainStarted=0;
-        pauseUnified(s);
-        return 2;
-    }
+    if(!readActive(r))return backgroundUnified(s);
+    // An owner restore can also re-show the popup after the focus check
+    // has settled but before the first fresh frame has been submitted.
+    if(!s.shown&&IsWindowVisible(s.popup))ShowWindow(s.popup,SW_HIDE);
+    // A brief focus return must not restart the worker, reset the watchdog,
+    // or consume the post-resume frame gate. A queue drain is not focus loss.
+    bool stable=s.focus.stable(now);
+    if(!stable&&s.paused)return 2;
     if(int change=trackWindow(s,r))return change;
-    if(s.e->color.wide()&&s.e->display.stale(s.owner,GetTickCount64())){
+    if(s.e->color.wide()&&s.e->display.stale(s.owner,now)){
         pauseUnified(s);
         return fgcolor::changed;
     }
-    auto rc=progressStatus(s,info,GetTickCount64());
+    auto rc=progressStatus(s,info,now);
     if(rc<0||rc==4)return rc;
     if(rc==3){
         ShowWindow(s.popup,SW_HIDE);
@@ -338,17 +353,24 @@ API int unifiedPoll(UnifiedRef* ref,UINT* info){
         return 3;
     }
     if(rc>0&&!s.shown){
-        if(!SetWindowPos(s.popup,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_NOOWNERZORDER))return -1003;
+        if(!stable)return 0;
+        auto shown=Borderless::reveal(s.popup,r,readActive);
+        if(shown==S_FALSE)return backgroundUnified(s);
+        if(FAILED(shown))return -1003;
         s.shown=true;
         POINT center{r.left+(r.right-r.left)/2,r.top+(r.bottom-r.top)/2};
         if(WindowFromPoint(center)==s.popup){
-            if(GetForegroundWindow()!=s.owner){pauseUnified(s);return 2;}
+            if(!readActive(r))return backgroundUnified(s);
             return -1004;
         }
     }
     POINT p{};
     if(s.shown && GetCursorPos(&p) && PtInRect(&r,p) && WindowFromPoint(p)==s.popup)return -1004;
     return rc;
+}
+API int unifiedPoll(UnifiedRef* ref,UINT* info){
+    auto& s=**ref;
+    return pollUnifiedWindow(s,info,GetTickCount64(),[&](RECT& r){return Borderless::active(s.owner,r);});
 }
 // Transfer the worker handle to the caller. The thread signals only after
 // cleanup, including release of its shared session and native module reference.

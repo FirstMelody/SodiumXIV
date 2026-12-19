@@ -273,7 +273,7 @@ internal sealed unsafe partial class FrameGeneration
     private int cudaFlow=1,sessionFlow=1;
     // An official DLSSG proxy that presented plain frames must retire before
     // reactivation. Keep the bound device, never resume the old proxy queue.
-    private bool NeedsFreshProxy=>DlssActive&&!sessionCompat&&NvMode==OutputMode.DlssFlip;
+    private bool NeedsFreshProxy=>DlssActive&&(DlssXefg?congestion.SuspectCuda:!sessionCompat);
     private bool CanBypass=>!NeedsFreshProxy&&!budget.AvoidRebuild&&(!IntelActive||CanReuseXe);
     private bool CanReuseNv(OutputMode mode)=>DlssActive&&!(SessionFlip&&NeedsFreshProxy)&&NvMode==mode&&sessionCompat==WantsCompat(mode)&&(!DlssXefg||sessionFlow==cudaFlow);
     private OutputMode NvMode=>DlssXefg?OutputMode.CudaFlip:OutputMode.DlssFlip;
@@ -830,7 +830,7 @@ internal sealed unsafe partial class FrameGeneration
         pendingTrial=false;
         resizeAfter=now+1500;
         CloseCombined();
-        ComboNote($"输出超时，稍后自动重建（{stallRestarts}/3）");
+        ComboNote($"输出超时或持续拥堵，稍后自动重建（{stallRestarts}/3）");
         return true;
     }
     private void RestartWindowOutput(long now){
@@ -903,6 +903,7 @@ internal sealed unsafe partial class FrameGeneration
                     });
                     return;
                 }
+                congestion.NewSession();
                 nvStarted=DlssActive?now:0;
                 if(DlssActive&&nvOptions!=null)nvOptions(engine,requestedMultiplier,requestedMultiplier==0?adaptiveTarget:0);
                 if(IntelActive&&xeMfgSession&&xeOptions!=null)xeOptions(engine,requestedXe,requestedXe==0?adaptiveTarget:0);
@@ -994,6 +995,7 @@ internal sealed unsafe partial class FrameGeneration
             if(!showing){
                 if(rc==0)return;
                 frameBudget.Hold();
+                outputSample=null;
                 showing=true;
                 congestion.Start(now);
                 if(trialRequested&&combinedDeadline==0)combinedDeadline=now+15000;
@@ -1016,6 +1018,7 @@ internal sealed unsafe partial class FrameGeneration
                 int missed=Interlocked.Exchange(ref skipped,0)+locked;
                 long completed=info[0]-lastReal;
                 long submissions=info[2]-lastDisplay;
+                RecordOutput(now,submissions,now-combinedSample);
                 bool eligible=Combined&&!trialRequested&&lastDisplay!=0&&InWorld&&!Paused&&
                     combinedSample>=Volatile.Read(ref AreaReadyAt)&&!pendingMode.HasValue&&GameForeground();
                 if(PlainFrames){
@@ -1104,9 +1107,9 @@ internal sealed unsafe partial class FrameGeneration
                 // It cannot detect a source deficit masked by generated frames.
                 var recovery=congestion.Observe(now,now-combinedSample,
                     eligible,offered,completed,submissions,busy,missed,presentMs,workerMs,
-                    stopPending:slowSamples!=0);
+                    stopPending:slowSamples!=0,cudaMultiplier:DlssActive&&DlssXefg?activeMultiplier:0,gpu:gpu);
                 if(recovery!=CongestionAction.None){
-                    log($"持续拥堵 · {recovery} · 输入 {offered} · 原帧完成 {completed} · 提交 {submissions} · 忙 {busy}/{missed} · Present {presentMs?.ToString("F2")??"--"} ms · 队列 {workerMs:F2} ms");
+                    log($"持续拥堵 · {recovery} · 输入 {offered} · 原帧完成 {completed} · 提交 {submissions} · 倍率 ×{factor} · 忙 {busy}/{missed} · Present {presentMs?.ToString("F2")??"--"} ms · 队列 {workerMs:F2} ms");
                     if(recovery==CongestionAction.Drain&&unifiedRecover!=null&&unifiedRecover(session)==1){
                         Recovering=true;
                         SetComboPaused(true,now);

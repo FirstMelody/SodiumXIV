@@ -36,7 +36,7 @@ public sealed partial class Plugin
         // A 1 s history at 4–5 FPS is still a useful sample.
         return count>=3&&count*mean>=500?(mean,load.Percent):(0,-1);
     }
-    private bool LightInstalled=>lwSetup.BuiltIn&&lwStatus is {Installed:true};
+    private bool LightInstalled=>lwSetup.BuiltIn&&lwStatus is {Installed:true}&&!KeepLight;
     private const string PanelResource="SodiumLightPanel.dll";
     private static readonly bool HavePanel=typeof(Plugin).Assembly.GetManifestResourceInfo(PanelResource)!=null;
 
@@ -112,7 +112,7 @@ public sealed partial class Plugin
             setUserOnly=(Action<bool>)args[6]!;
             setUserOnly(false);
             UpdateMaster();
-            Write("Lightwarden · 已接入独立中文控制面板 1.208.4");
+            Write($"Lightwarden · 已接入独立中文控制面板 · 渲染组件 {lwStatus?.LocalVersion}");
         }catch(Exception e){
             ReleaseLightingPanel(keepControl:lastMaster!=0);
             panelFailure="光照控制器未启动 · "+e.GetBaseException().Message;

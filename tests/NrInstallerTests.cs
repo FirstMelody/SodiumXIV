@@ -8,15 +8,18 @@ internal static class NrInstallerTests
         internal bool Truncate;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct){
             var uri=request.RequestUri!;
-            if(!uri.AbsoluteUri.StartsWith("https://github.com/FirstMelody/SodiumXIV/releases/download/v0.16.2/"))
-                throw new Exception("unexpected NR endpoint");
             string file=uri.Segments.Last();
+            if(file==NrInstaller.NativeArchive.Name
+                ? uri.AbsoluteUri!="https://github.com/RankFTW/rhi-repo/releases/download/dlssnr-310.9.16-nvidia/nvngx_dlssnr_310.9.16-nvidia.zip"
+                : !uri.AbsoluteUri.StartsWith("https://github.com/FirstMelody/SodiumXIV/releases/download/v0.16.2/"))
+                throw new Exception("unexpected NR endpoint");
             Requests.Add(file);
             HttpContent content=Truncate?new ByteArrayContent([1,2,3]):new StreamContent(File.OpenRead(Path.Combine(folder!,file)));
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=content});
         }
     }
     internal static async Task Run(){
+        await RuntimeCatalogTests.Run();
         foreach(string card in new[]{"NVIDIA GeForce RTX 2080 Ti","GeForce RTX 3070 Laptop GPU","NVIDIA GeForce RTX 4090"})
             if(NrInstaller.Select(card)!=NrInstaller.Variant.Fp16)throw new Exception(card);
         if(NrInstaller.Select("NVIDIA GeForce RTX 5060 Ti")!=NrInstaller.Variant.Native||
@@ -58,9 +61,25 @@ internal static class NrInstallerTests
             handler.Requests.Clear();
             await Install(NrInstaller.Variant.Native);
             if(!NrInstaller.Installed(root)||verify!=1||!File.ReadAllText(ini).Contains("NeuralUplift=0")||
-                !handler.Requests.SequenceEqual(new[]{NrInstaller.Host,NrInstaller.Native.Name,"SodiumNR-Notices.txt"}))
+                !File.Exists(Path.Combine(root,"SodiumNR-Notices.txt"))||!handler.Requests.SequenceEqual(new[]{NrInstaller.NativeArchive.Name}))
                 throw new Exception("native install");
+            var current=RuntimeCatalog.Bundled.Nr;
+            var staleNative=current with {Native=current.Native with {Version="310.9.1"},Fp16=current.Fp16 with {Version="311.0.0"}};
+            if(NrInstaller.Inspect(root,catalog:staleNative).State!=NrInstaller.State.Newer)
+                throw new Exception("native compared against FP16");
             File.WriteAllText(ini,"[SodiumNR]\nNeuralUplift=1");
+            var oldBridge=Path.Combine(folder,NrInstaller.Host);
+            var axes=Path.Combine(root,"directions.bin");
+            File.WriteAllText(axes,"keep");
+            File.Copy(oldBridge,host,true);
+            if(NrInstaller.Inspect(root).State!=NrInstaller.State.Update||
+                !NrInstaller.Inspect(root,migrate:true).Loadable||!NrInstaller.Inspect(root,migrate:true).Loadable||
+                File.ReadAllText(axes)!="keep"||!File.ReadAllText(ini).EndsWith("=1"))
+                throw new Exception("offline bridge migration");
+            var migrated=Directory.GetDirectories(root,"backup-*").Single();
+            if(!File.ReadAllBytes(Path.Combine(migrated,NrInstaller.Host)).SequenceEqual(File.ReadAllBytes(oldBridge)))
+                throw new Exception("v0.16.2 backup missing");
+            Console.WriteLine("PASS offline NR bridge migration before startup, backup, profile and calibration");
             handler.Requests.Clear();
             using(var file=File.Open(model,FileMode.Open,FileAccess.ReadWrite)){
                 int first=file.ReadByte();file.Position=0;file.WriteByte((byte)(first^1));
@@ -70,7 +89,7 @@ internal static class NrInstallerTests
             File.WriteAllText(host,"local build");
             try{await Install(NrInstaller.Variant.Native);throw new Exception("implicit replacement");}catch(IOException){}
             await Install(NrInstaller.Variant.Native,repair:true);
-            var backup=Directory.GetDirectories(root,"backup-*").Single();
+            var backup=Directory.GetDirectories(root,"backup-*").Single(d=>d!=migrated);
             if(!NrInstaller.Installed(root)||File.ReadAllText(Path.Combine(backup,NrInstaller.Host))!="local build"||
                !File.Exists(Path.Combine(backup,NrInstaller.Model))||!File.Exists(Path.Combine(backup,NrInstaller.Marker))||
                !File.ReadAllText(ini).EndsWith("=1"))throw new Exception("backup or repair failed");
@@ -83,6 +102,11 @@ internal static class NrInstallerTests
             if(NrInstaller.Installed(root))throw new Exception("missing model reported installed");
             await Install(NrInstaller.Variant.Fp16,true);
             if(!handler.Requests.SequenceEqual(new[]{NrInstaller.Fp16.Name})||!NrInstaller.Installed(root))throw new Exception("FP16 repair");
+            var staleFp16=current with {Fp16=current.Fp16 with {Version="310.9.1"},Native=current.Native with {Version="311.0.0"}};
+            if(NrInstaller.Inspect(root,catalog:staleFp16).State!=NrInstaller.State.Newer||
+               await NrInstaller.Install(client,root,temp.FullName,NrInstaller.Variant.Fp16,true,_=>{},_=>{},default,true,staleFp16))
+                throw new Exception("FP16 compared against native");
+            Console.WriteLine("PASS independent native and FP16 versions, no downgrade across model streams");
             File.Move(model,Path.Combine(temp.FullName,NrInstaller.Model));
             await Install(NrInstaller.Variant.Fp16,true);
             if(handler.Requests.Count!=1||!File.Exists(model))throw new Exception("local reuse");
@@ -92,6 +116,27 @@ internal static class NrInstallerTests
             await Install(NrInstaller.Variant.Fp16,true);
             if(handler.Requests.Count!=1||!NrInstaller.Installed(root))throw new Exception("named release reuse");
             Console.WriteLine("PASS NR native and FP16 release assets, missing model repair, existing settings and local reuse");
+            string old=Path.Combine(folder,"nvngx_dlssnr-native-310.8.0.dll");
+            File.Copy(old,model,true);
+            const string profile="[SodiumNR]\nNRPreset=1\nNeuralUplift=1\nNRIntensity=0.65";
+            File.WriteAllText(ini,profile);
+            var legacy=NrInstaller.Inspect(root);
+            if(legacy.State!=NrInstaller.State.NativeUpgrade||legacy.ModelType!=NrInstaller.Variant.Native||
+                !legacy.Message.Contains("310.8.0"))throw new Exception("legacy native model not recognized");
+            try{
+                await NrInstaller.Install(client,root,temp.FullName,NrInstaller.Variant.Native,false,_=>{},
+                    _=>throw new InvalidDataException("invalid signature"),default,repair:true);
+                throw new Exception("signature check skipped");
+            }catch(InvalidDataException e) when(e.Message=="invalid signature"){}
+            if(NrInstaller.Inspect(root)!=legacy||File.ReadAllText(ini)!=profile)throw new Exception("failed upgrade changed profile");
+            handler.Requests.Clear();
+            await Install(NrInstaller.Variant.Native,repair:true);
+            var saved=Directory.GetDirectories(root,"backup-*").Single(d=>d!=backup&&d!=migrated);
+            if(!handler.Requests.SequenceEqual(new[]{NrInstaller.NativeArchive.Name})||
+               !NrInstaller.Installed(root)||File.ReadAllText(ini)!=profile||
+               new FileInfo(Path.Combine(saved,NrInstaller.Model)).Length!=new FileInfo(old).Length)
+                throw new Exception("native upgrade or backup failed");
+            Console.WriteLine("PASS NR native 310.8.0 to 310.9.16, signature rejection, backup and preset preservation");
         }finally{temp.Delete(true);}
     }
 }

@@ -27,7 +27,18 @@ internal sealed class LightInventory
     readonly Dictionary<string,(string path,string hash,string mode,string original)> entries=new();
     readonly Dictionary<string,string> paths=new();
     readonly string file;
-    readonly string backupRoot;
+    readonly string backupRoot,managed;
+    // Keep old unversioned entries tied to their original 1.208.4 folder.
+    // New entries encode a validated numeric version, never a path from the manifest.
+    void RegisterPlugin(string version){
+        if(!Version.TryParse(version,out var parsed)||parsed.Build<0||parsed.ToString()!=version)
+            throw new InvalidDataException("光照插件版本无效");
+        foreach(var name in Addon)paths[Plugin+version+"/"+name]=Path.Combine(managed,version,name);
+    }
+    internal void TrackPlugin(string version){
+        RegisterPlugin(version);
+        foreach(var name in Addon)Track(Plugin+version+"/"+name,true);
+    }
     internal bool Exists=>File.Exists(file);
     internal bool Paused=>entries.Values.Any(x=>x.mode=="paused");
     internal bool Owns(string name)=>entries.TryGetValue(name,out var item)&&item.mode=="created";
@@ -40,7 +51,8 @@ internal sealed class LightInventory
         game=Path.GetFullPath(game).TrimEnd('\\','/');
         string sodium=Directory.GetParent(backups).FullName;
         string configs=Directory.GetParent(sodium).FullName;
-        string installed=Path.Combine(Directory.GetParent(configs).FullName,"installedPlugins","Lightwarden","1.208.4");
+        managed=Path.Combine(Directory.GetParent(configs).FullName,"installedPlugins","Lightwarden");
+        string installed=Path.Combine(managed,"1.208.4");
         file=Path.Combine(sodium,"Lightwarden-"+Digest(Encoding.UTF8.GetBytes(game.ToUpperInvariant())).Substring(0,20)+".manifest");
         foreach(var name in Resources.Concat(Host).Concat(Reno).Concat(new[]{Header,Control,Ini,"d3d11.dll","ReShade64.dll"}))
             paths.Add(name,Path.Combine(game,name.Replace('/',Path.DirectorySeparatorChar)));
@@ -50,6 +62,10 @@ internal sealed class LightInventory
         Safe(file);
         foreach(var line in File.ReadAllLines(file)){
             var fields=line.Split('|');
+            if(fields[0].StartsWith(Plugin,StringComparison.Ordinal)&&!paths.ContainsKey(fields[0])){
+                var parts=fields[0].Split('/');
+                if(parts.Length==3)RegisterPlugin(parts[1]);
+            }
             if(fields.Length!=4||!paths.ContainsKey(fields[0])||fields[1].Length!=64)
                 throw new InvalidDataException("光照清单损坏");
             var name=fields[0];

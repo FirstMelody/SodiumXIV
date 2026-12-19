@@ -4,6 +4,19 @@
 #include <dxgi1_5.h>
 #include <wrl/client.h>
 
+// Short foreground grants during desktop switches must not expose an
+// independent output surface. The game's own window keeps rendering.
+struct OutputFocus {
+    static constexpr ULONGLONG settleMs=500;
+    ULONGLONG since{};
+    bool tracking{};
+    void lost(){tracking=false;}
+    bool stable(ULONGLONG now){
+        if(!tracking){tracking=true;since=now;}
+        return now-since>=settleMs;
+    }
+};
+
 // An owned, non-activating popup keeps the game's swap chain and window intact.
 // STATIC is a system class, so no window procedure survives plugin unload.
 struct Borderless {
@@ -14,6 +27,7 @@ struct Borderless {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> destination;
     UINT flags{};
     bool visible{};
+    OutputFocus focus;
     ~Borderless(){
         hide();
         destination.Reset();flip.Reset();
@@ -34,6 +48,21 @@ struct Borderless {
         if(!GetClientRect(game,&r)||IsRectEmpty(&r))return false;
         SetLastError(0);
         return MapWindowPoints(game,nullptr,(POINT*)&r,2)!=0||GetLastError()==0;
+    }
+    // Ownership already places the popup above the game. Never raise the
+    // pair above another application. Window-manager calls can change focus
+    // synchronously, so recheck the owner and bounds on both sides of show.
+    template<class ReadActive>
+    static HRESULT reveal(HWND popup,const RECT& bounds,ReadActive readActive){
+        RECT current{};
+        if(!readActive(current)||!EqualRect(&current,&bounds))return S_FALSE;
+        constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_SHOWWINDOW;
+        if(!SetWindowPos(popup,nullptr,0,0,0,0,flags))return E_FAIL;
+        if(!readActive(current)||!EqualRect(&current,&bounds)){
+            ShowWindow(popup,SW_HIDE);
+            return S_FALSE;
+        }
+        return S_OK;
     }
     HRESULT init(IDXGISwapChain* source,const DXGI_SWAP_CHAIN_DESC& desc,RECT r){
         owner=desc.OutputWindow;bounds=r;
@@ -81,7 +110,8 @@ struct Borderless {
     HRESULT draw(IDXGISwapChain* source){
         DXGI_SWAP_CHAIN_DESC desc{};RECT r{};
         auto status=eligible(source,desc,r);
-        if(status!=S_OK){hide();return status;}
+        if(status!=S_OK){focus.lost();hide();return status;}
+        if(!focus.stable(GetTickCount64()))return S_FALSE;
         if(!window){
             auto hr=init(source,desc,r);
             if(FAILED(hr))return hr;
@@ -96,8 +126,8 @@ struct Borderless {
         hr=submit(image.Get());
         if(FAILED(hr)||hr==S_FALSE)return hr;
         if(!visible){
-            if(GetForegroundWindow()!=owner)return S_FALSE;
-            if(!SetWindowPos(window,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_NOOWNERZORDER))return E_FAIL;
+            auto shown=reveal(window,bounds,[&](RECT& current){return active(owner,current);});
+            if(shown!=S_OK){focus.lost();return shown;}
             visible=true;
         }
         return hr==S_OK?S_OK:S_FALSE;

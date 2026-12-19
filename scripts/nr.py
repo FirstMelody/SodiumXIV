@@ -4,7 +4,7 @@ import hashlib, re, struct, zlib, zipfile, subprocess, shutil, argparse, os
 archive = "21492C9D414C990AA608EBAD12D330D77357DBA1655DDE5187A0FDDBA8E4CEBA"
 addon = "79871879324053D49931A9F8C1865FCB83E8146DF4A56B146D7A8A14CC7E70FE"
 models = {
-    "native": "E16BCF15E16E13F527491CDF7845B2FE6521A738D8F7C9C721866A8496E1FC8E",
+    "native": "2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F",
     "fp16": "CDFA6C1EC784867182164C7836F324F087B5C9F374D0C9FE46F54999FEABF3ED",
 }
 root = Path(__file__).resolve().parent.parent / "Dev/obj"
@@ -15,6 +15,27 @@ files = ["ReShade.ini", "renodx-dlss5.addon64", "nvngx_dlssnr.dll",
 def digest(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest().upper()
+
+def prepare_native():
+    package = root / "nvngx_dlssnr_310.9.16-nvidia.zip"
+    if not package.exists():
+        subprocess.run(["curl.exe", "-x", "http://127.0.0.1:10808", "-fsSL", "--retry", "2",
+                        "-o", str(package.with_suffix(".part")),
+                        "https://github.com/RankFTW/rhi-repo/releases/download/dlssnr-310.9.16-nvidia/" + package.name], check=True)
+        package.with_suffix(".part").replace(package)
+    if digest(package) != "5277355F0578D36F2A25413D8C7FF4C6F9966CEA5BAD714305F23B20173E09F6":
+        raise ValueError("Unexpected native archive. Remove the cache and retry.")
+    with zipfile.ZipFile(package) as z:
+        entry = z.getinfo("nvngx_dlssnr.dll")
+        if entry.file_size != 266424944:
+            raise ValueError("Unexpected native model size")
+        target = root / models["native"]
+        temp = target.with_suffix(".part")
+        with z.open(entry) as source, temp.open("wb") as output:
+            shutil.copyfileobj(source, output)
+        if digest(temp) != models["native"]:
+            raise ValueError("Unexpected native model checksum")
+        temp.replace(target)
 
 def prepare():
     root.mkdir(parents=True, exist_ok=True)
@@ -36,7 +57,7 @@ def prepare():
         data = zlib.decompress(exe.read(packed), -15)
         if len(data) != length:
             raise ValueError("Unexpected assembly size")
-    needed = {addon, *models.values()}
+    needed = {addon, models["fp16"]}
     for match in re.finditer(b"MZ\x90\x00", data):
         i = match.start()
         size, = struct.unpack_from("<I", data, i-4)
@@ -48,7 +69,8 @@ def prepare():
                 needed.remove(key)
     if needed:
         raise ValueError("Missing verified components")
-    print("Verified RenoDX 10.8, native 310.8 and unsigned FP16 310.9.16")
+    prepare_native()
+    print("Verified RenoDX 10.8, native 310.9.16 and unsigned FP16 310.9.16")
 
 def configure(text):
     lines = text.splitlines()

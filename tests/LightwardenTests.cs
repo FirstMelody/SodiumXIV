@@ -348,7 +348,7 @@ internal static class LightwardenTests
             handler.Corrupt=true;
             try{Stage();throw new Exception("bad download accepted");}catch(InvalidDataException){}
             handler.Corrupt=false;
-            var cached="Lightwarden-"+LightwardenSetup.Version+".zip";
+            var cached="Lightwarden-"+oldSetup.Version+".zip";
             File.Copy(Path.Combine(dir,cached),Path.Combine(oldGame,cached));
             handler.Requests=0;
             Stage();
@@ -441,7 +441,7 @@ internal static class LightwardenTests
             File.WriteAllText(sodiumIni,sodiumBase);
             var fx=Path.Combine(clean,"reshade-shaders","Shaders","Lightwarden_Finish.fx");
             var api=Path.Combine(clean,"SodiumLightApi.dll");
-            var archive="Lightwarden-1.208.4.zip";
+            var archive=$"Lightwarden-{fresh.Version}.zip";
             File.Copy(Path.Combine(dir,archive),Path.Combine(clean,archive));
             handler.Requests=0;
             File.Delete(api);

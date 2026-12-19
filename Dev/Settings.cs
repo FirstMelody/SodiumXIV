@@ -24,6 +24,7 @@ public sealed partial class Plugin
         if(action is "lw" or "lightwarden"){OpenLighting();return;}
         if(action=="report"){visible=true;page=2;StartReport();return;}
         if(action=="hud"){SetHud(!quality.ShowPerformance);return;}
+        if(action=="dtr"){SetDtr(!quality.ShowDtr);return;}
         if(action=="preset"||action.StartsWith("preset ")){PresetCommand(args.Trim()[6..].Trim());return;}
         if(fg==null){Toggle();return;}
         if(action=="traceframes"){fg.ToggleFrameTrace();return;}
@@ -191,19 +192,27 @@ public sealed partial class Plugin
         Row(label);
         ImGui.SetNextItemWidth(Math.Max(Em*2,Space-Em*5.35f));
         ImGui.SliderInt("##"+label,ref value,min,max,"",ImGuiSliderFlags.AlwaysClamp);
-        if(ImGui.IsItemHovered())ImGui.SetTooltip(label=="目标提交帧率"
-            ?"按实测提交倍率调整原始帧上限。Ctrl + 点击输入数值。"
-            :"仅限制前台游戏的原始帧。与帧率策略同时使用时取较低值。");
+        if(ImGui.IsItemHovered())ImGui.SetTooltip(label switch{
+            "目标提交帧率"=>"按实测提交倍率调整原始帧上限。Ctrl + 点击输入数值。",
+            "后台上限"=>"仅限制游戏在后台时的原始帧率。切回游戏时恢复前台设置。",
+            _=>"仅限制前台游戏的原始帧。与帧率策略同时使用时取较低值。"
+        });
         ImGui.SameLine(0,Em*.5f);
         ImGui.TextUnformatted($"{value} FPS");
         value=Math.Clamp(value,min,max);
     }
 
-    private void DrawOutput(FrameGeneration gen)
+    private OutputSettings CurrentOutput(FrameGeneration gen)
     {
         var current=gen.PendingSettings??OutputSettings.Panel(quality,gen.SettingsMode(quality));
         if(gen.AdapterReady&&current.Flip&&current.Generation)
             current.SelectEngine(current.EngineIndex,gen.Rtx);
+        return current;
+    }
+
+    private void DrawOutput(FrameGeneration gen)
+    {
+        var current=CurrentOutput(gen);
         var draft=outputDraft??current;
         Section("输出方式");
         if(gen.WideColor){
@@ -346,10 +355,10 @@ public sealed partial class Plugin
             }
         }
         Section("帧率限制");
-        Switch("限制原始帧率",ref draft.Limit);
+        Switch("限制前台原始帧率",ref draft.Limit);
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
-        float cap=gen.Limiter.Current;
+        float cap=gen.Limiter.Background?0:gen.Limiter.Current;
         var hint=cap>0?$"当前上限 {cap:0.#} FPS":"仅前台生效";
         int multiplier=draft.Flip&&draft.Streamline?(draft.Multiplier==0?4:draft.Multiplier):
             draft.Flip&&draft.Intel&&gen.Radeon&&gen.XeMfg.Installed?(draft.XeMultiplier==0?4:draft.XeMultiplier):2;
@@ -359,6 +368,10 @@ public sealed partial class Plugin
         if(draft.Limit){
             FpsSlider("手动上限",ref draft.Original,30,360);
         }
+        Switch("限制后台原始帧率",ref draft.LimitBackground);
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("后台限帧独立生效，无需开启补帧。");
+        if(draft.LimitBackground)FpsSlider("后台上限",ref draft.BackgroundLimit,
+            OriginalFrameLimiter.MinBackground,OriginalFrameLimiter.MaxBackground);
         outputDraft=draft==current?null:draft;
         if(!gen.Changing&&gen.DlssError.Length!=0){
             if(!ShowOutputError(gen)||ImGui.CalcTextSize(gen.DlssError).X>Space-Em*9)
@@ -385,7 +398,8 @@ public sealed partial class Plugin
 
     private void DrawOutputFooter(FrameGeneration gen)
     {
-        var draft=outputDraft??gen.PendingSettings??OutputSettings.Panel(quality,gen.SettingsMode(quality));
+        var current=CurrentOutput(gen);
+        var draft=outputDraft??current;
         ImGui.Separator();
         if(gen.PendingSettings!=null&&outputDraft==null){
             if(ImGui.Button("取消应用")){
@@ -403,6 +417,17 @@ public sealed partial class Plugin
         if(outputDraft.HasValue){
             if(ImGui.Button("撤销编辑")){outputDraft=null;return;}
             ImGui.SameLine();
+            // A background-only edit needs no engine, swap chain or runtime.
+            if(gen.PendingSettings==null&&draft.OnlyBackgroundChanged(current)){
+                if(Primary("应用",5)){
+                    draft.WriteBackground(quality);
+                    quality.Save();
+                    outputDraft=null;
+                }
+                ImGui.SameLine();
+                ImGui.TextColored(Subtle,"仅修改后台限帧");
+                return;
+            }
         }
         if(draft.Flip&&trial.Owned){
             if(ImGui.Button("恢复无边框"))trial.Request();

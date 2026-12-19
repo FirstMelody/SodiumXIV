@@ -33,6 +33,12 @@ internal sealed class OriginalFrameLimiter : IDisposable
         }
     }
     internal volatile float Current;
+    internal volatile bool Background;
+    internal const int MinBackground=5,MaxBackground=120;
+    // Older serialized output presets have no background value.
+    internal static int ClampBackground(int value)=>value==0?30:Math.Clamp(value,MinBackground,MaxBackground);
+    internal static float WindowCap(Configuration settings,bool foreground,bool hidePending,float foregroundCap)=>
+        foreground?foregroundCap:settings.LimitBackground&&!hidePending?ClampBackground(settings.BackgroundLimit):0;
 
     [DllImport("kernel32.dll", ExactSpelling=true)]
     private static extern SafeWaitHandle CreateWaitableTimerExW(nint attributes,nint name,uint flags,uint access);
@@ -76,8 +82,13 @@ internal sealed class OriginalFrameLimiter : IDisposable
     internal static long Retarget(long deadline,long previousPeriod,long period,long now) =>
         deadline==0 ? now : Math.Min(now+period,deadline-previousPeriod+period);
 
-    internal void Pace(float fps)
+    internal void Pace(float fps)=>PaceUntil(fps,null);
+
+    // A 5 FPS deadline can be 200 ms away. Check for foreground return
+    // during long background waits without running a second timing loop.
+    internal void PaceUntil(float fps,Func<bool>? resumed)
     {
+        Background=resumed!=null&&fps>0;
         long now=Stopwatch.GetTimestamp();
         // Anchor the first protected frame to the last uncapped frame start.
         // Retarget subtracts time already spent rendering or in driver waits.
@@ -93,16 +104,24 @@ internal sealed class OriginalFrameLimiter : IDisposable
         {
             timer??=CreateWaitableTimerExW(0,0,2,0x100002); // high resolution, synchronize + modify
             long due=-Math.Max(1,remaining*10_000_000/Stopwatch.Frequency);
-            // 60 Hz at x4 needs 66.7 ms. Keep the wait bounded, but don't
-            // mistake a timeout or a failed timer for reaching the deadline.
-            uint timeout=(uint)((-due+9999)/10000)+2;
-            if(timer.IsInvalid || !SetWaitableTimer(timer,ref due,0,0,0,false) ||
-               WaitForSingleObject(timer,timeout)!=0){
+            bool scheduled=!timer.IsInvalid&&SetWaitableTimer(timer,ref due,0,0,0,false);
+            while(remaining>0){
+                uint ms=(uint)((remaining*1000+Stopwatch.Frequency-1)/Stopwatch.Frequency);
+                uint timeout=scheduled?ms+2:ms;
+                if(resumed!=null)timeout=Math.Min(timeout,16u);
+                if(scheduled){
+                    uint result=WaitForSingleObject(timer,timeout);
+                    if(result==0)break;
+                    if(result!=258)scheduled=false; // WAIT_TIMEOUT is normal during a background wait.
+                }else Thread.Sleep((int)timeout);
+                if(resumed?.Invoke()==true){
+                    next=Stopwatch.GetTimestamp();previousPeriod=0;Current=0;Background=false;
+                    return;
+                }
                 remaining=next-Stopwatch.GetTimestamp();
-                if(remaining>0)Thread.Sleep((int)((remaining*1000+Stopwatch.Frequency-1)/Stopwatch.Frequency));
             }
             long end=Stopwatch.GetTimestamp();
-            Interlocked.Add(ref waited,end-now);
+            if(!Background)Interlocked.Add(ref waited,end-now);
             now=end;
         }
         // Preserve average cadence for small timer errors. Never catch up after a long frame.
@@ -120,11 +139,11 @@ internal sealed unsafe partial class FrameGeneration
         float fps=Limiter.Resolve(settings,InWorld&&(pacing||Enabled),OutputSettings.ResolveTarget(settings,OutputSettings.CachedRefreshTarget()));
         if(settings.BalanceFsrQueue&&pacing&&!PlainFrames)
             fps=frameBudget.Limit(Environment.TickCount64,pressure.Limit(fps));
-        if(fps>0)
-        {
-            GetWindowThreadProcessId(GetForegroundWindow(),out uint pid);
-            if(pid!=Environment.ProcessId)fps=0;
-        }
-        Limiter.Pace(fps);
+        if(fps<=0&&!settings.LimitBackground){Limiter.Pace(0);return;}
+        // Paused also covers a queue drain. Consult the game HWND directly
+        // and let OutputTick hide a newly unfocused popup before throttling.
+        bool foreground=GameForeground();
+        fps=OriginalFrameLimiter.WindowCap(settings,foreground,session!=0&&!Paused,fps);
+        Limiter.PaceUntil(fps,!foreground&&fps>0?GameForeground:null);
     }
 }

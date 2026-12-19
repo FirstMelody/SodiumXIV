@@ -1,0 +1,3 @@
+# The signed-off notice is checked by SHA-256, including original spaces and line breaks.
+assets/NR/SodiumNR-Notices.txt -text -whitespace
+assets/NR/SodiumNR.dll binary

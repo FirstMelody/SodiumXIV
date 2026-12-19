@@ -33,5 +33,111 @@
         "size": 415368
       }
     }
+  },
+  "FirstMelody/SodiumNR": {
+    "tag": "v0.17.1",
+    "files": {
+      "SodiumNR.dll": {
+        "sha": "8fa275f18de48b7384981679c5173bc9ab8f469e0e41df53717944f99b950bb1",
+        "size": 2271232
+      }
+    }
+  },
+  "RankFTW/rhi-repo": {
+    "tag": "v310.9.16",
+    "files": {
+      "nvngx_dlssnr_310.9.16-nvidia.zip": {
+        "sha": "5277355f0578d36f2a25413d8c7ff4c6f9966cea5bad714305f23b20173e09f6",
+        "size": 184678049
+      },
+      "nvngx_dlssnr.dll": {
+        "sha": "2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f",
+        "size": 266424944
+      }
+    }
+  },
+  "FirstMelody/SodiumXIV": {
+    "tag": "v310.9.16",
+    "release": "v0.16.2",
+    "files": {
+      "nvngx_dlssnr-fp16-310.9.16-unsigned.dll": {
+        "sha": "cdfa6c1ec784867182164c7836f324f087b5c9f374d0c9fe46f54999feabf3ed",
+        "size": 276162560
+      },
+      "SodiumNR-Notices.txt": {
+        "sha": "b9099b925b5a673b79a320887112fcf826339efb9f43f3a15a01110215352588",
+        "size": 43920
+      }
+    }
+  },
+  "hbyunjoe/FFXIV-Lightwarden": {
+    "tag": "v1.208.6",
+    "layout": "55dcff6caf329eea519769880410159d67e0d29a4a71e0c6fa48ddaec87f33d7",
+    "files": {
+      "Lightwarden-1.208.6.zip": {
+        "sha": "a333a47e2fd9a2910b58d265f970bdb2f33b5903ffbea9922b99746de824c1d4",
+        "size": 45798806
+      },
+      "latest.zip": {
+        "sha": "d7e86fcc8aae3875e498f575e232dfd4a3d75b2303554ea8ab54faf6fde3c4c6",
+        "size": 772581
+      },
+      "Lightwarden.addon64": {
+        "sha": "72d21f4a3a75b4ca9faa9ba8bfda11ed7e2f0de7f9cd20d637a88365779f967c",
+        "size": 12263424
+      },
+      "Lightwarden_LUT.png": {
+        "sha": "02bd3225565cb8ec9ad0af70b773e87155c0332bcb47e352bf92eedcdcc3c575",
+        "size": 6080
+      },
+      "Lightwarden_LensDirt.png": {
+        "sha": "18e832051ef7b41c2b4e320ed1fcdad1fb4e088308e730ee4c4e09e97565677e",
+        "size": 3394242
+      },
+      "Lightwarden_Bloom.fx": {
+        "sha": "a7c2f8ed673c4c9da5699f576ed2d879f74a219d4ff2ddbc5d9c7325fbea660e",
+        "size": 34741
+      },
+      "Lightwarden_Diffusion.fx": {
+        "sha": "f4b0a363ba9b02462e26aa7c5f21eb53794cea4e571b44e61bc640166cc4de3e",
+        "size": 19165
+      },
+      "Lightwarden_DoF.fx": {
+        "sha": "e132a35278388b1b2d5ed3c218db484ceb7ccaa2dab5cd29d6bc5bf0849e2786",
+        "size": 69825
+      },
+      "Lightwarden_Finish.fx": {
+        "sha": "db3cb329d2c3a4f8b3b98b0b9af9b5316cd066fe017f147b8140d899962a0854",
+        "size": 8831
+      },
+      "Lightwarden_Grade.fx": {
+        "sha": "afdd3db46532d8a13518a9892ed1e3d5d6f0c247b41774e48bd0429370a7f58d",
+        "size": 38156
+      },
+      "Lightwarden_Halation.fx": {
+        "sha": "3d584cf0afb67c1866093bd832d9275a513b76cf99c7eda44c2bce6d7b519a13",
+        "size": 21138
+      },
+      "Lightwarden_Lens.fx": {
+        "sha": "ed08b531f74e02e71c3b416824f4559fd58d3c766ada0298f7408045da61a45f",
+        "size": 67580
+      },
+      "Lightwarden_LensFlare.fx": {
+        "sha": "2282d2164c1e74cc04baa520638398d86bb2a94e7f50233a0826e94f00f71919",
+        "size": 5125
+      },
+      "Lightwarden_Light.fx": {
+        "sha": "b99cda12f2ceae684601ed9f12422166d156f6a5e1a4b3c983af9a0c5309d789",
+        "size": 16537
+      },
+      "Lightwarden_MotionBlur.fx": {
+        "sha": "2d33fab2093a1e12a430686927293b9475ed9f2d937b785707ce07cc12690576",
+        "size": 22711
+      },
+      "Lightwarden_Tonemap.fx": {
+        "sha": "405581ea0829b33015bc3042b0e0fa3a5671763c0ebef0d61fe5aebb14ae2dfc",
+        "size": 33911
+      }
+    }
   }
 }

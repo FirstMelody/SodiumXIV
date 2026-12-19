@@ -138,11 +138,16 @@ internal sealed class RuntimeManager
                 finally{Busy=false;}
             });
         }
+        // These folders are named for SDK releases. The legacy AMD backup
+        // uses a DLL file version, which is unrelated to the SDK tag.
+        private bool Ahead=>Current!=root&&Current!=Previous&&
+            RuntimeCatalog.Newer(Path.GetFileName(Current),tag.TrimStart('v'));
         internal void Check()=>Run(async()=>{
             Status="检查中";Available=false;
             var (release,offline)=await GitHubMetadata.Get(Http,root,repo,CancellationToken.None);
             tag=release.Tag;
             blobs=files.Select(f=>release.Files[f].Sha).ToArray();
+            if(Ahead){Status="本地新版";return;}
             if(offline){Status="离线清单";return;}
             Available=Installed&&files.Where((f,i)=>!File.Exists(Path.Combine(Current,f))||Blob(Path.Combine(Current,f))!=blobs[i]).Any();
             Status=!Installed?"未安装":Available?"有更新 "+tag:"最新";
@@ -237,7 +242,7 @@ internal sealed class RuntimeManager
             }finally{if(Directory.Exists(temp))Directory.Delete(temp,true);}
         }
         internal void Install()=>Run(async()=>{
-            if(!Available)return;
+            if(!Available||Ahead)return;
             Status="下载及校验中";
             string dest=Path.Combine(root,"versions",Group,Version.Parse(tag.TrimStart('v')).ToString());
             if(Directory.Exists(dest)&&files.Select((f,i)=>(file:Path.Combine(dest,f),hash:blobs[i]))

@@ -10,9 +10,9 @@ public record struct OutputSettings
     [JsonInclude] public bool Streamline,Cuda;
     [JsonInclude] public int Multiplier,XeMultiplier,Flow;
     [JsonInclude] public bool Flip,Generation,Intel,Adaptive,FollowRefresh,Protect,Limit,StopSlow,BalanceQueue;
-    [JsonInclude] public bool AllowNrRelief,AllowDynamicRelief;
+    [JsonInclude] public bool AllowNrRelief,AllowDynamicRelief,LimitBackground;
     [JsonInclude] public bool? SmoothNameplates;
-    [JsonInclude] public int Target,Original,UiDetect,FsrUi,Rgb10;
+    [JsonInclude] public int Target,Original,BackgroundLimit,UiDetect,FsrUi,Rgb10;
     [JsonInclude] public FrameCadence Cadence;
     internal readonly OutputMode Mode=>Flip
         ? Generation ? Streamline ? (Cuda?OutputMode.CudaFlip:OutputMode.DlssFlip) : Intel ? OutputMode.IntelFlip : OutputMode.FsrFlip : OutputMode.Flip
@@ -94,8 +94,14 @@ public record struct OutputSettings
         Intel=mode is OutputMode.IntelFlip || (mode!=OutputMode.FsrFlip && c.PreferIntel),
         BalanceQueue=c.BalanceFsrQueue,AllowNrRelief=c.AllowNrRelief,AllowDynamicRelief=c.AllowDynamicRelief,
         StopSlow=c.StopSlowGeneration,Cadence=c.Cadence,Adaptive=c.AdaptiveOutput,FollowRefresh=c.FollowRefresh,Protect=c.ProtectHud,Limit=c.LimitOriginal,
+        LimitBackground=c.LimitBackground,BackgroundLimit=OriginalFrameLimiter.ClampBackground(c.BackgroundLimit),
         Target=ResolveTarget(c,CachedRefreshTarget()),Original=c.OriginalLimit,UiDetect=Math.Clamp(c.UiDetection,0,2),FsrUi=SavedFsrUi(c)
     };
+    internal readonly bool OnlyBackgroundChanged(OutputSettings current)=>
+        this!=current&&(this with {LimitBackground=current.LimitBackground,BackgroundLimit=current.BackgroundLimit})==current;
+    internal readonly void WriteBackground(Configuration c){
+        c.LimitBackground=LimitBackground;c.BackgroundLimit=OriginalFrameLimiter.ClampBackground(BackgroundLimit);
+    }
     internal readonly void Write(Configuration c){
         c.UseAutomaticOutput=false;
         c.PreferFlip=Flip;c.PreferGeneration=Generation;c.PreferIntel=Intel;
@@ -112,6 +118,7 @@ public record struct OutputSettings
         c.AllowDynamicRelief=AllowDynamicRelief;
         c.Cadence=Cadence;c.AdaptiveOutput=Adaptive;c.FollowRefresh=FollowRefresh&&!Adaptive;c.ProtectHud=Protect;c.LimitOriginal=Limit;
         if(Adaptive)c.OutputTarget=Math.Clamp(Target,60,480);
+        WriteBackground(c);
         c.OriginalLimit=Original;c.UiDetection=UiDetect;c.FsrUi=FsrUi;
     }
 }

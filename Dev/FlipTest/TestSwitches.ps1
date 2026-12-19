@@ -978,6 +978,49 @@ function Assert-FrameCap([bool]$generating,[double]$expected){
     if([Math]::Abs($cap-$expected) -gt 0.01){throw "Expected $expected FPS, got $cap"}
 }
 try{
+    $bg=[Activator]::CreateInstance($settings.GetType())
+    if($loaded.LimitBackground -or $loaded.BackgroundLimit -ne 30 -or !$loaded.ShowDtr){throw 'Legacy configuration defaults changed'}
+    $capForWindow=$limiterType.GetMethod('WindowCap',$static)
+    if($capForWindow.Invoke($null,@($bg,$false,$false,[float]72)) -ne 0){throw 'Foreground cap leaked into background'}
+    $bg.UseAutomaticOutput=$true
+    $initial=$readOptions.Invoke($null,@($bg,[Enum]::Parse($modes,'Native')))
+    $draft=$readOptions.Invoke($null,@($bg,[Enum]::Parse($modes,'Native')))
+    $options.GetField('LimitBackground',$flags).SetValue($draft,$true)
+    $options.GetField('BackgroundLimit',$flags).SetValue($draft,18)
+    $onlyBg=$options.GetMethod('OnlyBackgroundChanged',$flags)
+    if($bg.LimitBackground -or !$onlyBg.Invoke($draft,@($initial))){throw 'Background setting changed before Apply'}
+    $options.GetMethod('WriteBackground',$flags).Invoke($draft,@($bg))
+    if(!$bg.UseAutomaticOutput -or !$bg.LimitBackground -or $bg.BackgroundLimit -ne 18){throw 'Background edit changed output mode'}
+    $options.GetField('Limit',$flags).SetValue($draft,$true)
+    if($onlyBg.Invoke($draft,@($initial))){throw 'Mixed edits skipped Apply'}
+    $writeOptions.Invoke($draft,@($bg))
+    $bg.ShowDtr=$false
+    $json=[Text.Json.JsonSerializer]::Serialize($bg,$bg.GetType(),[Text.Json.JsonSerializerOptions]::Default)
+    $bg=[Text.Json.JsonSerializer]::Deserialize($json,$bg.GetType(),[Text.Json.JsonSerializerOptions]::Default)
+    if(!$bg.LimitOriginal -or !$bg.LimitBackground -or $bg.BackgroundLimit -ne 18 -or $bg.ShowDtr){throw 'Lost background or DTR settings'}
+    foreach($case in @(@($true,$false,72,72),@($false,$true,72,0),@($false,$false,72,18),@($false,$false,0,18),@($true,$false,0,0))){
+        if($capForWindow.Invoke($null,@($bg,$case[0],$case[1],[float]$case[2])) -ne $case[3]){throw "Bad window cap $case"}
+    }
+    foreach($case in @(@(0,30),@(-1,5),@(4,5),@(120,120),@(360,120))){
+        $bg.BackgroundLimit=$case[0]
+        if($capForWindow.Invoke($null,@($bg,$false,$false,[float]0)) -ne $case[1]){throw "Bad background bounds $case"}
+    }
+    'PASS: independent background cap, immediate hide, native mode, bounds, drafts and DTR persistence'
+    $paceUntil=$limiterType.GetMethod('PaceUntil',$flags)
+    $stillAway=[Func[bool]]{return $false}
+    $returned=[Func[bool]]{return $true}
+    $pace.Invoke($limiter,@([float]0))
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    for($i=0;$i -lt 15;$i++){$paceUntil.Invoke($limiter,@([float]30,$stillAway))}
+    $actual=15/$watch.Elapsed.TotalSeconds
+    if($actual -lt 25.5 -or $actual -gt 31.5 -or !$limiterType.GetField('Background',$flags).GetValue($limiter)){throw "Background timer measured $actual"}
+    "PASS: background timer 30 -> {0:N2} Hz" -f $actual
+    $pace.Invoke($limiter,@([float]0))
+    $watch.Restart()
+    $paceUntil.Invoke($limiter,@([float]5,$returned))
+    $watch.Stop()
+    if($limiterType.GetField('Background',$flags).GetValue($limiter) -or $limiterType.GetField('Current',$flags).GetValue($limiter) -ne 0 -or $watch.ElapsedMilliseconds -ge 180){throw 'Did not abort a 5 FPS background wait on foreground return'}
+    "PASS: interrupted 200 ms background wait in {0:N1} ms" -f $watch.Elapsed.TotalMilliseconds
     Assert-FrameCap $true 0
     $settings.AdaptiveOutput=$false
     $settings.LimitOriginal=$false

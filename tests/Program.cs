@@ -113,10 +113,10 @@ static void Check(bool ok,string reason)
         ("NRSourceEncoding",0,5,true),("NRLinearUnitNits",0,10000,false),("NRPaperWhiteScale",.005f,16,false),
         ("NRNeuralFloorGuard",0,1,true),("NRDisplayPedestal",0,3,true),("NRHookPoint",0,2,true),
         ("NRFollowInputRes",0,1,true),("NRResolutionScale",.33f,1,false)];
-    foreach(bool native in new[]{true,false}){
-        var preset=NrPreset.Classic(native);
+    {
+        var preset=NrPreset.Classic();
         var values=NrPreset.Parse(NrPreset.Export(preset.Select(x=>(x.Key,x.Value))),bounds);
-        Check(values.Count==bounds.Length && values["NRPreset"]==(native?0:1) && values["NRStyle"]==0 &&
+        Check(values.Count==bounds.Length && values["NRPreset"]==1 && values["NRStyle"]==0 &&
             values["NRCodecMode"]==0 && values["NRSourceEncoding"]==2 && values["NRLinearUnitNits"]==80 &&
             values["NRPaperWhiteScale"]==1 && values["NRNeuralFloorGuard"]==0 && values["NRDisplayPedestal"]==3 &&
             values["NRHookPoint"]==0 && values["NRFollowInputRes"]==0 && values["NRResolutionScale"]==1,"classic");

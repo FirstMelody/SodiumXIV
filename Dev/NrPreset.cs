@@ -4,9 +4,10 @@ namespace FramePerfect;
 
 internal static class NrPreset
 {
-    internal static Dictionary<string,float> Classic(bool native)
+    // Both 310.9.16 variants use preset 1 for the original 310.8 model.
+    internal static Dictionary<string,float> Classic()
         => new(StringComparer.Ordinal){
-            ["NRPreset"]=native?0:1, ["NRStyle"]=0, ["NRCodecMode"]=0,
+            ["NRPreset"]=1, ["NRStyle"]=0, ["NRCodecMode"]=0,
             ["NRSourceEncoding"]=2, ["NRLinearUnitNits"]=80, ["NRPaperWhiteScale"]=1,
             ["NRNeuralFloorGuard"]=0, ["NRDisplayPedestal"]=3,
             ["NRHookPoint"]=0, ["NRFollowInputRes"]=0, ["NRResolutionScale"]=1

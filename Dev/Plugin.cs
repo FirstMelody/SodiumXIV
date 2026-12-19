@@ -75,7 +75,8 @@ public sealed partial class Plugin : IDalamudPlugin
         this.pi = pi;
         this.commands = commands;
         var dir = pi.GetPluginConfigDirectory();
-        lwSetup=new(AppContextGameDir(),dir);
+        catalog=GitHubMetadata.LocalCatalog(dir);
+        lwSetup=new(AppContextGameDir(),dir,release:catalog.Light);
         InitLightLook(dir);
         cache = new(Path.Combine(dir, "DLSS"));
         Directory.CreateDirectory(cache.Root);
@@ -116,7 +117,7 @@ public sealed partial class Plugin : IDalamudPlugin
             if(dlss?.HooksOk==true)ResumeNrRoute(nrHandoff);
             Refresh();
             mainCommand=commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
-                HelpMessage="打开设置。preset [名称] 打开预设或应用指定方案，filters 关闭补帧和 Flip 测试 NVIDIA 滤镜，filters off 恢复常驻 Flip，xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留当前输出窗口，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗，lw 光照兼容，report 导出诊断包。"
+                HelpMessage="打开设置。preset [名称] 打开预设或应用指定方案，filters 关闭补帧和 Flip 测试 NVIDIA 滤镜，filters off 恢复常驻 Flip，xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留当前输出窗口，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗，dtr 服务器信息栏，lw 光照兼容，report 导出诊断包。"
             });
             legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
             InitOutputRateFont();
@@ -186,11 +187,17 @@ public sealed partial class Plugin : IDalamudPlugin
     }
 
     private void Toggle() { visible = !visible; confirmRestore=false; lwConfirm=null; if (visible&&page==2) Refresh(); }
-    private void UpdateTrial(Dalamud.Plugin.Services.IFramework _) { trial.Tick(); UpdateQuality(); UpdateLightLook(); }
+    private void UpdateTrial(Dalamud.Plugin.Services.IFramework _) {
+        trial.Tick();
+        UpdateQuality();
+        UpdateDtr(Environment.TickCount64);
+        UpdateLightLook();
+    }
     private void Draw()
     {
         fg?.Drawn();
         fg?.QueueOutput();
+        PollCatalog();
         PollLibraries();
         if (HidePluginUi()) { HideLightingTab(); return; }
         if (visible && page==2 && Environment.TickCount64 >= nextChainRead && !presentation.Busy)
@@ -242,10 +249,11 @@ public sealed partial class Plugin : IDalamudPlugin
         wantStreamline=offerStreamline&&!sl.Compatible;
         // A dismissal on an older GPU must not suppress a new dependency.
         promptKey=wantFsr||wantIntel||wantXeFg?$"{fg.AdapterName}|{wantFsr}|{wantIntel}|{wantXeFg}":"";
-        offerLight=lwSetup.BuiltIn&&lwStatus!=null&&!LightInstalled&&quality.LightPromptVersion!=BuildVersion;
+        offerLight=lwSetup.BuiltIn&&lwStatus!=null&&!KeepLight&&!LightInstalled&&quality.LightPromptVersion!=BuildVersion;
         offerNr=fg.Rtx&&!quality.NrPromptSeen&&NrInstaller.Select(fg.AdapterName)!=NrInstaller.Variant.Unknown&&
             CheckNrFiles().State==NrInstaller.State.Missing&&!NrLoaded;
         offerRuntimes=offerNr||offerLight||offerStreamline||offerDlss||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
+        if(offerLight||offerNr)CheckCatalog();
         if(promptKey=="")quality.RuntimePromptKey="";
     }
     private bool HidePluginUi()
@@ -357,14 +365,14 @@ public sealed partial class Plugin : IDalamudPlugin
                     if(wantNr&&variant==NrInstaller.Variant.Fp16)DrawNrWarning();
                 }
                 if(offerLight){
-                    Switch("可选 · Lightwarden 光照与后期",ref wantLight);
-                    if(wantLight)ImGui.TextWrapped("约 44 MB · 需重启游戏");
+                    Switch($"可选 · Lightwarden {lwSetup.Version} 光照与后期",ref wantLight);
+                    if(wantLight)ImGui.TextWrapped($"约 {lwSetup.Render.Size/1048576.0:F0} MiB · 需重启游戏");
                 }
                 ImGui.Separator();
                 bool installAmd=wantFsr&&!amd.Installed,installIntel=wantIntel&&!intel.Installed;
                 bool installFg=wantXeFg&&!fg.Rtx&&!xeFg.Installed;
                 if((wantNr||wantLight||wantDlss||installAmd||installIntel||installFg||wantStreamline)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy&&!xeFg.Busy&&!sl.Busy){
-                    ImGui.BeginDisabled(wantNr&&!acceptNr&&NrInstaller.Select(fg.AdapterName)==NrInstaller.Variant.Fp16);
+                    ImGui.BeginDisabled((wantNr||wantLight)&&catalogCheck!=null||wantLight&&lwStatus==null||wantNr&&!acceptNr&&NrInstaller.Select(fg.AdapterName)==NrInstaller.Variant.Fp16);
                     if(Primary("下载并安装")){
                         if(wantNr)StartNrInstall(fg);
                         if(wantDlss)Install(null,DllUpdater.Compatible);
@@ -410,7 +418,7 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         if(changed)ImGui.TextColored(Warn,"DLSS 已更换，请完全退出并重启游戏。");
         var manager=fg?.Runtimes;
-        if(!busy&&!cache.Busy&&manager?.Fsr.Busy!=true&&manager?.Intel.Busy!=true&&manager?.XeSr.Busy!=true){
+        if(!busy&&!cache.Busy&&catalogCheck==null&&manager?.Fsr.Busy!=true&&manager?.Intel.Busy!=true&&manager?.XeSr.Busy!=true){
             if(!checkedLibraries&&!offerRuntimes){checkedLibraries=true;CheckLibraries(false);}
             if(Primary("检查全部"))CheckLibraries();
         }else ImGui.TextColored(Subtle,"正在处理运行库…");
@@ -419,7 +427,7 @@ public sealed partial class Plugin : IDalamudPlugin
             Row("DLSS");
             ImGui.TextUnformatted(original==""?"未安装":original);
             ImGui.SameLine(Em*18);
-            ImGui.TextColored(Subtle,changed?"待重启":cache.Busy?"检查中":cache.State.StartsWith("操作失败")?"检查失败":cache.Offline?"离线清单":cache.LatestVersion==original&&original!=""?"最新":
+            ImGui.TextColored(Subtle,changed?"待重启":cache.Busy?"检查中":cache.State.StartsWith("操作失败")?"检查失败":RuntimeCatalog.Newer(original,cache.LatestVersion)?"本地新版":cache.Offline?"离线清单":cache.LatestVersion==original&&original!=""?"最新":
                 cache.LatestVersion!=""?"官方 "+cache.LatestVersion:"查看详情");
             if(busy)ImGui.TextWrapped(cache.State.StartsWith("正在")?cache.State:message);
             else if(message.StartsWith("操作失败"))ImGui.TextWrapped(message);
@@ -437,10 +445,20 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         if((fg?.Rtx==true||saved!="")&&ImGui.CollapsingHeader("DLSS 下载、安装与恢复"))DrawDlssLibrary();
         if(fg is {AdapterReady:true,Rtx:true} gen){
-            if(!nrInstalling&&CheckNrFiles().State==NrInstaller.State.Repair)
-                ImGui.TextColored(Warn,"DLSS NR 需要修复，请展开下方选项。");
+            if(!nrInstalling){
+                var nrState=CheckNrFiles().State;
+                if(nrState is NrInstaller.State.NativeUpgrade or NrInstaller.State.Update)
+                    ImGui.TextColored(Subtle,"DLSS NR 有可用更新，请展开下方选项。");
+                else if(nrState==NrInstaller.State.Repair)ImGui.TextColored(Warn,"DLSS NR 需要修复，请展开下方选项。");
+            }
             if(expandNr){ImGui.SetNextItemOpen(true);expandNr=false;}
-            if(ImGui.CollapsingHeader("DLSS NR · 神经渲染"))DrawNrDownload(gen);
+            var nr=CheckNrFiles();
+            string title=nr.State switch{
+                NrInstaller.State.Newer=>$"DLSS NR · 本地新版 {nr.BridgeVersion} / {nr.ModelVersion}",
+                _ when nr.Loadable=>$"DLSS NR · 桥接库 {nr.BridgeVersion} · 模型 {nr.ModelVersion}",
+                _=>"DLSS NR · 神经渲染"
+            };
+            if(ImGui.CollapsingHeader(title+"###nrLibrary"))DrawNrDownload(gen);
         }
         if(error.Length>0)ImGui.TextWrapped(error);
         if(log.Failure is {} failure)ImGui.TextWrapped("日志写入失败 · "+failure);
@@ -450,11 +468,12 @@ public sealed partial class Plugin : IDalamudPlugin
     private void CheckLibraries(bool all=true)
     {
         if(fg is not {AdapterReady:true})return;
+        CheckCatalog();
         if(fg.Rtx)cache.Fetch();
         if(all||fg.Runtimes.Fsr.Installed)fg.Runtimes.Fsr.Check();
         if(all||fg.Runtimes.XeSr.Installed)fg.Runtimes.XeSr.Check();
         if(!fg.Rtx&&(all||fg.Runtimes.Intel.Installed))fg.Runtimes.Intel.Check();
-        if(all){fg.CheckStreamline();refreshNr=true;}
+        if(all){fg.CheckStreamline();refreshNr=true;lwSetup.ForgetHashes();scanRequested=true;}
     }
     private static void DrawStreamline(StreamlineInstaller sl,bool cuda=false){
         ImGui.TextWrapped(cuda?sl.CudaDescription:sl.Description);
@@ -600,6 +619,7 @@ public sealed partial class Plugin : IDalamudPlugin
         var cleanup=new Teardown(log.Warn);
         cleanup.Run(()=>pi.ActivePluginsChanged -= OnActivePluginsChanged);
         cleanup.Run(()=>framework.Update -= UpdateTrial);
+        cleanup.Run(()=>dtrEntry?.Remove());
         cleanup.Run(StopNameplates);
         cleanup.Run(()=>pi.UiBuilder.Draw -= Draw);
         cleanup.Run(()=>pi.UiBuilder.OpenMainUi -= Toggle);

@@ -23,6 +23,8 @@ foreach($json in '{}','{"SmoothNameplates":null}','{"SmoothNameplates":true}','{
 $settings.SmoothNameplates=$false
 $settings.OriginalLimit=95
 $settings.LimitOriginal=$true
+$settings.LimitBackground=$true
+$settings.BackgroundLimit=18
 $settings.AntiLag2=$false
 $settings.CustomScalePercent=73
 $settings.ForceXeSS=$true
@@ -110,6 +112,7 @@ $copy=[Text.Json.JsonSerializer]::Deserialize($json,$config,[Text.Json.JsonSeria
 if(!$original.Equals($copy.GraphicsPresets[0]) -or !$smooth.Equals($copy.PreviousPreset)){throw 'Preset roundtrip'}
 $normal=$forDevice.Invoke($copy.GraphicsPresets[0],@($true,$true,165))
 if($normal.Output.Target -ne 165 -or $normal.Output.Original -ne 95){throw 'Preset monitor change'}
+if(!$normal.Output.LimitBackground -or $normal.Output.BackgroundLimit -ne 18){throw 'Preset lost background frame cap'}
 'PASS: quality, balanced, smooth and latency presets, 13 refresh rates, VRAM, opt-outs and JSON'
 
 # Exercise the same persistence path as both the command and the Apply button.

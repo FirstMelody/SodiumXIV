@@ -271,6 +271,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             // Count only frames after the sampling boundary. Adjacent windows share
             // a timestamp, never a frame. Avoid the extra +1 FPS at each reset.
             if(sample==0){
+                outputSample=null;
                 sample=now;
                 inputs=extra=hudFrames=skippedInputs=0;
                 hudWindow.Reset();
@@ -290,6 +291,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
                 ReportHud(false,now);
                 bool guarded=SeparateHud&&ReportUiStatus();
                 // Standalone FSR always presents each original, including skipped inputs.
+                RecordOutput(now,inputs+extra,now-sample);
                 TrackDeficit(now,inputs,inputs+extra);
                 int accepted=inputs-skippedInputs;
                 if(!guarded)Limiter.ObserveWindow(accepted,accepted+extra,skippedInputs);

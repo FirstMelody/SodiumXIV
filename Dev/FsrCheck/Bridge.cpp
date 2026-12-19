@@ -141,6 +141,7 @@ struct Engine {
     ID3D12Fence* lastInputFence{};
     bool quarantine{};
     std::atomic<bool> nvReused{};
+    std::atomic<bool> refreshCuda{};
     std::atomic<unsigned> nvPolicy{2},nvActual{2},nvLimit{};
     unsigned acceptedMax=2;
     bool multiplierRejected{};
@@ -653,6 +654,31 @@ struct Engine {
     ComPtr<ID3D11RenderTargetView> uiRtv;
     ComPtr<ID3D11ShaderResourceView> uiSrv;
     ComPtr<ID3D11BlendState> uiBlend;
+    // Replay runs before the real draw. Keep its visibility tests, but never
+    // consume a stencil value or write depth on behalf of the game. Only cache
+    // immutable states, never the game's DSV or a per-draw stencil reference.
+    struct MaskDepthState {
+        ComPtr<ID3D11DepthStencilState> source,test;
+    } uiDepthStates[8];
+    UINT uiDepthNext{};
+    ID3D11DepthStencilState* maskDepthState(ID3D11DepthStencilState* source){
+        for(auto& entry:uiDepthStates)
+            if(entry.test&&entry.source.Get()==source)return entry.test.Get();
+        // A null state with a DSV still enables LESS and depth writes.
+        CD3D11_DEPTH_STENCIL_DESC d(D3D11_DEFAULT);
+        if(source)source->GetDesc(&d);
+        ComPtr<ID3D11DepthStencilState> test;
+        if((d.DepthEnable&&d.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ZERO)||
+           (d.StencilEnable&&d.StencilWriteMask)){
+            d.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
+            d.StencilWriteMask=0;
+            if(FAILED(a->CreateDepthStencilState(&d,&test)))return nullptr;
+        }else test=source;
+        auto& entry=uiDepthStates[uiDepthNext++%_countof(uiDepthStates)];
+        entry.source=source;
+        entry.test=std::move(test);
+        return entry.test.Get();
+    }
     bool uiOpen{},uiUnsafe{};
     UINT uiUavSlots{};
     bool uiFailed{},uiEnded{},uiBgTaken{};
@@ -807,7 +833,14 @@ struct Engine {
             if(bs)bs->Release();
             release();return;
         }
-        if(replayHasSideEffects(c)){
+        ComPtr<ID3D11DepthStencilState> gameDepth;
+        ID3D11DepthStencilState* maskDepth=nullptr;
+        UINT stencilRef{};
+        if(dsv){
+            c->OMGetDepthStencilState(&gameDepth,&stencilRef);
+            maskDepth=maskDepthState(gameDepth.Get());
+        }
+        if((dsv&&!maskDepth)||replayHasSideEffects(c)){
             uiUnsafe=true;
             bs->Release();release();return;
         }
@@ -831,11 +864,16 @@ struct Engine {
             }
         }
         ID3D11RenderTargetView* mask=uiRtv.Get();
-        c->OMSetRenderTargets(1,&mask,nullptr);
+        // Without the original DSV, hidden nameplates mark the wall as HUD
+        // and the interpolator moves its texture along with the unseen text.
+        const bool changeDepth=maskDepth!=gameDepth.Get();
+        if(changeDepth)c->OMSetDepthStencilState(maskDepth,stencilRef);
+        c->OMSetRenderTargets(1,&mask,dsv);
         c->OMSetBlendState(uiBlend.Get(),nullptr,sm);
         if(indexed)c->DrawIndexedInstanced(count,inst,first,offset,firstInst);
         else c->DrawInstanced(count,inst,first,firstInst);
         c->OMSetRenderTargets(1,rtv,dsv);
+        if(changeDepth)c->OMSetDepthStencilState(gameDepth.Get(),stencilRef);
         c->OMSetBlendState(bs,bf,sm);
         bs->Release();
         release();
@@ -1532,10 +1570,23 @@ struct Engine {
             // A missing HUD-less pair must never interpolate the game's interface.
             plain|=!isolated;
             if(!plain&&(nvFlags&1))plain=!sodium::validHudPair(input[5].shared.Get(),input[3].shared.Get(),W,H,color.format);
+            // Only the worker owns SDK tokens. Re-issue Off/On after a
+            // deliberate queue drain even when the cached multiplier is x2.
+            const bool refresh=refreshCuda.exchange(false);
+            reset|=refresh;
             if((plain!=plainOutput||reset)&&submitted&&!wait(submitted))return -3120;
             reset|=plainOutput!=plain;
             auto failure=[](int result,int fallback){return result==sodium::outOfVram?-3122:fallback;};
-            if(plain&&nv->active()){if(int r=nv->stop())return failure(r,-3120);nvActual=2;}
+            if((plain||refresh)&&nv->active()){
+                if(int r=nv->stop())return failure(r,-3120);
+                nvActual=2;
+                previousPresents=0;
+            }
+            if(refresh){
+                adaptive.resume();
+                busyInputs=0;
+                previousPresents=0;
+            }
             if(!plain&&!nv->active()){
                 nvWarming=true;
                 if(int r=nv->enable())return failure(r,-3109);
