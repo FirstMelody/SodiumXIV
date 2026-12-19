@@ -183,8 +183,16 @@ internal sealed unsafe partial class FrameGeneration
     internal bool ExternalPacing;
     internal PresentHistory? SourceTiming;
     private int latencyCalls,earlyCount,frameCount;
+    // A missed spatial pass blocks generation only if no verified game
+    // input was available. Plain Flip does not depend on the upscaler.
+    internal bool MissingXeScene=>UseXe&&!Rtx&&currentChannel==1&&seenSpatial&&xeCode==3;
+    internal bool WaitingForXeScene=>!Paused&&!PlainFrames&&(Combined&&!showing||Enabled&&Rate.Length==0)&&
+        MissingXeScene&&!SpatialGameInput;
+    internal const string XeSceneWaitLabel="等待 XeSS 场景输入";
     internal string LatencyLabel=>WantsStreamline?(LatencyResult==3?"Reflex · 帧首":"Reflex · 输出线程"):LatencyResult switch{
         3=>"Streamline Reflex 开",1=>"XeLL 开",2=>"Anti-Lag 2 开",-1=>"XeLL 异常",-2=>"Anti-Lag 2 不可用",
+        0 when WantsXeLL&&WaitingForXeScene=>"XeLL 等待场景输入",
+        0 when Radeon&&Combined&&WaitingForXeScene=>"Anti-Lag 2 等待场景输入",
         _=>WantsXeLL?"XeLL 等待中":"低延迟待机"
     };
     internal static bool WantsAntiLag(bool enabled,bool radeon,bool combined,bool intel,bool world,bool paused)=>
@@ -249,7 +257,7 @@ internal sealed unsafe partial class FrameGeneration
         (@"dlssg_sm86\runtime\nvngx_dlssg.dll","CADEE1AA6DB3907BABDC3285DA2AEBC4553D92B89C38BA3EAE8ABD8BBA1BEA72"),
     ];
     private static void VerifyDlssFile(string folder,string name,string hash){
-        if(!File.Exists(Path.Combine(folder,name)))throw new IOException($"缺少 {name}，请在「运行库与状态」中补装");
+        if(!File.Exists(Path.Combine(folder,name)))throw new IOException($"缺少 {name}，请在「运行库」中补装");
         using var file=File.OpenRead(Path.Combine(folder,name));
         if(!StringComparer.OrdinalIgnoreCase.Equals(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file)),hash))
             throw new IOException($"DLSS FG 校验失败 · {name}");
@@ -271,6 +279,7 @@ internal sealed unsafe partial class FrameGeneration
     private OutputMode NvMode=>DlssXefg?OutputMode.CudaFlip:OutputMode.DlssFlip;
     private OutputMode checkingMode;
     private delegate* unmanaged<nint,int,int,int> nvOptions;
+    private delegate* unmanaged<nint,int,void> adaptiveLoad;
     private int requestedMultiplier=2,adaptiveTarget;
     private delegate* unmanaged<nint*,nint*,void*,char*,int,int> unifiedOpenXe;
     private delegate* unmanaged<nint,int,int,int> xeOptions;
@@ -282,17 +291,21 @@ internal sealed unsafe partial class FrameGeneration
     private bool CanReuseXe=>xeMfgSession==WantsXeMfg;
     private bool balanceFsrQueue;
     internal void ConfigureGeneration(Configuration c){
-        bool balanceChanged=balanceFsrQueue!=c.BalanceFsrQueue;
-        cudaFlow=Math.Clamp(c.CudaFlow,0,3);
-        int xe=OutputSettings.ClampMultiplier(c.XeFgMultiplier);
-        int n=OutputSettings.ClampMultiplier(c.FgMultiplier);
-        int target=OutputSettings.ResolveTarget(c,OutputSettings.CachedRefreshTarget());
+        var draft=PendingSettings;
+        rgb10Mode=Math.Clamp(draft?.Rgb10??c.Rgb10,0,2);
+        bool balance=draft?.BalanceQueue??c.BalanceFsrQueue;
+        bool balanceChanged=balanceFsrQueue!=balance;
+        cudaFlow=Math.Clamp(draft?.Flow??c.CudaFlow,0,3);
+        int xe=OutputSettings.ClampMultiplier(draft?.XeMultiplier??c.XeFgMultiplier);
+        int n=OutputSettings.ClampMultiplier(draft?.Multiplier??c.FgMultiplier);
+        int target=draft is {} d ? (d.Adaptive?Math.Clamp(d.Target,60,480):OutputSettings.CachedRefreshTarget())
+            :OutputSettings.ResolveTarget(c,OutputSettings.CachedRefreshTarget());
         int nvTarget=n==0?target:0,xeTarget=xe==0?target:0;
         bool multiplierChanged=requestedXe!=xe||n!=requestedMultiplier;
         bool changed=multiplierChanged||target!=adaptiveTarget;
         if(changed||balanceChanged){
             lock(gate){
-                balanceFsrQueue=c.BalanceFsrQueue;
+                balanceFsrQueue=balance;
                 if(balanceChanged||multiplierChanged){
                     bool resume=frameBudget.Bypass;
                     frameBudget.Reset();
@@ -330,7 +343,7 @@ internal sealed unsafe partial class FrameGeneration
         dlssCheck=Task.Run(()=>{
             if(installer.Installing)throw new IOException("运行库正在安装，请稍后重试");
             if(compatible&&!Directory.Exists(Path.Combine(folder,"sm86")))
-                throw new IOException("请在「运行库与状态」中安装第三方兼容包");
+                throw new IOException("请在「运行库」中安装第三方兼容包");
             if(xefg&&!compatible)throw new IOException("CUDA XeFG 需要受支持的 GeForce RTX 20/30/40/50 显卡");
             if(!compatible&&Directory.Exists(Path.Combine(folder,"sm86")))
                 throw new IOException("请将 NVIDIA 官方运行库放入 DLSSG/official，不能混用 SM86 文件");
@@ -379,7 +392,7 @@ internal sealed unsafe partial class FrameGeneration
         sessionCompat=checkingCompat;
         sessionPath=dlssCheck?.GetAwaiter().GetResult()??"";
         sessionFlow=cudaFlow;
-        if(dlssgEngine!=null)dlssgEngine((ModernGpu(AdapterName)?2:0)|(DlssXefg?1+(sessionFlow<<8):0));
+        if(dlssgEngine!=null)dlssgEngine((ModernGpu(AdapterName)?2:0)|(sessionCompat?4:0)|(DlssXefg?1+(sessionFlow<<8):0));
         ComboNote(DlssXefg?"CUDA XeFG · 正在初始化兼容后端":sessionCompat?"DLSS FG · 正在初始化兼容后端":"DLSS FG · 正在初始化官方运行库");
     }
     internal volatile bool IntelActive;
@@ -520,11 +533,25 @@ internal sealed unsafe partial class FrameGeneration
         get=>fsrUi;
         set{fsrUi=Math.Clamp(value,0,3);if(fsrUiMode!=null)fsrUiMode(fsrUi);}
     }
-    private int uiDetect;
+    private volatile int uiDetect;
+    private int appliedUiDetect=-1;
+    private bool frameAcrylic;
     /// <summary>0 auto, 1 always the native mask, 2 colour difference only.</summary>
     internal int UiDetect{
         get=>uiDetect;
-        set{uiDetect=Math.Clamp(value,0,2);if(uiSetMode!=null)uiSetMode(uiDetect);}
+        set=>uiDetect=Math.Clamp(value,0,2);
+    }
+    // Capture freezes the native mode for a whole input frame. Use the same
+    // snapshot for HUD routing and finishHud, without changing the saved choice.
+    private int BeginUiDetection(){
+        frameAcrylic=AcrylicLoaded;
+        int mode=UiDetect;
+        if(mode==0&&frameAcrylic&&hasReShade&&ProtectInput&&uiSetMode!=null)mode=1;
+        if(mode!=appliedUiDetect&&uiSetMode!=null){
+            uiSetMode(mode);
+            appliedUiDetect=mode;
+        }
+        return mode;
     }
     internal volatile string UiStatusText="";
     private int uiReported=-1;
@@ -560,12 +587,14 @@ internal sealed unsafe partial class FrameGeneration
             21=>"UI 保护 · 原帧与补帧 UI 偏差交替出现，暂时透传",
             22=>"UI 保护 · 候选底图与最终画面不匹配，暂停探测，仅显示原始帧",
             23=>"UI 识别 · D3D11 绘制前底图已通过 GPU 差异验证",
+            24=>"UI 保护 · 高精度输出保留界面原色，使用不透明遮罩",
+            25=>"UI 识别 · 原生遮罩（AcrylicXIV，仅叠加层）",
             1=>"UI 识别 · 原生遮罩",
             7=>"UI 识别 · 画面差异（未收到绘制事件，请检查 ReShade 完整插件支持）",
             6=>"UI 识别 · 原生遮罩（画面差异覆盖过大，已自动切换）",
             0=>"UI 识别 · 画面差异",
             2=>"UI 识别 · 画面差异（没有 ReShade 分层）",
-            3=>"UI 识别 · 画面差异（这一帧没有 UI 前画面）",
+            3=>"UI 识别 · 画面差异（本帧未取得完整的界面分层）",
             4=>"UI 识别 · 画面差异（未识别到游戏 UI 绘制，已自动回退）",
             5=>"UI 识别 · 画面差异（遮罩资源创建失败）",
             _=>""
@@ -612,13 +641,18 @@ internal sealed unsafe partial class FrameGeneration
         beginLayers=(delegate* unmanaged<nint,nint,int,int>)NativeLibrary.GetExport(module,"beginLayers");
         stageLayers=(delegate* unmanaged<int,int>)NativeLibrary.GetExport(module,"stageLayers");
         unifiedOpen=(delegate* unmanaged<nint*,nint*,void*,char*,int>)NativeLibrary.GetExport(module,"unifiedOpen");
+        if(NativeLibrary.TryGetExport(module,"unifiedOpenColor",out var colorOpen))
+            unifiedOpenColor=(delegate* unmanaged<nint*,nint*,void*,char*,int,ColorInfo*,int,int>)colorOpen;
         intelSubmit=(delegate* unmanaged<nint,void*,float*,int>)NativeLibrary.GetExport(module,"intelSubmit");
         unifiedSubmit=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"unifiedSubmit");
         unifiedPlain=(delegate* unmanaged<nint,void*,int>)NativeLibrary.GetExport(module,"unifiedPlain");
         unifiedRecover=NativeLibrary.TryGetExport(module,"unifiedRecover",out var recover)?(delegate* unmanaged<nint,int>)recover:null;
+        adaptiveLoad=NativeLibrary.TryGetExport(module,"adaptiveLoad",out var load)?(delegate* unmanaged<nint,int,void>)load:null;
+        plateMotion=NativeLibrary.TryGetExport(module,"plateMotion",out var plates)?(delegate* unmanaged<nint,PlateBox*,int,int>)plates:null;
         unifiedPoll=(delegate* unmanaged<nint,uint*,int>)NativeLibrary.GetExport(module,"unifiedPoll");
         unifiedCloseAsync=(delegate* unmanaged<nint,nint>)NativeLibrary.GetExport(module,"unifiedCloseAsync");
-        if(NativeLibrary.TryGetExport(module,"uiSetMode",out var mode))uiSetMode=(delegate* unmanaged<int,void>)mode;
+        uiSetMode=NativeLibrary.TryGetExport(module,"uiSetMode",out var mode)?(delegate* unmanaged<int,void>)mode:null;
+        appliedUiDetect=-1;
         if(NativeLibrary.TryGetExport(module,"uiStatus",out var state))uiStatus=(delegate* unmanaged<nint,int>)state;
         effectCopies=NativeLibrary.TryGetExport(module,"effectCopies",out var copies)?(delegate* unmanaged<nint,ulong>)copies:null;
         if(NativeLibrary.TryGetExport(module,"uiSamples",out var samples))uiSamples=(delegate* unmanaged<nint,ulong>)samples;
@@ -636,7 +670,6 @@ internal sealed unsafe partial class FrameGeneration
             ?(delegate* unmanaged<nint,int,void>)traceExport:null;
         if(NativeLibrary.TryGetExport(module,"nvOptions",out var options))nvOptions=(delegate* unmanaged<nint,int,int,int>)options;
         if(NativeLibrary.TryGetExport(module,"dlssgEngine",out var engineSetter))dlssgEngine=(delegate* unmanaged<int,void>)engineSetter;
-        if(uiSetMode!=null)uiSetMode(uiDetect);
         fsrUiMode=(delegate* unmanaged<int,void>)NativeLibrary.GetExport(module,"fsrUiMode");
         fsrUiMode(fsrUi);
     }
@@ -679,6 +712,7 @@ internal sealed unsafe partial class FrameGeneration
         TrackDeficit(0,0,0);
         Combined=!plain;
         Flip=plain;
+        ResetPlateSnapshot();
         trialRequested=pendingTrial;
         requestedAt=Environment.TickCount64;
         combinedDeadline=0;
@@ -709,6 +743,9 @@ internal sealed unsafe partial class FrameGeneration
         pressure.Reset();
         DlssActive=false;
         IntelActive=false;Combined=false;combinedDeadline=0;showing=Paused=false;
+        ColorLabel="";
+        pendingColorChange=false;
+        PlatesEnabled=sentPlates=false;
         if(session==0)return;
         Flip=false;
         var old=session;
@@ -720,6 +757,7 @@ internal sealed unsafe partial class FrameGeneration
         Retire(old);
     }
     private void ResetUiSession(){
+        ResetPlateSnapshot();
         afterEval=gotHud=sceneBound=candidatePending=drawPending=false;
         Interlocked.Exchange(ref MidframeCopies,0);
         uiReported=-1;
@@ -843,12 +881,20 @@ internal sealed unsafe partial class FrameGeneration
                     }
                 }
                 int openXe=requestedXe==0?4:requestedXe;
-                int hr;
-                fixed(nint* p=&session,q=&engine)fixed(char* file=selected)
-                    hr=IntelActive&&xeMfgSession
-                        ? unifiedOpenXe(p,q,source,file,openXe)
-                        : unifiedOpen(p,q,source,file);
+                ColorInfo color=default;
+                int encoding=rgb10Mode;
+                int hr=unifiedOpenColor==null?CheckLegacyColor(source,out color):0;
+                if(hr==0){
+                    fixed(nint* p=&session,q=&engine)fixed(char* file=selected)
+                        hr=unifiedOpenColor!=null
+                            ? unifiedOpenColor(p,q,source,file,IntelActive&&xeMfgSession?openXe:2,&color,encoding)
+                            : IntelActive&&xeMfgSession
+                            ? unifiedOpenXe(p,q,source,file,openXe)
+                            : unifiedOpen(p,q,source,file);
+                }
+                RecordColor(color,hr,encoding);
                 if(hr<0){
+                    if(ColorError(hr).Length!=0){StopColorOutput(hr);return;}
                     ComboFail(hr switch{
                         unchecked((int)0x80070005)=>"请切回游戏窗口",
                         unchecked((int)0x887A0004)=>"当前交换链不支持联合输出，请检查显示模式",
@@ -870,6 +916,7 @@ internal sealed unsafe partial class FrameGeneration
             }
             if(RecoverXeLL(now))return;
             if(sessionSource!=(nint)source){RestartWindowOutput(now);return;}
+            if(pendingColorChange){RebuildColorOutput(now);return;}
             uint* info=stackalloc uint[4]{0,0,0,0};
             int rc=unifiedPoll(session,info);
             if(rc==-3122){
@@ -877,6 +924,8 @@ internal sealed unsafe partial class FrameGeneration
                 return;
             }
             if(rc==-1005){RestartWindowOutput(now);return;}
+            if(rc==ColorChanged){RebuildColorOutput(now);return;}
+            if(rc<0&&ColorError(rc).Length!=0){StopColorOutput(rc);return;}
             if(rc==4)return; // Still draining. Do not feed the native worker.
             if(rc==2){
                 Recovering=false;
@@ -939,6 +988,9 @@ internal sealed unsafe partial class FrameGeneration
                 };
                 ComboFail($"{reason} · 阶段 {info[3]}");CloseCombined();return;
             }
+            // A working proxy may still be presenting only original frames.
+            // Confirm a new generated frame after startup or a hot switch.
+            if(showing&&Combined&&!PlainFrames&&info[1]!=lastGenerated)confirmedGeneration=true;
             if(!showing){
                 if(rc==0)return;
                 frameBudget.Hold();
@@ -993,11 +1045,12 @@ internal sealed unsafe partial class FrameGeneration
                 if(frameCount!=0)ScheduleStats+=$" · Reflex 帧首 {earlyCount}/{frameCount}";
                 earlyCount=frameCount=0;
                 bool protect=balanceFsrQueue&&lastDisplay!=0&&InWorld&&!Paused&&submissions>completed;
-                var sample=protect?GpuMonitor?.Read(AdapterLuid):null;
+                bool adaptive=(DlssActive&&requestedMultiplier==0)||(IntelActive&&xeMfgSession&&requestedXe==0);
+                var sample=(protect||adaptive)?GpuMonitor?.Read(AdapterLuid):null;
                 int gpu=sample?.Percent??-1;
                 float previousCap=GpuCap;
                 pressure.Observe(balanceFsrQueue&&lastDisplay!=0,completed,busy,now-combinedSample,guarded,
-                    gpu,service,missed);
+                    protect?gpu:-1,service,missed);
                 if(!guarded||pressure.Cap>0)pressure.Gpu.Observe(protect&&pressure.Cap==0,completed,now-combinedSample,gpu,service);
                 if(gpu>=0)ScheduleStats+=$" · GPU {gpu}% {(sample!.Board?"NVML":"PDH")}";
                 if(GpuCap>0)ScheduleStats+=$" · GPU 保护 {GpuCap:F1} FPS";
@@ -1008,7 +1061,12 @@ internal sealed unsafe partial class FrameGeneration
                 double k=1000.0/(now-combinedSample);
                 if(IntelActive)ActiveXe=xeOptions==null?2:xeOptions(engine,0,0);
                 int activeMultiplier=DlssActive&&nvOptions!=null?nvOptions(engine,0,0):2;
-                bool adaptive=(DlssActive&&requestedMultiplier==0)||(IntelActive&&xeMfgSession&&requestedXe==0);
+                if(adaptive&&adaptiveLoad!=null){
+                    bool ready=eligible&&!guarded&&GpuCap==0&&pressure.Cap==0&&Relief==0&&slowSamples==0;
+                    // GPU sampling and output reporting are independent 1 Hz clocks.
+                    int load=sample!=null&&now-sample.Time<1400?gpu:-1;
+                    adaptiveLoad(engine,ready?load:-2);
+                }
                 int factor=IntelActive?ActiveXe:activeMultiplier;
                 Limiter.ProbeCapacity(!guarded&&GpuCap==0&&pressure.Cap==0&&adaptive,factor,adaptiveTarget,missed,now);
                 Rate=DlssActive&&submittedInputs>0&&info[1]==lastGenerated
@@ -1114,7 +1172,7 @@ internal sealed unsafe partial class FrameGeneration
             return;
         }
         try{
-            if(disposed||Paused||(!Combined&&!SessionFlip)||session==0||engine==0)return;
+            if(disposed||Paused||pendingColorChange||(!Combined&&!SessionFlip)||session==0||engine==0)return;
             var dev=Device.Instance();
             if(dev==null||dev->SwapChain==null||(nint)dev->SwapChain->DXGISwapChain!=sessionSource)return;
             bool trace=FrameTraceVisible;
@@ -1122,8 +1180,10 @@ internal sealed unsafe partial class FrameGeneration
                 traceFrameOrder(engine,trace?1:0);
                 traceApplied=trace;
             }
+            if(DlssActive&&DlssXefg)SubmitPlates();
             int rc=PlainFrames?unifiedPlain(engine,(void*)sessionSource):(IntelActive||DlssActive)?SubmitIntel():unifiedSubmit(engine,(void*)sessionSource);
             if(rc==-3122)Interlocked.Exchange(ref budgetFault,1);
+            else if(rc==ColorChanged)pendingColorChange=true;
             else if(rc==-1001)return; // Owner poll handles bounded stall recovery.
             else if(DlssActive&&(rc is -3104 or -3105))ComboFail(RecordSupportFailure(rc));
             else if(rc<0)ComboFail($"取帧失败 {rc}");

@@ -63,19 +63,30 @@ static HRESULT launchUnified(UnifiedRef& ref,ID3D11Device* device,UINT w,UINT h,
     ref->worker=thread;
     return S_OK;
 }
-API HRESULT standaloneOpen(UnifiedRef** out,Engine** engine,ID3D11Texture2D* depth,const wchar_t* path){
+API HRESULT standaloneOpenColor(UnifiedRef** out,Engine** engine,ID3D11Texture2D* depth,const wchar_t* path,
+                                 IDXGISwapChain* source,fgcolor::Info* info,UINT rgb10=0){
     if(!out||!engine||!depth||!path||*out||*engine)return E_INVALIDARG;
     try{
         D3D11_TEXTURE2D_DESC desc{};depth->GetDesc(&desc);
         if(desc.Width<640||desc.Width>3840||desc.Height<360||desc.Height>2160)return E_INVALIDARG;
         ComPtr<ID3D11Device> device;depth->GetDevice(&device);
         auto handle=std::make_unique<UnifiedRef>(std::make_shared<UnifiedSession>());
+        if(source){
+            DXGI_SWAP_CHAIN_DESC d{};
+            if(FAILED(source->GetDesc(&d))||d.BufferDesc.Width!=desc.Width||d.BufferDesc.Height!=desc.Height)return E_INVALIDARG;
+            auto& s=**handle;
+            auto hr=fgcolor::probe(source,d,s.e->color,s.e->display,info,rgb10);
+            if(FAILED(hr))return hr;
+        }
         HRESULT result=launchUnified(*handle,device.Get(),desc.Width,desc.Height,path,false);
         if(FAILED(result))return result;
         *engine=(*handle)->e.get();
         *out=handle.release();
         return S_OK;
     }catch(...){return E_FAIL;}
+}
+API HRESULT standaloneOpen(UnifiedRef** out,Engine** engine,ID3D11Texture2D* depth,const wchar_t* path){
+    return standaloneOpenColor(out,engine,depth,path,nullptr,nullptr);
 }
 static HWND makeComboWindow(HWND owner,RECT bounds){
     // A layered window cannot be promoted to Independent Flip, which also keeps
@@ -89,11 +100,11 @@ static bool mousePasses(HWND owner,HWND popup,POINT p){
     auto target=WindowFromPoint(p);
     return target && target!=popup && GetAncestor(target,GA_ROOT)==owner;
 }
-API HRESULT unifiedOpenXe(UnifiedRef** out,Engine** engine,IDXGISwapChain* source,const wchar_t* file,int multiplier){
+API HRESULT unifiedOpenColor(UnifiedRef** out,Engine** engine,IDXGISwapChain* source,const wchar_t* file,int multiplier,fgcolor::Info* info,UINT rgb10=0){
     try{
+        if(!out||!engine||!source||!file||*out||*engine||multiplier<2||multiplier>4)return E_INVALIDARG;
         DXGI_SWAP_CHAIN_DESC d{};
-        if(!source||FAILED(source->GetDesc(&d))||!d.Windowed||d.SwapEffect!=DXGI_SWAP_EFFECT_DISCARD||
-           d.SampleDesc.Count!=1||d.BufferDesc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)return DXGI_ERROR_UNSUPPORTED;
+        if(FAILED(source->GetDesc(&d))||!d.Windowed||!Borderless::supportsEffect(d.SwapEffect))return DXGI_ERROR_UNSUPPORTED;
         auto handle=std::make_unique<UnifiedRef>(std::make_shared<UnifiedSession>());
         auto& s=**handle;
         s.owner=d.OutputWindow;
@@ -102,10 +113,8 @@ API HRESULT unifiedOpenXe(UnifiedRef** out,Engine** engine,IDXGISwapChain* sourc
         if(d.BufferDesc.Width!=w||d.BufferDesc.Height!=h||w>3840||h>2160)return E_INVALIDARG;
         ComPtr<ID3D11Device> dev;
         if(FAILED(source->GetDevice(IID_PPV_ARGS(&dev))))return E_NOINTERFACE;
-        s.popup=makeComboWindow(s.owner,s.bounds);
-        if(!s.popup||SendMessageW(s.popup,WM_NCHITTEST,0,MAKELPARAM(s.bounds.left+4,s.bounds.top+4))!=HTTRANSPARENT)return E_FAIL;
-        s.e->hasLayers=layers::connect(source);
-        if(multiplier<2||multiplier>4)return E_INVALIDARG;
+        HRESULT hr=fgcolor::probe(source,d,s.e->color,s.e->display,info,rgb10);
+        if(FAILED(hr))return hr;
         s.e->intel.requested=multiplier;
         s.e->useIntel=std::wstring_view(file).ends_with(L"libxess_fg.dll");
 #ifdef SODIUM_DLSSG
@@ -118,12 +127,26 @@ API HRESULT unifiedOpenXe(UnifiedRef** out,Engine** engine,IDXGISwapChain* sourc
             s.e->nvFlow=choice==0||(choice==3&&UINT64(w)*h>=8294400)?0x410:choice==2?0x208:0x408;
         }
 #endif
+        // Both the Intel SDK and the CUDA XeFG runtime exclude scRGB.
+        // Reject before opening either runtime, especially the strict CUDA path.
+        bool xe=s.e->useIntel,compatDlss=false;
+#ifdef SODIUM_DLSSG
+        xe|=s.e->useNv&&(s.e->nvFlags&1);
+        compatDlss=s.e->useNv&&(s.e->nvFlags&4);
+#endif
+        if(!s.e->color.supports(xe,compatDlss))return fgcolor::incompatibleBackend;
+        s.popup=makeComboWindow(s.owner,s.bounds);
+        if(!s.popup||SendMessageW(s.popup,WM_NCHITTEST,0,MAKELPARAM(s.bounds.left+4,s.bounds.top+4))!=HTTRANSPARENT)return E_FAIL;
+        s.e->hasLayers=layers::connect(source);
         HRESULT result=launchUnified(*handle,dev.Get(),w,h,file);
         if(FAILED(result))return result;
         *engine=s.e.get();
         *out=handle.release();
         return S_OK;
     }catch(...){return E_FAIL;}
+}
+API HRESULT unifiedOpenXe(UnifiedRef** out,Engine** engine,IDXGISwapChain* source,const wchar_t* file,int multiplier){
+    return unifiedOpenColor(out,engine,source,file,multiplier,nullptr);
 }
 #ifdef SODIUM_DLSSG
 API int dlssgBridgeVersion(){return 2;}
@@ -176,6 +199,10 @@ API void dlssgEngine(int engine){
 API HRESULT unifiedOpen(UnifiedRef** out,Engine** engine,IDXGISwapChain* source,const wchar_t* file){
     return unifiedOpenXe(out,engine,source,file,2);
 }
+// -1: telemetry unavailable, -2: protection active / not eligible to probe.
+API void adaptiveLoad(Engine* e,int load){
+    if(e)e->adaptiveLoad.store((GetTickCount64()<<8)|UINT(std::clamp(load,-2,100)+2),std::memory_order_relaxed);
+}
 API int xeOptions(Engine* e,int multiplier,int target){
     if(!e||!e->useIntel)return 0;
     if(multiplier>0||target>0){
@@ -183,6 +210,11 @@ API int xeOptions(Engine* e,int multiplier,int target){
         e->xePolicy=cap|(unsigned(std::clamp(target,0,480))<<8);
     }
     return e->intel.applied;
+}
+API int plateMotion(Engine* e,const PlateMotion::Box* boxes,int count){
+    if(!e||(count>=0&&!e->canSmoothPlates()))return -1;
+    e->plates.set(boxes,count);
+    return e->plates.failed?-1:e->plates.moved;
 }
 API int intelSubmit(Engine* e,IDXGISwapChain* sc,const float* camera){
     if(!e||(!e->useIntel&&!e->useNv)||!camera)return -1;
@@ -203,6 +235,7 @@ static void pauseUnified(UnifiedSession& s){
     if(s.shown)ShowWindow(s.popup,SW_HIDE);
     s.shown=false;
     s.paused=true;
+    s.e->adaptiveLoad=0;
     s.e->closeEvents();
     s.e->offscreen.Reset();
     s.e->ready=false;
@@ -293,6 +326,10 @@ API int unifiedPoll(UnifiedRef* ref,UINT* info){
         return 2;
     }
     if(int change=trackWindow(s,r))return change;
+    if(s.e->color.wide()&&s.e->display.stale(s.owner,GetTickCount64())){
+        pauseUnified(s);
+        return fgcolor::changed;
+    }
     auto rc=progressStatus(s,info,GetTickCount64());
     if(rc<0||rc==4)return rc;
     if(rc==3){

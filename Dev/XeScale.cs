@@ -24,7 +24,18 @@ internal readonly record struct XeScale(int Mode,float Percent,bool Locked,float
                 minimum>=1/1.7f?103:minimum>=.5f?102:minimum>=1/2.3f?101:100;
         }
     }
-    internal static bool SceneSize(uint outputW,uint outputH,ushort appliedH,float scale,ref uint w,ref uint h){
+    internal static bool SceneSize(uint outputW,uint outputH,ushort appliedH,float scale,ref uint w,ref uint h,
+                                   uint depthW=0,uint depthH=0,uint motionW=0,uint motionH=0){
+        // RTM can expose the display allocation or round the width differently
+        // from the actual scene. Trust a smaller, aspect-matched pair only when
+        // both frame resources agree. Preserve a smaller active dynamic subrect.
+        bool paired=depthW==motionW&&depthH==motionH&&depthW>=128&&depthH>=72&&
+            depthW<outputW&&depthH<outputH&&
+            Math.Abs((long)depthW*outputH-(long)depthH*outputW)<=3L*Math.Max(outputW,outputH);
+        if(paired&&(appliedH<72||appliedH+3>=depthH)&&
+           ((w==outputW&&h==outputH)||(Math.Abs((long)w-depthW)<=3&&Math.Abs((long)h-depthH)<=3))){
+            w=depthW;h=depthH;
+        }
         if(w==outputW&&h==outputH){
             if(appliedH>=72&&appliedH<h){
                 // Some clients report the output allocation even for scaled
@@ -33,7 +44,8 @@ internal readonly record struct XeScale(int Mode,float Percent,bool Locked,float
                 h=appliedH;
             }else if(scale<.999f)return false;
         }
-        return w>=128&&h>=72&&w<=outputW&&h<=outputH&&w*3+2>=outputW&&h*3+2>=outputH;
+        return w>=128&&h>=72&&w<=outputW&&h<=outputH&&w*3+2>=outputW&&h*3+2>=outputH&&
+            (!paired||w<=depthW&&h<=depthH);
     }
 }
 

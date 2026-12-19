@@ -35,8 +35,8 @@ public sealed partial class Plugin
             uint dlss=v.ReadUInt32(740),hdr=v.ReadUInt32(756),fsr=v.ReadUInt32(764);
             Thread.MemoryBarrier();
             if(seq!=v.ReadUInt32(640))return "";
-            if((hdr&2)!=0)return "Lightwarden 正在接管 10 位输出。请关闭其 HDR 输出并重启后再使用 Flip。";
             if((dlss&1)!=0||(fsr&(1u<<16))!=0)return "检测到 Lightwarden 超分接管。请选游戏默认并重启，避免重复调整超分。";
+            if((hdr&2)!=0)return "Lightwarden 正在使用 10 位输出。可在补帧页核对输入色彩空间。";
         }catch(IOException){}catch(UnauthorizedAccessException){}catch(ArgumentException){}
         return "";
     }
@@ -325,7 +325,7 @@ public sealed partial class Plugin
                     if(Primary(status.NeedsHost?"补装 SodiumLight":lwSetup.BuiltIn?(offer?"安装内置光照和 SodiumLight":"安装或修复光照"):offer?"安装 SodiumLight 和原版 Lightwarden":$"安装或修复兼容配置 · {LightwardenSetup.Version}",20))lwConfirm=status.Mode;
                 }else{
                     ImGui.TextDisabled(offer?"新增 dxgi.dll · 需重启游戏":dedicated?"需重启游戏":"退出游戏后备份并配置 ReShade");
-                    if(!lwSetup.BuiltIn)ImGui.TextDisabled("安装原版插件 · 关闭其超分和 HDR");
+                    if(!lwSetup.BuiltIn)ImGui.TextDisabled("安装原版插件 · 关闭其超分，保留 HDR 设置");
                     if(Primary(status.NeedsHost?"确认补装":"确认下载并配置"))StartLightwarden();
                     ImGui.SameLine();
                     if(ImGui.Button("取消##lw"))lwConfirm=null;

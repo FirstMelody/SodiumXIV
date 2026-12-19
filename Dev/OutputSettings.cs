@@ -1,16 +1,19 @@
+using System.Text.Json.Serialization;
+
 namespace FramePerfect;
 
 internal enum OutputMode { Native, Flip, Fsr, FsrFlip, IntelFlip, DlssFlip, CudaFlip }
 
 // Keep the saved startup choice separate from the live session and UI draft.
-internal record struct OutputSettings
+public record struct OutputSettings
 {
-    internal bool Streamline,Cuda;
-    internal int Multiplier,XeMultiplier,Flow;
-    internal bool Flip,Generation,Intel,Adaptive,FollowRefresh,Protect,Limit,StopSlow,BalanceQueue;
-    internal bool AllowNrRelief,AllowDynamicRelief;
-    internal int Target,Original,UiDetect,FsrUi;
-    internal FrameCadence Cadence;
+    [JsonInclude] public bool Streamline,Cuda;
+    [JsonInclude] public int Multiplier,XeMultiplier,Flow;
+    [JsonInclude] public bool Flip,Generation,Intel,Adaptive,FollowRefresh,Protect,Limit,StopSlow,BalanceQueue;
+    [JsonInclude] public bool AllowNrRelief,AllowDynamicRelief;
+    [JsonInclude] public bool? SmoothNameplates;
+    [JsonInclude] public int Target,Original,UiDetect,FsrUi,Rgb10;
+    [JsonInclude] public FrameCadence Cadence;
     internal readonly OutputMode Mode=>Flip
         ? Generation ? Streamline ? (Cuda?OutputMode.CudaFlip:OutputMode.DlssFlip) : Intel ? OutputMode.IntelFlip : OutputMode.FsrFlip : OutputMode.Flip
         : Generation ? OutputMode.Fsr : OutputMode.Native;
@@ -63,6 +66,9 @@ internal record struct OutputSettings
         var off=c.PreferFlip?OutputMode.Flip:OutputMode.Native;
         var fsr=c.PreferFlip?OutputMode.FsrFlip:OutputMode.Fsr;
         return action switch{
+            // "off" retains Flip, so explicitly offer the original game window for filter diagnosis.
+            "filters" or "filters on"=>OutputMode.Native,
+            "filters off"=>OutputMode.Flip,
             "off"=>off,
             "fg"=>current is OutputMode.Fsr or OutputMode.FsrFlip?off:fsr,
             "flip"=>OutputMode.Flip,
@@ -81,6 +87,8 @@ internal record struct OutputSettings
         Streamline=IsStreamline(mode)||((mode is OutputMode.Native or OutputMode.Flip or OutputMode.Fsr)&&c.PreferStreamline),
         Cuda=mode==OutputMode.CudaFlip||(!IsStreamline(mode)&&c.DlssEngine==DlssFgEngine.XeSS),
         Flow=Math.Clamp(c.CudaFlow,0,3),
+        SmoothNameplates=c.SmoothNameplates??true,
+        Rgb10=Math.Clamp(c.Rgb10,0,2),
         XeMultiplier=ClampMultiplier(c.XeFgMultiplier),
         Multiplier=ClampMultiplier(c.FgMultiplier),
         Intel=mode is OutputMode.IntelFlip || (mode!=OutputMode.FsrFlip && c.PreferIntel),
@@ -94,6 +102,8 @@ internal record struct OutputSettings
         c.PreferStreamline=Streamline;
         c.DlssEngine=Cuda?DlssFgEngine.XeSS:DlssFgEngine.Dlss;
         c.CudaFlow=Math.Clamp(Flow,0,3);
+        c.SmoothNameplates=SmoothNameplates;
+        c.Rgb10=Math.Clamp(Rgb10,0,2);
         c.XeFgMultiplier=ClampMultiplier(XeMultiplier);
         c.FgMultiplier=ClampMultiplier(Multiplier);
         c.StopSlowGeneration=StopSlow;
@@ -146,6 +156,52 @@ internal sealed unsafe partial class FrameGeneration
         slowSamples=stopSlow&&InWorld&&belowInput?slowSamples+1:0;
         return slowSamples>=2;
     }
+    // A user request can outlive the settings window. Keep it separate from
+    // the saved configuration, including while another tab calls Save().
+    internal OutputSettings? PendingSettings {get;private set;}
+    private OutputMode beforeSettings;
+    private bool confirmedGeneration;
+    private void UseSettings(OutputSettings settings,Configuration saved){
+        SeparateHud=settings.Protect;
+        UiDetect=settings.UiDetect;
+        FsrUi=settings.FsrUi;
+        Cadence=settings.Cadence;
+        ConfigureGeneration(saved);
+    }
+    internal void StageOutput(OutputSettings settings,Configuration saved){
+        if(settings.Flip&&settings.Generation&&AdapterReady)
+            settings.SelectEngine(!Rtx&&settings.EngineIndex==2?0:settings.EngineIndex,Rtx);
+        if(PendingSettings==null)beforeSettings=ActiveMode;
+        PendingSettings=settings;
+        confirmedGeneration=false;
+        XeFallback="";
+        UseSettings(settings,saved);
+        RequestMode(settings.Mode);
+    }
+    internal void CancelSettings(Configuration saved){
+        PendingSettings=null;
+        UseSettings(OutputSettings.Read(saved,beforeSettings),saved);
+        RequestMode(beforeSettings);
+    }
+    // RequestMode, adapter validation and the first successful presentation
+    // occur on different ticks. Never commit a fallback, trial or failed start.
+    internal bool? FinishOutput(Configuration saved){
+        if(PendingSettings is not {} draft||Changing||deferredOutput!=null)return null;
+        bool accepted=ActiveMode==draft.Mode && DlssError.Length==0 &&
+            !(draft.Generation&&budget.Blocked);
+        if(accepted&&draft.Mode!=OutputMode.Native){
+            if(Paused)return null;
+            if(draft.Mode==OutputMode.Fsr ? Volatile.Read(ref total)==0 :
+               !showing||draft.Generation&&(!InWorld||!confirmedGeneration))return null;
+        }
+        PendingSettings=null;
+        if(accepted){
+            draft.Write(saved);
+            saved.DisableFlipForDiagnostics=!draft.Flip;
+        }
+        else UseSettings(OutputSettings.Read(saved,OutputSettings.SavedMode(saved)),saved);
+        return accepted;
+    }
     private OutputMode? pendingMode;
     private bool pendingTrial;
     internal OutputMode ActiveMode=>Combined ? DlssActive ? NvMode : IntelActive ? OutputMode.IntelFlip : OutputMode.FsrFlip
@@ -168,8 +224,15 @@ internal sealed unsafe partial class FrameGeneration
     private OutputMode? deferredOutput;
     private bool resumeStartup;
     internal bool ExclusiveOutput {get;private set;}
+    internal uint DisplayWidth {get;private set;}
+    internal uint DisplayHeight {get;private set;}
     internal void CheckDisplay(Configuration config,bool trial){
-        bool exclusive=trial||(SwapChainStatus.Exclusive()??ExclusiveOutput);
+        bool exclusive=trial;
+        if(!trial){
+            // The output size is known even before the first DLSS/XeSS frame.
+            exclusive=SwapChainStatus.Exclusive(out var width,out var height)??ExclusiveOutput;
+            if(width!=0&&height!=0){DisplayWidth=width;DisplayHeight=height;}
+        }
         if(exclusive==ExclusiveOutput)return;
         bool startup=resumeStartup||(!autoFlipDone&&!Changing);
         if(startup&&!exclusive){
@@ -204,7 +267,7 @@ internal sealed unsafe partial class FrameGeneration
                 ?OutputMode.Fsr:OutputMode.Native;
         }
         verifyManualFlip=WantsFlip(mode);
-        if(verifyManualFlip)flipBlocked=false;
+        if(verifyManualFlip){flipBlocked=false;colorRestarts=0;}
         DlssError="";
         LastRequest=mode;
         resizeAfter=0;
@@ -250,7 +313,7 @@ internal sealed unsafe partial class FrameGeneration
                 return;
             }
             if(engine!=0&&appliedCadence!=Cadence)ApplyCadence();
-            if(mode==ActiveMode&&(mode!=OutputMode.IntelFlip||CanReuseXe)&&(!OutputSettings.IsStreamline(mode)||CanReuseNv(mode))){
+            if(!ColorNeedsRestart&&mode==ActiveMode&&(mode!=OutputMode.IntelFlip||CanReuseXe)&&(!OutputSettings.IsStreamline(mode)||CanReuseNv(mode))){
                 if(!pendingTrial){
                     trialRequested=false;
                     trialEnd=combinedDeadline=0;
@@ -258,7 +321,7 @@ internal sealed unsafe partial class FrameGeneration
                 pendingMode=null;
                 return;
             }
-            if(TryKeepSwapChain(mode)){pendingMode=null;return;}
+            if(!ColorNeedsRestart&&TryKeepSwapChain(mode)){pendingMode=null;return;}
             if(Combined)SetCombined(false);
             if(Flip)ToggleOutput(false);
             if(Enabled)Set(false);

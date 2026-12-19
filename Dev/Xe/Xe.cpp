@@ -91,7 +91,8 @@ struct Xe{
         settings.outputResolution={W,H};
         settings.qualitySetting=quality;
         settings.initFlags=XESS_INIT_FLAG_INVERTED_DEPTH;
-        if(color==DXGI_FORMAT_R8G8B8A8_UNORM||color==DXGI_FORMAT_B8G8R8A8_UNORM)settings.initFlags|=XESS_INIT_FLAG_LDR_INPUT_COLOR;
+        if(color==DXGI_FORMAT_R8G8B8A8_UNORM||color==DXGI_FORMAT_B8G8R8A8_UNORM||color==DXGI_FORMAT_B8G8R8X8_UNORM)
+            settings.initFlags|=XESS_INIT_FLAG_LDR_INPUT_COLOR;
         XE(setup(model,&settings));
         DXGI_FORMAT formats[]={DXGI_FORMAT_R16G16B16A16_FLOAT,DXGI_FORMAT_R16G16_FLOAT,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R16G16B16A16_FLOAT};
         D3D11_TEXTURE2D_DESC d{};d.Width=w;d.Height=h;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
@@ -220,13 +221,19 @@ API void closeXe(Session* s){if(s)SetEvent(s->stop);}
 static bool allowed(DXGI_FORMAT f){
     return f==DXGI_FORMAT_R16G16B16A16_FLOAT||f==DXGI_FORMAT_R11G11B10_FLOAT||f==DXGI_FORMAT_R8G8B8A8_UNORM||f==DXGI_FORMAT_R10G10B10A2_UNORM;
 }
+static bool inputFormat(DXGI_FORMAT f){
+    return allowed(f)||f==DXGI_FORMAT_B8G8R8A8_UNORM||f==DXGI_FORMAT_B8G8R8X8_UNORM;
+}
 static int dispatchXe(Session** ref,const wchar_t* path,ID3D11Texture2D* color,ID3D11Texture2D* z,ID3D11Texture2D* motion,ID3D11Texture2D* dst,
-    UINT w,UINT h,float jx,float jy,float mx,float my,int cut,int preset,float strength){
+    UINT w,UINT h,float jx,float jy,float mx,float my,int cut,int preset,float strength,DXGI_FORMAT viewFormat=DXGI_FORMAT_UNKNOWN){
     try{
         if(!ref||!path||!color||!z||!motion||!dst||!std::isfinite(mx)||!std::isfinite(my)||!std::isfinite(jx)||!std::isfinite(jy))return -2;
         D3D11_TEXTURE2D_DESC c{},d{},v{},o{};
         color->GetDesc(&c);z->GetDesc(&d);motion->GetDesc(&v);dst->GetDesc(&o);
-        if(!allowed(c.Format)||!allowed(o.Format)||o.MipLevels!=1||v.Format!=DXGI_FORMAT_R16G16_FLOAT||
+        // A typeless input must be copied into its bound SRV's compatible
+        // typed format. Only the output needs typed UAV stores.
+        if(viewFormat!=DXGI_FORMAT_UNKNOWN)c.Format=viewFormat;
+        if(!inputFormat(c.Format)||!allowed(o.Format)||o.MipLevels!=1||v.Format!=DXGI_FORMAT_R16G16_FLOAT||
            (d.Format!=DXGI_FORMAT_R24G8_TYPELESS&&d.Format!=DXGI_FORMAT_D24_UNORM_S8_UINT))return -3;
         if(w<128||h<72||o.Width>7680||o.Height>4320||std::abs(jx)>.501f||std::abs(jy)>.501f)return -4;
         for(auto& desc:{c,d,v,o})if(desc.SampleDesc.Count!=1||desc.ArraySize!=1||desc.Width<w||desc.Height<h)return -5;
@@ -269,32 +276,102 @@ API int applyXe(Session** ref,const wchar_t* path,ID3D11Texture2D* color,ID3D11T
     return dispatchXe(ref,path,color,z,motion,dst,w,h,jx,jy,mx,my,cut,0,0);
 }
 
-// Called before the next render-target bind. Accept only a full-size colour
-// output fed by an actual render-size scene, never upscale a scaled backbuffer.
-API int replaceSpatialV2(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
-    ID3D11Texture2D* expected,UINT w,UINT h,int cut,int preset,float strength){
+// The game's spatial output can have a separate final sharpening pass.
+// Remember only the immediately preceding offscreen target and its input.
+// Managed storage is two zeroed pointers, cleared on consumption or interruption.
+struct SpatialPass {
+    ID3D11Texture2D* target;
+    ID3D11ShaderResourceView* input;
+};
+API void observeSpatial(SpatialPass* pass,ID3D11Texture2D* back){
+    if(!pass)return;
+    if(pass->input)pass->input->Release();
+    if(pass->target)pass->target->Release();
+    *pass={};
+    if(!back)return;
+    ComPtr<ID3D11Device> dev;back->GetDevice(&dev);
+    ComPtr<ID3D11DeviceContext> ctx;dev->GetImmediateContext(&ctx);
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ComPtr<ID3D11DepthStencilView> depth;
+    ctx->OMGetRenderTargets(1,&rtv,&depth);
+    if(!rtv||depth)return;
+    ComPtr<ID3D11Resource> resource;rtv->GetResource(&resource);
+    ComPtr<ID3D11Texture2D> target;
+    if(resource.Get()==back||FAILED(resource.As(&target)))return;
+    D3D11_TEXTURE2D_DESC d{},o{};target->GetDesc(&d);back->GetDesc(&o);
+    if(d.SampleDesc.Count!=1||d.ArraySize!=1||d.MipLevels!=1||!(d.BindFlags&D3D11_BIND_SHADER_RESOURCE))return;
+    pass->target=target.Detach();
+    if(d.Width!=o.Width||d.Height!=o.Height)return;
+    ComPtr<ID3D11ShaderResourceView> view;ctx->PSGetShaderResources(0,1,&view);
+    if(!view)return;
+    ComPtr<ID3D11Resource> source;view->GetResource(&source);
+    if(source.Get()!=back)pass->input=view.Detach();
+}
+// A game-rendered frame can still feed FG when the pre-scale colour is
+// unavailable. Validate the actual output, viewport, depth and motion first.
+static bool spatialFrame(ID3D11DeviceContext* ctx,ID3D11Device* dev,ID3D11Texture2D* depth,
+                         ID3D11Texture2D* velocity,const D3D11_TEXTURE2D_DESC& o,UINT w,UINT h){
+    if(!allowed(o.Format)||o.SampleDesc.Count!=1||o.ArraySize!=1||o.MipLevels!=1||
+       w<128||h<72||w>=o.Width||h>=o.Height||w*3+2<o.Width||h*3+2<o.Height||
+       std::abs(INT64(w)*o.Height-INT64(h)*o.Width)>3LL*std::max(o.Width,o.Height))return false;
+    D3D11_TEXTURE2D_DESC d{},v{};depth->GetDesc(&d);velocity->GetDesc(&v);
+    if(v.Format!=DXGI_FORMAT_R16G16_FLOAT||
+       (d.Format!=DXGI_FORMAT_R24G8_TYPELESS&&d.Format!=DXGI_FORMAT_D24_UNORM_S8_UINT))return false;
+    for(auto a:{d,v})if(a.Width!=w||a.Height!=h||a.SampleDesc.Count!=1||a.ArraySize!=1||a.MipLevels!=1)return false;
+    for(auto t:{depth,velocity}){ComPtr<ID3D11Device> gpu;t->GetDevice(&gpu);if(gpu.Get()!=dev)return false;}
+    UINT count=1;D3D11_VIEWPORT vp{};ctx->RSGetViewports(&count,&vp);
+    return count==1&&vp.TopLeftX==0&&vp.TopLeftY==0&&vp.Width==o.Width&&vp.Height==o.Height;
+}
+// Called before the UI target bind. Only consume a render-sized scene,
+// never pass a game-upscaled backbuffer to XeSS as low-resolution colour.
+API int replaceSpatialV3(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
+    ID3D11Texture2D* expected,UINT w,UINT h,int cut,int preset,float strength,const SpatialPass* pass){
     if(!std::isfinite(strength)||strength<0||strength>1||(preset&&(preset<100||preset>106)))return -2;
     if(!depth||!velocity||!expected)return 3;
     ComPtr<ID3D11Device> dev;expected->GetDevice(&dev);
     ComPtr<ID3D11DeviceContext> ctx;dev->GetImmediateContext(&ctx);
     ComPtr<ID3D11RenderTargetView> rtv;
-    ctx->OMGetRenderTargets(1,&rtv,nullptr);if(!rtv)return 3;
+    ComPtr<ID3D11DepthStencilView> boundDepth;
+    ctx->OMGetRenderTargets(1,&rtv,&boundDepth);if(!rtv)return 3;
     ComPtr<ID3D11Resource> target;rtv->GetResource(&target);
     if(target.Get()!=expected)return 3;
     D3D11_TEXTURE2D_DESC out{};expected->GetDesc(&out);
     if(w>out.Width||h>out.Height||!h||!w)return 3;
+    if(w==out.Width&&h==out.Height)
+        return dispatchXe(s,path,expected,depth,velocity,expected,w,h,0,0,float(w),float(h),cut,preset,strength);
     ComPtr<ID3D11ShaderResourceView> view;ctx->PSGetShaderResources(0,1,&view);
-    ComPtr<ID3D11Texture2D> color;
-    if(view){
-        ComPtr<ID3D11Resource> r;view->GetResource(&r);r.As(&color);
-        if(color){
-            D3D11_TEXTURE2D_DESC d{};color->GetDesc(&d);
-            if(d.Width!=w||d.Height!=h||!allowed(d.Format)||color.Get()==velocity)color.Reset();
+    ComPtr<ID3D11Resource> first;
+    if(view)view->GetResource(&first);
+    // For a two-stage upscale the final pass must actually read the
+    // intermediate just rendered. A same-sized, unrelated SRV is not proof.
+    if(!boundDepth&&pass&&pass->input&&pass->target==first.Get())view=pass->input;
+    else if(!boundDepth&&pass&&pass->target&&!first){
+        // Some final passes use a nonzero slot. Require the exact preceding
+        // render target, not the first texture of a plausible size.
+        ID3D11ShaderResourceView* slots[7]{};
+        ctx->PSGetShaderResources(1,7,slots);
+        for(auto item:slots)if(item){
+            ComPtr<ID3D11Resource> r;item->GetResource(&r);
+            if(pass->target==r.Get())view=pass->input?pass->input:item;
+            item->Release();
         }
     }
-    if(w==out.Width&&h==out.Height)color=expected;
-    if(!color)return 3;
-    return dispatchXe(s,path,color.Get(),depth,velocity,expected,w,h,0,0,float(w),float(h),cut,preset,strength);
+    if(view){
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};view->GetDesc(&srv);
+        ComPtr<ID3D11Resource> r;view->GetResource(&r);
+        ComPtr<ID3D11Texture2D> color;
+        if(srv.ViewDimension==D3D11_SRV_DIMENSION_TEXTURE2D&&!srv.Texture2D.MostDetailedMip&&
+           inputFormat(srv.Format)&&r.Get()!=expected&&r.Get()!=depth&&r.Get()!=velocity&&SUCCEEDED(r.As(&color))){
+            D3D11_TEXTURE2D_DESC d{};color->GetDesc(&d);
+            if(d.Width==w&&d.Height==h&&d.SampleDesc.Count==1&&d.ArraySize==1)
+                return dispatchXe(s,path,color.Get(),depth,velocity,expected,w,h,0,0,float(w),float(h),cut,preset,strength,srv.Format);
+        }
+    }
+    return !boundDepth&&pass&&spatialFrame(ctx.Get(),dev.Get(),depth,velocity,out,w,h)?5:3;
+}
+API int replaceSpatialV2(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
+    ID3D11Texture2D* expected,UINT w,UINT h,int cut,int preset,float strength){
+    return replaceSpatialV3(s,path,depth,velocity,expected,w,h,cut,preset,strength,nullptr);
 }
 API int replaceSpatial(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
     ID3D11Texture2D* expected,UINT w,UINT h,int cut){

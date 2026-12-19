@@ -1,0 +1,325 @@
+// Offline DX11 -> DX12 test. Run from the native build directory.
+// ColorSmoke [rgb10|pq|scrgb|sdr] [fsr|xe|cuda|dlss] [--foreground] [--plates|--plates-low|--issue3|--issue4|--issue5].
+// The desktop HDR setting is never changed.
+#include "Bridge.cpp"
+#include <DirectXMath.h>
+#include <DirectXPackedVector.h>
+#include "../DlssG/ProbeFocus.h"
+
+static int rules(){
+    D3D11_TEXTURE2D_DESC d{};
+    d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    DXGI_OUTPUT_DESC1 display{};
+    display.ColorSpace=fgcolor::pq;display.MaxLuminance=630;display.MinLuminance=.01f;
+    fgcolor::Color color;
+    ffxDispatchDescFrameGeneration gen{};
+    d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    if(color.select(d,&display)||color.hdr())return 1;
+    d.Format=DXGI_FORMAT_R10G10B10A2_UNORM;
+    if(color.select(d,nullptr)!=fgcolor::unavailableDisplay||color.select(d,&display)||color.space!=fgcolor::pq)return 2;
+    color.transfer(gen);
+    if(gen.backbufferTransferFunction!=FFX_API_BACKBUFFER_TRANSFER_FUNCTION_PQ||
+        gen.minMaxLuminance[0]!=.01f||gen.minMaxLuminance[1]!=630)return 3;
+    if(color.select(d,&display,1)||color.hdr())return 24;
+    display.ColorSpace=fgcolor::sdr;
+    if(color.select(d,&display,2)||color.space!=fgcolor::pq||!color.supports(true,true))return 25;
+    if(color.select(d,&display)||color.hdr())return 4;
+    d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+    if(color.select(d,&display)||color.space!=fgcolor::linear)return 5;
+    if(color.supports(true,false)||color.supports(false,true)||!color.supports(false,false))return 26;
+    color.transfer(gen);
+    if(gen.backbufferTransferFunction!=FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SCRGB)return 6;
+    d.SampleDesc.Count=4;
+    if(color.select(d,&display)!=fgcolor::invalidSurface)return 7;
+    d.SampleDesc.Count=1;d.Format=DXGI_FORMAT_R11G11B10_FLOAT;
+    if(color.select(d,&display)!=fgcolor::invalidSurface)return 8;
+    return 0;
+}
+int main(int argc,char** argv){
+    setvbuf(stdout,nullptr,_IONBF,0);
+    if(int rc=rules())return rc;
+    const std::string_view mode=argc>1?argv[1]:"rgb10",backend=argc>2?argv[2]:"fsr";
+    const bool fp16=mode=="scrgb",ten=mode=="rgb10"||mode=="pq",nv=backend=="cuda"||backend=="dlss";
+    bool foreground=argc>3&&std::string_view(argv[3])=="--foreground";
+    if(fp16&&(backend=="cuda"||backend=="xe"))return 9;
+    const int next=foreground?4:3;
+    const std::string_view scenario=argc>next?argv[next]:"";
+    const bool issue3=scenario=="--issue3",issue4=scenario=="--issue4",issue5=scenario=="--issue5";
+    if(issue4&&(mode!="sdr"||backend!="fsr"))return 46;
+    if(issue5&&mode!="rgb10")return 41;
+    const bool low=scenario=="--plates-low"&&backend=="cuda";
+    const bool slow=low||(scenario=="--plates"&&backend=="cuda");
+    const UINT multiplier=slow&&!low?4:2;
+    UINT w=1280,h=720;
+    if(slow){w=1920;h=1009;}
+    if(issue3){w=2560;h=1600;}
+    if(issue4){w=1080;h=1920;}
+    if(issue5){w=1920;h=1080;}
+    const UINT rw=issue4?972:slow?1522:w,rh=issue4?1728:slow?800:h;
+    DXGI_SWAP_CHAIN_DESC d{};
+    d.BufferDesc.Width=w;d.BufferDesc.Height=h;d.SampleDesc.Count=1;d.BufferCount=2;
+    d.BufferDesc.Format=fp16?DXGI_FORMAT_R16G16B16A16_FLOAT:ten?DXGI_FORMAT_R10G10B10A2_UNORM:DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;d.Windowed=TRUE;
+    if(issue5)d.Flags=DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+    d.OutputWindow=CreateWindowExW(foreground?0:WS_EX_NOACTIVATE,L"STATIC",L"Sodium color test",WS_POPUP,0,0,240,135,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<IDXGISwapChain> sc;
+    UINT error{};
+    CHECK(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d,&sc,&device,nullptr,&ctx));
+    // Emulate the original game descriptor and the upgraded buffer in #3/#5.
+    auto original=d;
+    original.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;original.SwapEffect=DXGI_SWAP_EFFECT_DISCARD;
+    fgcolor::Info info{};fgcolor::Display output;
+    Engine e;
+    CHECK(fgcolor::probe(sc.Get(),original,e.color,output,&info));
+    if(info.reported!=DXGI_FORMAT_R8G8B8A8_UNORM||info.actual!=d.BufferDesc.Format||info.samples!=1)return 10;
+    if(issue5){
+        // Lightwarden retains its RGB10 upgrade across the game's resize.
+        // The first probe must not hold the old buffer or trust format 28.
+        CHECK(sc->ResizeBuffers(2,w,h,d.BufferDesc.Format,d.Flags));
+        CHECK(fgcolor::probe(sc.Get(),original,e.color,output,&info));
+        if(info.actual!=DXGI_FORMAT_R10G10B10A2_UNORM||info.reported!=DXGI_FORMAT_R8G8B8A8_UNORM)return 42;
+    }
+    printf("reported=%d actual=%d desktop-selected space=%d ",info.reported,info.actual,info.space);
+    ComPtr<ID3D11Texture2D> back,z,v,read,readMotion;
+    CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&back)));
+    D3D11_TEXTURE2D_DESC td{};back->GetDesc(&td);
+    DXGI_OUTPUT_DESC1 testDisplay{};testDisplay.ColorSpace=mode=="pq"?fgcolor::pq:fgcolor::sdr;
+    CHECK(e.color.select(td,&testDisplay));
+    if(issue5&&(!e.color.wide()||e.color.hdr()||e.color.space!=fgcolor::sdr))return 43;
+    td.MiscFlags=td.BindFlags=0;td.Usage=D3D11_USAGE_STAGING;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    CHECK(device->CreateTexture2D(&td,nullptr,&read));
+    auto motionSample=td;
+    motionSample.Width=motionSample.Height=1;
+    motionSample.Format=DXGI_FORMAT_R16G16_FLOAT;
+    CHECK(device->CreateTexture2D(&motionSample,nullptr,&readMotion));
+    td.Usage=D3D11_USAGE_DEFAULT;td.CPUAccessFlags=0;
+    // #4 has actual render-sized depth and motion textures, not just
+    // a smaller active rectangle inside display-sized allocations.
+    if(issue4){td.Width=rw;td.Height=rh;}
+    td.Format=DXGI_FORMAT_R24G8_TYPELESS;td.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+    CHECK(device->CreateTexture2D(&td,nullptr,&z));
+    td.Format=DXGI_FORMAT_R16G16_FLOAT;td.BindFlags=D3D11_BIND_RENDER_TARGET;
+    CHECK(device->CreateTexture2D(&td,nullptr,&v));
+    ComPtr<ID3D11RenderTargetView> target,motion;
+    CHECK(device->CreateRenderTargetView(back.Get(),nullptr,&target));
+    CHECK(device->CreateRenderTargetView(v.Get(),nullptr,&motion));
+    float zero[4]{};
+    const float displacement[]={1.f/1024,0,0,0};
+    ctx->ClearRenderTargetView(motion.Get(),issue4?displacement:zero);
+    ComPtr<ID3D11DepthStencilView> depth;
+    D3D11_DEPTH_STENCIL_VIEW_DESC ds{};ds.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;ds.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;
+    CHECK(device->CreateDepthStencilView(z.Get(),&ds,&depth));
+    ctx->ClearDepthStencilView(depth.Get(),D3D11_CLEAR_DEPTH,.5f,0);
+    e.unified=e.hasLayers=true;e.useIntel=backend=="xe";
+    e.window=makeComboWindow(d.OutputWindow,{0,0,240,135});
+    wchar_t path[MAX_PATH]{};
+    GetFullPathNameW(e.useIntel?L"libxess_fg.dll":L"amd_fidelityfx_framegeneration_dx12.dll",MAX_PATH,path,nullptr);
+#ifdef SODIUM_DLSSG
+    if(nv){
+        e.nv=sodium::queryHost(LoadLibraryW(L"SodiumStreamlineHost.dll"));
+        if(!e.nv||e.nv->acquire())return 11;
+        e.useNv=true;e.nvFlags=backend=="cuda";e.nvFlow=0x410;
+        GetFullPathNameW(L"..\\DLSSG\\sl.interposer.dll",MAX_PATH,path,nullptr);
+    }
+#else
+    if(nv)return 11;
+#endif
+    using namespace DirectX;
+    XMFLOAT4X4 matrices[2];
+    XMStoreFloat4x4(matrices,XMMatrixIdentity());
+    XMStoreFloat4x4(matrices+1,XMMatrixPerspectiveFovRH(1.f,float(w)/h,1000.f,.1f));
+    memcpy(e.camera,matrices,sizeof(matrices));
+    const auto checkPixel=[&](ID3D11Texture2D* tex,UINT64 expected,UINT x=0,UINT y=0,bool mv=false){
+        D3D11_BOX point{x,y,0,x+1,y+1,1};
+        auto sample=mv?readMotion.Get():read.Get();
+        ctx->CopySubresourceRegion(sample,0,0,0,0,tex,0,&point);
+        D3D11_MAPPED_SUBRESOURCE map{};
+        if(FAILED(ctx->Map(sample,0,D3D11_MAP_READ,0,&map)))return false;
+        UINT64 pixel=0;memcpy(&pixel,map.pData,fp16&&!mv?8:4);ctx->Unmap(sample,0);
+        // A typed R16G16_FLOAT store can truncate instead of rounding.
+        // At 18 px / 1920 the adjacent values give 17.9883 and 18.0029 px.
+        // Allow that pair only if it brackets the requested integer shift.
+        // Zero vectors (including the game's own resource) must stay exact.
+        if(mv&&expected&&!(pixel>>16)&&abs(int(pixel)-int(expected))<=1){
+            float dx=PackedVector::XMConvertHalfToFloat(UINT16(pixel))*w;
+            float cpu=PackedVector::XMConvertHalfToFloat(UINT16(expected))*w;
+            float target=std::round(cpu);
+            if(std::abs(dx-target)<.01f || ((cpu-target)*(dx-target)<0 && std::abs(dx-target)<.015f))return true;
+        }
+        if(pixel!=expected)printf("read (%u,%u) %llx expected %llx\n",x,y,pixel,expected);
+        return pixel==expected;
+    };
+    const auto run=[&]()->int{
+        if(int rc=e.init(device.Get(),path,w,h)){
+            printf("init %d detail=%08x\n",rc,e.error.load());
+            if(rc==fgcolor::unsupportedSpace&&mode=="pq"&&info.space!=fgcolor::pq){
+                puts("SKIP: display rejects PQ; no frames submitted");return 77;
+            }
+            return 12;
+        }
+        e.initialized=true;
+#ifdef SODIUM_DLSSG
+        if(slow)nvOptions(&e,multiplier,0);
+#endif
+        ComPtr<ID3D11Texture2D> preHud;
+        ComPtr<ID3D11RenderTargetView> offscreen;
+        if(e.color.wide()){
+            td.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+            CHECK(device->CreateTexture2D(&td,nullptr,&preHud));
+            CHECK(device->CreateRenderTargetView(preHud.Get(),nullptr,&offscreen));
+            if(!e.hud.prepare(device.Get(),e.input,e.work,td.Format,e.retainHistory()?e.historySlot:nullptr))return 27;
+        }
+        ComPtr<ID3D11DeviceContext1> clear;
+        const bool testPlates=backend=="cuda";
+        if(testPlates)CHECK(ctx.As(&clear));
+        else if(plateMotion(&e,nullptr,0)!=-1||e.plates.enabled)return 31;
+        HWND previous=GetForegroundWindow();
+        if(foreground){
+            ForceForeground(d.OutputWindow);
+            ShowWindow(e.window,SW_SHOWNOACTIVATE);
+        }
+        UINT active=0,smoothed=0,consecutive=0,atTarget=0;
+        int x=100;
+        float elapsed=0;
+        const int frames=nv?40:20;
+        for(int i=0;i<frames;i++){
+            const auto frameStart=steady_clock::now();
+            MSG msg{};
+            while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
+            active+=GetForegroundWindow()==d.OutputWindow;
+            const bool plain=i<3||i>=frames-3;
+            const bool mixed=preHud&&(i==6||i==13);
+            const bool moving=testPlates&&i>=16&&i<=32;
+            // Short plateaus alternate with motion at low original FPS.
+            constexpr int shifts[]={0,5,5,5,1,0,1,0,2,0,0,2,1,2,6,8,11};
+            constexpr int pan[]={0,13,17,12,9,7,4,1,0,-5,-11,-15,-18,-16,-14,-8,-7};
+            const int shift=moving&&i>16?(low?pan[i-16]:slow?shifts[i-16]:5):0;
+            x+=shift;
+            // Two glyphs at the game UI stage, then a colour transform and a
+            // stationary overlay. In HDR the UI is drawn on FP16 before the blit.
+            D3D11_RECT glyphs[]={{x,100,x+3,114},{x+3,106,x+10,109},{x+10,100,x+13,114},
+                                 {x+17,100,x+26,103},{x+20,103,x+23,111},{x+17,111,x+26,114}};
+            const float baseGlyph[]={.2f,.6f,.4f,1.f};
+            float pixel[4]={fp16?4.f:ten?513.f/1023:1,fp16?-.5f:ten?1.f/1023:0,.25f,1};
+            if(e.useIntel&&e.startLatency(!plain,false)<0)return 13;
+            ctx->ClearRenderTargetView(target.Get(),zero);
+            if(!plain){
+                const bool cut=i==3||(issue4&&i==10);
+                if(e.capture(z.Get(),v.Get(),rw,rh,0,0,rw,rh,cut))return 14;
+                if(issue4&&(e.rw!=rw||e.rh!=rh||(cut&&!e.reset)||
+                    !checkPixel(e.input[2].image.Get(),0x1400,rw-1,rh-1,true)))return 47;
+                if(moving&&preHud){
+                    const float bright[]={4.f,2.f,.3f,1.f};
+                    ctx->ClearRenderTargetView(offscreen.Get(),zero);
+                    if(e.saveOffscreen(preHud.Get())!=1)return 38;
+                    clear->ClearView(offscreen.Get(),bright,glyphs,_countof(glyphs));
+                    clear->ClearView(target.Get(),baseGlyph,glyphs,_countof(glyphs));
+                    if(e.finishHud(sc.Get())!=1)return 39;
+                }else if(mixed){
+                    float highlight[4]={8.f,2.f,3.f,1.f};
+                    ctx->ClearRenderTargetView(offscreen.Get(),highlight);
+                    if(e.saveOffscreen(preHud.Get())!=1)return 28;
+                    ctx->ClearRenderTargetView(offscreen.Get(),zero);
+                    ctx->ClearRenderTargetView(target.Get(),pixel);
+                    if(e.finishHud(sc.Get())!=1)return 29;
+                }else{
+                    if(e.saveScene(sc.Get())!=1)return 14;
+                    if(moving)clear->ClearView(target.Get(),baseGlyph,glyphs,_countof(glyphs));
+                }
+                e.protection.active=true;
+            }
+            // Exercise both ways of reaching enqueue: a scoped ReShade image
+            // and a direct GetBuffer, with and without frame generation.
+            bool direct=issue5&&(i==1||i==8||i==frames-1);
+            if(!direct&&!e.beginLayers(sc.Get(),plain,true))return 15;
+            // Simulate a ReShade pass, then a late overlay. Values include
+            // 10-bit low bits, a negative scRGB channel and a 320-nit highlight.
+            if(!direct)layers::beginEffects(&e,nullptr,0,0);
+            if(moving)clear->ClearView(target.Get(),pixel,glyphs,_countof(glyphs));
+            if(!direct)layers::finishEffects(&e,nullptr,0,0);
+            if(moving){
+                D3D11_RECT hud{0,0,32,16};
+                clear->ClearView(target.Get(),pixel,&hud,1);
+                // The top of the glyphs is outside the clickable rectangle.
+                PlateMotion::Box box{x-4,slow?103:96,48,slow?16:22,1};
+                if(plateMotion(&e,&box,1)<0)return 32;
+            }else{
+                if(testPlates&&i==33&&plateMotion(&e,nullptr,-1)!=0)return 33;
+                ctx->ClearRenderTargetView(target.Get(),pixel);
+            }
+            if(!direct){
+                layers::afterOverlay(&e);
+                // In the actual game the scoped source may already have flipped.
+                ctx->ClearRenderTargetView(target.Get(),zero);
+            }
+            const auto expected=fp16?0x3c003400b8004400ull:ten?(0xc0000000u|(256u<<20)|(1u<<10)|513u):0xff4000ffu;
+            if(e.enqueue(sc.Get(),plain)!=1)return 16;
+            stageLayers(2);
+            if(!checkPixel(e.input[0].image.Get(),expected))return 17;
+            if(!plain&&(!e.isolated||e.queuedPlain||!checkPixel(e.input[3].image.Get(),expected)))return 18;
+            if(direct&&!plain&&!checkPixel(e.input[5].image.Get(),0))return 44;
+            if(mixed&&!checkPixel(e.input[5].image.Get(),expected))return 30;
+            if(moving){
+                if(e.plates.failed||!checkPixel(e.input[0].image.Get(),expected,x,104))return 34;
+                if(e.plates.moved)++consecutive;
+                else if(i==16||e.reset)consecutive=0;
+                else return 36;
+                const UINT vx=UINT(x)*rw/w,vy=104*rh/h;
+                const auto mv=PackedVector::XMConvertFloatToHalf(-float(shift)/w);
+                if(!checkPixel(v.Get(),0,vx,vy,true))return 40;
+                if(consecutive>=2){
+                    if(i==16||!checkPixel(e.input[5].image.Get(),expected,x,104)||
+                       !checkPixel(e.input[5].image.Get(),expected,x+21,104)||
+                       !checkPixel(e.input[5].image.Get(),expected,x,100)||
+                       !checkPixel(e.input[2].image.Get(),shift?mv:0,vx,vy,true)||
+                       !checkPixel(e.input[3].image.Get(),consecutive==2?expected:0,x,104)||
+                       !checkPixel(e.input[5].image.Get(),0,x-5,104))return 35;
+                    if(consecutive>=3)++smoothed;
+                }else if(!checkPixel(e.input[3].image.Get(),expected,x,104)||
+                         !checkPixel(e.input[2].image.Get(),0,vx,vy,true))return 36;
+            }
+            if(int rc=e.generate()){printf("generate %d detail=%08x\n",rc,e.error.load());return 19;}
+            e.rendering=false;
+            CHECK(sc->Present(0,0));
+            if(moving){elapsed+=e.dt;atTarget+=e.previousPresents==multiplier;}
+            if(slow)std::this_thread::sleep_until(frameStart+milliseconds(low?48:28));
+            else Sleep(10);
+        }
+        if(foreground){
+            if(GetForegroundWindow()==d.OutputWindow&&IsWindow(previous))SetForegroundWindow(previous);
+            ShowWindow(e.window,SW_HIDE);ShowWindow(d.OutputWindow,SW_HIDE);
+        }
+        printf("foreground=%u real=%u generated=%u presented=%u\n",active,e.realCount.load(),e.generatedCount.load(),e.displayCount.load());
+        if(testPlates){
+            printf("CUDA XeFG: plates smoothed=%u/14 after handoff, %ux%u -> %ux%u, %.1f FPS, %ux=%u/17\n",
+                   smoothed,rw,rh,w,h,17000.f/elapsed,multiplier,atTarget);
+            if(smoothed<12||e.plates.enabled||e.plates.cur.image||(slow&&atTarget<12))return 37;
+        }
+        if(!e.wait(e.submitted)||e.realCount!=frames||!e.generatedCount||e.fault)return 20;
+        if(e.useIntel&&!e.intel.canCompose()&&e.intel.composing)return 21;
+        if(e.swap&&e.drainPresents())return 22;
+        if(issue4)puts("PASS: #4 FSR FG with 972x1728 depth and motion, 1080x1920 output and history reset");
+        // A same-size format change must never reach CopyResource.
+        if(issue5){
+            target.Reset();back.Reset();
+            CHECK(sc->ResizeBuffers(2,w,h,DXGI_FORMAT_R8G8B8A8_UNORM,d.Flags));
+        }else e.color.format=DXGI_FORMAT_UNKNOWN;
+        if(e.enqueue(sc.Get(),true)!=fgcolor::changed)return 23;
+        if(issue5){
+            CHECK(fgcolor::probe(sc.Get(),original,e.color,output,&info));
+            if(info.actual!=DXGI_FORMAT_R8G8B8A8_UNORM||e.color.wide())return 45;
+            puts("PASS: #5 Lightwarden 1080p RGB10 SDR, direct and layered capture, resize back to RGBA8");
+        }
+        puts("PASS: real buffer probe, GPU color and UI readback, Flip, FG, hot toggle, format change");
+        return 0;
+    };
+    int result=run();
+    e.cleanup();
+#ifdef SODIUM_DLSSG
+    if(e.nv)e.nv->release();
+#endif
+    DestroyWindow(e.window);DestroyWindow(d.OutputWindow);
+    return result;
+}

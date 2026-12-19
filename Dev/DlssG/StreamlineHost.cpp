@@ -36,11 +36,11 @@ int openRuntime(const wchar_t* path,LUID adapter,UINT flags,UINT flow,ID3D12Devi
 }
 
 int createOutput(ID3D12Device* device,ID3D12CommandQueue* queue,IDXGIFactory4* factory,HWND window,
-                 UINT width,UINT height,IDXGISwapChain4** output,LONG* admission,UINT* detail){
+                 UINT width,UINT height,DXGI_FORMAT format,IDXGISwapChain4** output,LONG* admission,UINT* detail){
     if(!device||!factory||!queue||!output||!detail||!occupied)return -3107;
     ComPtr<IDXGISwapChain4> chain;
     auto& runtime=host();
-    int result=runtime.create(device,queue,factory,window,width,height,chain,admission);
+    int result=runtime.create(device,queue,factory,window,width,height,chain,admission,format);
     *detail=runtime.sdkResult;
     *output=chain.Detach();
     return result;

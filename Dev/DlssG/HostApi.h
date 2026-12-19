@@ -6,12 +6,12 @@
 
 namespace sodium {
 inline constexpr int outOfVram=0x27;
-inline bool validHudPair(ID3D12Resource* scene,ID3D12Resource* ui,UINT width,UINT height){
+inline bool validHudPair(ID3D12Resource* scene,ID3D12Resource* ui,UINT width,UINT height,DXGI_FORMAT format=DXGI_FORMAT_R8G8B8A8_UNORM){
     if(!scene||!ui||scene==ui||!width||!height)return false;
     auto matches=[&](ID3D12Resource* plane){
         const auto desc=plane->GetDesc();
         return desc.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D&&desc.Width==width&&desc.Height==height&&
-            desc.Format==DXGI_FORMAT_R8G8B8A8_UNORM&&desc.SampleDesc.Count==1&&desc.DepthOrArraySize==1&&desc.MipLevels==1;
+            desc.Format==format&&desc.SampleDesc.Count==1&&desc.DepthOrArraySize==1&&desc.MipLevels==1;
     };
     return matches(scene)&&matches(ui);
 }
@@ -30,13 +30,13 @@ struct PresentStats {
     UINT status, maxGenerated, presented;
 };
 
-inline constexpr UINT HostVersion=1;
+inline constexpr UINT HostVersion=2;
 struct HostApi {
     int (*acquire)();
     void (*release)();
     int (*busy)();
     int (*open)(const wchar_t*, LUID, UINT, UINT, ID3D12Device**, UINT*);
-    int (*create)(ID3D12Device*, ID3D12CommandQueue*, IDXGIFactory4*, HWND, UINT, UINT, IDXGISwapChain4**, LONG*, UINT*);
+    int (*create)(ID3D12Device*, ID3D12CommandQueue*, IDXGIFactory4*, HWND, UINT, UINT, DXGI_FORMAT, IDXGISwapChain4**, LONG*, UINT*);
     int (*retire)(IDXGISwapChain4**, ID3D12CommandQueue*);
     void (*retirement)(UINT64*);
     int (*active)();

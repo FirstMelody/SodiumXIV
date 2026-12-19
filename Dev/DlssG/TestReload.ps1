@@ -55,12 +55,12 @@ public static class HostContract {
 }
 '@
 $query=[HostContract]::Api([Runtime.InteropServices.NativeLibrary]::GetExport($resident,'sodiumStreamlineHost'))
-if($query.Invoke(2,128,88,32) -ne [IntPtr]::Zero -or $query.Invoke(1,120,88,32) -ne [IntPtr]::Zero -or
-    $query.Invoke(1,128,80,32) -ne [IntPtr]::Zero -or $query.Invoke(1,128,88,24) -ne [IntPtr]::Zero){
+if($query.Invoke(1,128,88,32) -ne [IntPtr]::Zero -or $query.Invoke(2,120,88,32) -ne [IntPtr]::Zero -or
+    $query.Invoke(2,128,80,32) -ne [IntPtr]::Zero -or $query.Invoke(2,128,88,24) -ne [IntPtr]::Zero){
     throw 'Accepted an incompatible host contract'
 }
-$api=$query.Invoke(1,128,88,32)
-if($api -eq [IntPtr]::Zero){throw 'Rejected the v1 host contract'}
+$api=$query.Invoke(2,128,88,32)
+if($api -eq [IntPtr]::Zero){throw 'Rejected the v2 host contract'}
 $claim=[HostContract]::Claim($api)
 $drop=[HostContract]::Drop($api)
 if($claim.Invoke() -ne 0){throw 'Failed to reserve the host'}

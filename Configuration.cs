@@ -111,6 +111,9 @@ public sealed class Configuration : IPluginConfiguration
     public bool ProtectHud { get; set; } = true;
     // UI recognition: 0 auto, 1 native mask, 2 colour difference. Older configs read as auto.
     public int UiDetection { get; set; }
+    // Explicit opt-outs survive updates. Older development builds also wrote null.
+    public bool? SmoothNameplates { get; set; } = true;
+    public int Rgb10 { get; set; } // 0 follows the monitor, 1 SDR, 2 HDR10
     public int FsrUi { get; set; } = -1; // Migrate the old shared ProtectHud switch on first read.
     public FrameCadence Cadence { get; set; } = FrameCadence.Balanced;
     public bool BalanceFsrQueue { get; set; } = true;
@@ -122,5 +125,7 @@ public sealed class Configuration : IPluginConfiguration
     public int OutputTarget { get; set; } = 144;
     public bool LimitOriginal { get; set; }
     public int OriginalLimit { get; set; } = 60;
+    public List<GraphicsPreset> GraphicsPresets { get; set; } = [];
+    public GraphicsPreset? PreviousPreset { get; set; }
     public void Save() => Plugin.PluginInterface.SavePluginConfig(this);
 }

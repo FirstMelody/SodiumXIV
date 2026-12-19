@@ -93,9 +93,14 @@ internal sealed class OriginalFrameLimiter : IDisposable
         {
             timer??=CreateWaitableTimerExW(0,0,2,0x100002); // high resolution, synchronize + modify
             long due=-Math.Max(1,remaining*10_000_000/Stopwatch.Frequency);
+            // 60 Hz at x4 needs 66.7 ms. Keep the wait bounded, but don't
+            // mistake a timeout or a failed timer for reaching the deadline.
+            uint timeout=(uint)((-due+9999)/10000)+2;
             if(timer.IsInvalid || !SetWaitableTimer(timer,ref due,0,0,0,false) ||
-               WaitForSingleObject(timer,40)==uint.MaxValue)
-                Thread.Sleep((int)Math.Clamp((-due+9999)/10000,1,34));
+               WaitForSingleObject(timer,timeout)!=0){
+                remaining=next-Stopwatch.GetTimestamp();
+                if(remaining>0)Thread.Sleep((int)((remaining*1000+Stopwatch.Frequency-1)/Stopwatch.Frequency));
+            }
             long end=Stopwatch.GetTimestamp();
             Interlocked.Add(ref waited,end-now);
             now=end;

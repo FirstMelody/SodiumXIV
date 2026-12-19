@@ -53,7 +53,7 @@ if ($version -eq $currentVersion -and
 
 $releaseJson = gh release view $ReleaseTag --repo $Repository --json isDraft,assets 2>$null
 if ($LASTEXITCODE -ne 0) {
-    gh release create $ReleaseTag $zip --repo $Repository --verify-tag --prerelease --title "SodiumXIV $ReleaseTag" --generate-notes
+    gh release create $ReleaseTag $zip --repo $Repository --verify-tag --latest --title "SodiumXIV $ReleaseTag" --generate-notes
     if ($LASTEXITCODE -ne 0) { throw 'Release creation failed.' }
     $releaseJson = gh release view $ReleaseTag --repo $Repository --json isDraft,assets
     if ($LASTEXITCODE -ne 0) { throw 'Could not verify the published release.' }

@@ -465,7 +465,8 @@ struct Runtime {
         return 0;
     }
     int create(ID3D12Device* device, ID3D12CommandQueue* queue, IDXGIFactory4* factory,
-               HWND hwnd, UINT w, UINT h, ComPtr<IDXGISwapChain4>& chain, LONG* admission=nullptr){
+               HWND hwnd, UINT w, UINT h, ComPtr<IDXGISwapChain4>& chain, LONG* admission=nullptr,
+               DXGI_FORMAT format=DXGI_FORMAT_R8G8B8A8_UNORM){
         if(failure)return failure;
         if(boundDevice&&boundDevice.Get()!=device)return -3118;
         if(!boundDevice){
@@ -481,7 +482,7 @@ struct Runtime {
         retirement=0;retireResult=0;
         stats=sl::DLSSGState{};
         DXGI_SWAP_CHAIN_DESC1 desc{};
-        desc.Width=w;desc.Height=h;desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.Width=w;desc.Height=h;desc.Format=format;
         desc.BufferCount=3;desc.SampleDesc.Count=1;
         desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
         desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;

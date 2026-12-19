@@ -29,8 +29,8 @@ struct Mask {
     bool init(ID3D11Device* dev,Surface* first,Surface* second,ID3D11Buffer* params,ID3D11ShaderResourceView* transmittance,Surface* third=nullptr){
         // Compare only within each colour space. A full-screen effect is not UI.
         // k.x: offscreen HUD coverage stored in scene alpha, k.w: tolerance.
-        // m.x: take the early layer from the native UI mask (t4, transmittance of the HUD draws)
-        // instead of colour differences. m.y: binary UI layer (XeFG). m.z: pixels changed between
+        // m.x: 0 colour difference, 1 native HUD with effects, 2 native HUD with overlays only.
+        // m.y: binary UI layer (XeFG). m.z: pixels changed between
         // the end of the game frame (t5) and Present are overlays too (Dalamud ImGui text, icons).
         // m.w: t6 holds the target as the first HUD draw found it.
         const std::string shader=std::string(straightAlpha)+R"(
@@ -38,19 +38,23 @@ struct Mask {
             Texture2D<float4> scene:register(t0), pre:register(t1), post:register(t2), last:register(t3);
             Texture2D<float> trans:register(t4);
             Texture2D<float4> ended:register(t5), bg:register(t6);
-            RWTexture2D<unorm float4> clean:register(u0), ui:register(u1);
+            RWTexture2D<float4> clean:register(u0), ui:register(u1);
             [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){
-                float4 a=scene[p.xy], b=pre[p.xy], c=post[p.xy], d=last[p.xy];
+                float4 a=scene[p.xy], b,c, d=last[p.xy];
+                // Without an effect pass the game-end image is both boundaries.
+                // Never read stale pre/post textures or copy two full frames.
+                [branch] if(m.x>1.5){b=c=ended[p.xy];}
+                else {b=pre[p.xy];c=post[p.xy];}
                 const float3 raw=a.rgb;
                 bool gameHud=k.x>0&&a.a<.5; a.a=1;
-                bool late=any(abs(c.rgb-d.rgb)>0.5/255.0);
+                bool late=any(abs(c.rgb-d.rgb)>k.w);
                 if(m.x>0.5){
                     float t=trans[p.xy], cover=1-t;
                     // Anything drawn after the game frame (the ReShade window, other overlays) covers the
                     // HUD as well: it is opaque UI wherever it changed the pixel, HUD underneath or not.
                     // b and c already contain that overlay, so the HUD-less image takes the pre-HUD scene
                     // there: an overlay left in it would be warped along with the scene (ghost text).
-                    if(m.z>0.5&&any(abs(ended[p.xy].rgb-b.rgb)>0.5/255.0)){clean[p.xy]=a;ui[p.xy]=float4(d.rgb,1);return;}
+                    if(m.z>0.5&&any(abs(ended[p.xy].rgb-b.rgb)>k.w)){clean[p.xy]=a;ui[p.xy]=float4(d.rgb,1);return;}
                     if(late){clean[p.xy]=cover>=0.5/255.0?a:c;ui[p.xy]=float4(d.rgb,1);return;}
                     if(cover<0.5/255.0){clean[p.xy]=c;ui[p.xy]=0;return;}
                     clean[p.xy]=a;
@@ -135,23 +139,27 @@ struct UiCompositor {
         return p==firstSlot?0:p==thirdSlot?2:1;
     }
     bool maskReady{};
+    float tolerance=.5f/255;
     UINT lastFlags=~0u;
     int init(ID3D11Device* device,ID3D11DeviceContext* deferred,Surface* input,Surface* work,
              UINT W,UINT H,bool unified,bool hasLayers,std::atomic<unsigned>& error,Surface* third=nullptr){
+        D3D11_TEXTURE2D_DESC image{};input[0].image->GetDesc(&image);
+        tolerance=image.Format==DXGI_FORMAT_R10G10B10A2_UNORM?.5f/1023:
+                  image.Format==DXGI_FORMAT_R16G16B16A16_FLOAT?0.f:.5f/255;
+        {
+            D3D11_BUFFER_DESC bd{};bd.ByteWidth=32;bd.Usage=D3D11_USAGE_DEFAULT;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            const float k[8]{0,0,0,tolerance,0,0,0,0};
+            D3D11_SUBRESOURCE_DATA sd{k};
+            CHECK(device->CreateBuffer(&bd,&sd,&maskParams));
+        }
         if(unified){
             // Extract changed pixels before interpolation, including translucent panels.
             // Preserve the final colour on real frames. Unchanged pixels stay transparent.
-            {
-                D3D11_BUFFER_DESC bd{};bd.ByteWidth=32;bd.Usage=D3D11_USAGE_DEFAULT;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
-                const float k[8]{0,0,0,.5f/255,0,0,0,0};
-                D3D11_SUBRESOURCE_DATA sd{k};
-                CHECK(device->CreateBuffer(&bd,&sd,&maskParams));
-            }
             const std::string mask=std::string(straightAlpha)+R"(
                 cbuffer P:register(b0){float4 k;};
                 Texture2D<float4> scene:register(t0);
                 Texture2D<float4> finalColor:register(t1);
-                RWTexture2D<unorm float4> ui:register(u0);
+                RWTexture2D<float4> ui:register(u0);
                 [numthreads(8,8,1)] void main(uint3 id:SV_DispatchThreadID){
                     float4 a=scene[id.xy];float3 b=finalColor[id.xy].rgb;
                     float3 delta=b-a.rgb;
@@ -183,7 +191,9 @@ struct UiCompositor {
             CHECK(device->CreateComputeShader(codeMask->GetBufferPointer(),codeMask->GetBufferSize(),nullptr,&extract));
             for(auto surfaces:{input,work,third}){
                 if(!surfaces)continue;
-                ComPtr<ID3D11ShaderResourceView> scene,finalColor;
+                ComPtr<ID3D11ShaderResourceView> scene;
+                // Retain the same final-colour view with its rotating input slot.
+                auto& finalColor=surfaces[0].finalView;
                 CHECK(device->CreateShaderResourceView(surfaces[5].image.Get(),nullptr,&scene));
                 CHECK(device->CreateShaderResourceView(surfaces[0].image.Get(),nullptr,&finalColor));
                 ID3D11ShaderResourceView* views[]={scene.Get(),finalColor.Get()};
@@ -206,13 +216,14 @@ struct UiCompositor {
         // Keep the interpolated scene wherever the game did not draw the HUD.
         // Preserve exact final RGB for all changed pixels, including font fringes.
         const char hudShader[]=R"(
+            cbuffer P:register(b0){float4 k;};
             Texture2D<float4> scene : register(t0);
             Texture2D<float4> finalColor : register(t1);
-            RWTexture2D<unorm float4> midpoint : register(u0);
+            RWTexture2D<float4> midpoint : register(u0);
             [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID) {
                 float4 color=finalColor.Load(int3(p.xy,0));
-                float3 base=scene.Load(int3(p.xy,0)).rgb;
-                if(any(abs(color.rgb-base)>0.5/255.0)) midpoint[p.xy]=color;
+                float4 base=scene.Load(int3(p.xy,0));
+                if((k.x>0&&base.a<.5)||any(abs(color.rgb-base.rgb)>k.w)) midpoint[p.xy]=color;
             })";
         ComPtr<ID3DBlob> hudCode;
         CHECK(D3DCompile(hudShader,sizeof(hudShader)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&hudCode,nullptr));
@@ -225,6 +236,7 @@ struct UiCompositor {
             CHECK(device->CreateShaderResourceView(input[i].image.Get(),nullptr,&finalColor));
             ID3D11ShaderResourceView* sources[]={scene.Get(),finalColor.Get()};
             deferred->CSSetShader(composite.Get(),nullptr,0);
+            deferred->CSSetConstantBuffers(0,1,maskParams.GetAddressOf());
             deferred->CSSetShaderResources(0,2,sources);
             deferred->CSSetUnorderedAccessViews(0,1,input[3].uav.GetAddressOf(),nullptr);
             deferred->Dispatch((W+7)/8,(H+7)/8,1);
@@ -234,18 +246,27 @@ struct UiCompositor {
         if(!coverage.init(device,input,nullptr,nullptr,nullptr,nullptr))coverage={};
         return 0;
     }
-    void compose(ID3D11DeviceContext* context,Surface* input,const UiFrame& frame){
-        if(!frame.pair&&frame.inMask)context->CopyResource(input[5].image.Get(),maskFx.scene.Get());
-        if(!frame.pair&&frame.dual)return;
-        const UINT flags=UINT(frame.native)|(frame.ended<<1)|(frame.background<<2)|(frame.offscreen<<3)|
-                         (frame.edges<<4)|(UINT(frame.encoding)<<5);
-        if(flags!=lastFlags){
-            lastFlags=flags;
-            const float values[8]{float(frame.offscreen),float(frame.edges),float(frame.encoding==UiEncoding::Premultiplied),.5f/255,
-                float(frame.native),float(frame.encoding==UiEncoding::Binary),float(frame.ended),float(frame.background)};
+    void midpoint(ID3D11DeviceContext* context,Surface* input,bool coverageInAlpha){
+        if(lastFlags!=UINT(coverageInAlpha)){
+            lastFlags=UINT(coverageInAlpha);
+            const float values[8]{float(coverageInAlpha),0,0,tolerance};
             context->UpdateSubresource(maskParams.Get(),0,nullptr,values,0,0);
         }
-        if(frame.pair){
+        context->ExecuteCommandList(input[0].overlay.Get(),TRUE);
+    }
+    void compose(ID3D11DeviceContext* context,Surface* input,const UiFrame& frame){
+        const bool layered=frame.pair||frame.native;
+        if(!layered&&frame.inMask)context->CopyResource(input[5].image.Get(),maskFx.scene.Get());
+        if(!layered&&frame.dual)return;
+        const UINT flags=UINT(frame.native)|(frame.ended<<1)|(frame.background<<2)|(frame.offscreen<<3)|
+                         (frame.edges<<4)|(UINT(frame.encoding)<<5)|(frame.pair<<7);
+        if(flags!=lastFlags){
+            lastFlags=flags;
+            const float values[8]{float(frame.offscreen),float(frame.edges),float(frame.encoding==UiEncoding::Premultiplied),tolerance,
+                frame.native?(frame.pair?1.f:2.f):0.f,float(frame.encoding==UiEncoding::Binary),float(frame.ended),float(frame.background)};
+            context->UpdateSubresource(maskParams.Get(),0,nullptr,values,0,0);
+        }
+        if(layered){
             if(!frame.inMask)context->CopyResource(maskFx.scene.Get(),input[5].image.Get());
             auto& lists=frame.native?maskFx.replay:maskFx.dispatch;
             context->ExecuteCommandList(lists[slotIndex(input)].Get(),TRUE);

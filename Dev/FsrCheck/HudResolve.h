@@ -12,17 +12,21 @@ struct HudResolve {
         return p==first?0:p==thirdImage?2:1;
     }
     DXGI_FORMAT format{};
-    void compile(ID3D11Device* dev){
+    void compile(ID3D11Device* dev,bool wide=false){
         const char source[]=R"(
             Texture2D<float4> pre:register(t0),post:register(t1),blit:register(t2);
-            RWTexture2D<unorm float4> clean:register(u0);
+            RWTexture2D<float4> clean:register(u0);
             [numthreads(8,8,1)] void main(uint3 id:SV_DispatchThreadID){
                 float3 a=pre[id.xy].rgb,b=post[id.xy].rgb;
-                bool hud=any(abs(a-b)>0.5/255.0);
-                clean[id.xy]=float4(hud?a:blit[id.xy].rgb,hud?0:1);
+                bool hud=any(abs(a-b)>(WIDE?0.0:0.5/255.0));
+                // RenoDX can render the game UI in a different colour space
+                // from its final PQ blit. Use that intermediate for coverage
+                // only. Never inject its raw RGB into the HDR back buffer.
+                clean[id.xy]=float4(hud&&!WIDE?a:blit[id.xy].rgb,hud?0:1);
             })";
         ComPtr<ID3DBlob> code;
-        if(SUCCEEDED(D3DCompile(source,sizeof(source)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&code,nullptr)))
+        D3D_SHADER_MACRO macros[]={{"WIDE",wide?"1":"0"},{}};
+        if(SUCCEEDED(D3DCompile(source,sizeof(source)-1,nullptr,macros,nullptr,"main","cs_5_0",0,0,&code,nullptr)))
             dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader);
     }
     bool prepare(ID3D11Device* dev,Surface* input,Surface* work,DXGI_FORMAT fmt,Surface* third=nullptr){

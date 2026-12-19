@@ -155,6 +155,27 @@ int main(int argc,char** argv){
         }
         UnifiedSession s;
         UINT info[4]{};
+        {
+            auto& e=*s.e;
+            auto run=[&](unsigned n,unsigned limit=4){
+                while(n--){
+                    e.previousPresents=std::min(e.adaptive.level,limit);
+                    e.chooseMultiplier((239u<<8)|4,4,32.f);
+                }
+                return e.adaptive.level;
+            };
+            adaptiveLoad(&e,40);
+            if(run(96)!=4)return 197;
+            if(run(40,3)!=3 || run(64,3)!=3)return 198; // no fourth present
+            e.adaptiveLoad.store(e.adaptiveLoad.load()-(2500ull<<8));
+            if(run(64)!=2)return 199; // expired telemetry
+            adaptiveLoad(&e,37);
+            pauseUnified(s);
+            if(e.adaptiveLoad.load()!=0)return 200;
+            s.paused=false;
+            e.adaptive={};
+            puts("PASS: adaptive GPU headroom, failed uplift, stale load and pause");
+        }
         const auto start=GetTickCount64();
         // Never hand an unverified runtime or command list to a D3D11 cast.
         auto& probe=*s.e;
@@ -368,6 +389,7 @@ int main(int argc,char** argv){
         return 0;
     }
     if(argc>1&&std::string_view(argv[1])=="ui-state"){
+        if(int rc=testPlateMotion(a.Get(),ctx.Get()))return rc;
         {
             Engine sync;
             ComPtr<ID3D12Fence> inputReady,copyReady;

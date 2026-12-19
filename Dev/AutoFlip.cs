@@ -70,6 +70,7 @@ internal sealed unsafe partial class FrameGeneration
             // startup should leave a marker that blocks the next process.
             FinishFlipCheck(true);
             eligibleSource=0;
+            if(flipBlocked)return;
             nextFlipProbe=Environment.TickCount64+1500;
             log("Flip 启动中断，等待窗口和输出线程就绪后重试");
             return;

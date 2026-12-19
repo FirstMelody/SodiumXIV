@@ -117,6 +117,8 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         readCadence=(delegate* unmanaged<nint,uint*,ulong>)NativeLibrary.GetExport(module,"readCadence");
         latencyStart=(delegate* unmanaged<nint,int,int,uint*,int>)NativeLibrary.GetExport(module,"latencyStart");
         LoadUnified();
+        if(NativeLibrary.TryGetExport(module,"standaloneOpenColor",out var colorOpen))
+            standaloneOpenColor=(delegate* unmanaged<nint*,nint*,void*,char*,void*,ColorInfo*,int,int>)colorOpen;
         if(NativeLibrary.TryGetExport(module,"standaloneOpen",out var open))standaloneOpen=(delegate* unmanaged<nint*,nint*,void*,char*,int>)open;
         release=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(module,"release");
     }
@@ -129,6 +131,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             standalone=0;
         }else release(engine);
         engine=0;
+        ColorLabel="";
         ResetUiSession();
     }
     private int inputResets;
@@ -148,11 +151,21 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(z==null||v==null)return;
             if(!Combined&&!PrepareAmd())return;
             if(module==0)Load();
+            int detection=BeginUiDetection();
             bool first=engine==0;
             int rc;
             var start=System.Diagnostics.Stopwatch.GetTimestamp();
             fixed(nint* p=&engine)fixed(char* path=runtime){
-                if(first&&standaloneOpen!=null){
+                if(first&&standaloneOpenColor!=null){
+                    var device=Device.Instance();
+                    if(device==null||device->SwapChain==null||device->SwapChain->DXGISwapChain==null)return;
+                    ColorInfo color=default;
+                    int encoding=rgb10Mode;
+                    fixed(nint* handle=&standalone)rc=standaloneOpenColor(handle,p,z,path,device->SwapChain->DXGISwapChain,&color,encoding);
+                    RecordColor(color,rc,encoding);
+                    if(rc==0)rc=1;
+                    else if(rc<0){Fail(ColorError(rc) is {Length:>0} reason?$"{reason} · {ColorReport}":$"原窗口初始化失败 0x{rc:X8}");return;}
+                }else if(first&&standaloneOpen!=null){
                     fixed(nint* handle=&standalone)rc=standaloneOpen(handle,p,z,path);
                     if(rc==0)rc=1;
                 }else{
@@ -174,7 +187,8 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
                 }
             }
             if(rc==0){
-                int mode=(FsrUi<<4)|(UiDetect<<2)|(UseXe?2:0)|(SeparateHud?1:0);
+                if(capturingSpatialGame)Interlocked.Exchange(ref lastGameInput,Environment.TickCount64);
+                int mode=(FsrUi<<4)|(detection<<2)|(UseXe&&!capturingSpatialGame?2:0)|(SeparateHud?1:0);
                 hudRouter.Begin(engine,w,h,currentChannel,mode,resetInput||first);
                 if(protectCapture!=null)protectCapture(engine,ProtectInput?1:0);
                 resetInput=false;
@@ -185,19 +199,23 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             hudProbe=new HudProbe{Armed=afterEval};
             sceneBound=gotHud=false;
             candidatePending=drawPending=false;
-            if(rc==0&&Combined&&ProtectInput&&UiDetect==0&&hudRouter.CheckDraw&&hasReShade&&probeDraw!=null){
+            if(rc==0&&Combined&&ProtectInput&&detection==0&&hudRouter.CheckDraw&&hasReShade&&probeDraw!=null){
                 var device=Device.Instance();
                 var chain=device==null?null:device->SwapChain;
                 if(chain!=null&&chain->BackBuffer!=null&&chain->DepthStencil!=null&&chain->BackBuffer->D3D11Texture2D!=null)
                     drawPending=probeDraw(engine,chain->BackBuffer->D3D11Texture2D,chain->DepthStencil->D3D11Texture2D)==1;
             }
-            if(rc==0&&Combined&&ProtectInput&&UiDetect==0&&hudRouter.CheckDifference&&output!=0&&differenceScene!=null){
+            if(rc==0&&Combined&&ProtectInput&&detection==0&&hudRouter.CheckDifference&&output!=0&&differenceScene!=null){
                 var resource=((Texture*)output)->D3D11Texture2D;
                 if(resource!=null)candidatePending=differenceScene(engine,resource)==1;
             }
             if(!first&&!Combined)captureTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(rc==-3122)Interlocked.Exchange(ref budgetFault,1);
             else if(DlssActive&&(rc is -3104 or -3105))Fail(RecordSupportFailure(rc));
+            else if(rc<0&&ColorError(rc) is {Length:>0} issue){
+                if(session!=0)flipBlocked=true;
+                Fail($"{issue} · {ColorReport} · 0x{detail(engine):X8}");
+            }
             else if(rc<0)Fail($"输入 {rc} / 0x{detail(engine):X8}");
             else if(first)Note("后台初始化中");
             else if(!Combined&&rc==0&&total==0&&Status=="后台初始化中")Note($"已取得深度和运动矢量 · {w}×{h}");
@@ -228,7 +246,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             candidatePending=false;
             if(!disposed&&!inside&&gotHud&&engine!=0&&finishHud!=null){
                 var game=(SwapChain*)swapChain;
-                int result=finishHud(engine,game==null?null:game->DXGISwapChain,AcrylicLoaded?1:0);
+                int result=finishHud(engine,game==null?null:game->DXGISwapChain,frameAcrylic?1:0);
                 if(result!=1){gotHud=false;hudProbe.Result=result;}
             }
             ResetScene();
@@ -246,7 +264,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             try{rc=present(engine,sc->DXGISwapChain);}finally{inside=false;}
             presentTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(!Enabled)return; // UI can disable FG inside the extra DXGI Present.
-            if(rc<0){Fail($"呈现 {rc} / 0x{detail(engine):X8}");return;}
+            if(rc<0){Fail(ColorError(rc) is {Length:>0} reason?reason:$"呈现 {rc} / 0x{detail(engine):X8}");return;}
             if(rc==0 && ++misses>=5){Limiter.ResetSample();Rate="";Status="暂停 · 等待前台超分输入";sample=0;return;}
             if(rc!=0)misses=0;
             if(rc!=0&&SeparateHud)hudRouter.Complete(hudProbe,gotHud);

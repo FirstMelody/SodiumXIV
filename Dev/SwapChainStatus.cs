@@ -8,12 +8,15 @@ internal static unsafe class SwapChainStatus
 {
     [System.Runtime.InteropServices.DllImport("user32.dll",ExactSpelling=true)]
     private static extern int EnumDisplaySettingsW(char* name,int mode,byte* dm);
-    internal static bool? Exclusive(){
+    internal static bool? Exclusive(out uint width,out uint height){
+        width=height=0;
         var dev=Device.Instance();
         if(dev==null||dev->SwapChain==null)return null;
         var sc=(IDXGISwapChain*)dev->SwapChain->DXGISwapChain;
         DXGI_SWAP_CHAIN_DESC desc;
         if(sc==null||sc->GetDesc(&desc)<0)return null;
+        width=desc.BufferDesc.Width;
+        height=desc.BufferDesc.Height;
         return !desc.Windowed;
     }
     internal static int Hz()

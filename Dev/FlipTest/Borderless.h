@@ -64,11 +64,16 @@ struct Borderless {
         auto hr=flip->Present1(0,flags|DXGI_PRESENT_DO_NOT_WAIT,&params);
         return hr==DXGI_ERROR_WAS_STILL_DRAWING?S_FALSE:hr;
     }
-    static HRESULT eligible(IDXGISwapChain* source,DXGI_SWAP_CHAIN_DESC& desc,RECT& r){
+    static bool supportsEffect(DXGI_SWAP_EFFECT effect){
+        return effect==DXGI_SWAP_EFFECT_DISCARD||effect==DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    }
+    static HRESULT eligible(IDXGISwapChain* source,DXGI_SWAP_CHAIN_DESC& desc,RECT& r,bool unified=false){
         if(!source || FAILED(source->GetDesc(&desc)))return E_POINTER;
         if(!desc.Windowed || !active(desc.OutputWindow,r))return S_FALSE;
-        if(desc.SwapEffect!=DXGI_SWAP_EFFECT_DISCARD || desc.SampleDesc.Count!=1 ||
-           desc.BufferDesc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM ||
+        // The production bridge checks buffer zero at open. The legacy test
+        // presenter still copies RGBA8 only and must retain its strict guard.
+        if(!supportsEffect(desc.SwapEffect)||(!unified&&(desc.SwapEffect!=DXGI_SWAP_EFFECT_DISCARD||
+           desc.SampleDesc.Count!=1||desc.BufferDesc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM))||
            desc.BufferDesc.Width!=UINT(r.right-r.left)||desc.BufferDesc.Height!=UINT(r.bottom-r.top))
             return DXGI_ERROR_UNSUPPORTED;
         return S_OK;
@@ -101,5 +106,5 @@ struct Borderless {
 
 extern "C" __declspec(dllexport) HRESULT flipEligible(IDXGISwapChain* source){
     DXGI_SWAP_CHAIN_DESC desc{};RECT bounds{};
-    return Borderless::eligible(source,desc,bounds);
+    return Borderless::eligible(source,desc,bounds,true);
 }

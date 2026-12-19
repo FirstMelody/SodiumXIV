@@ -8,7 +8,6 @@ internal static class LightwardenConfig
     // Keep the upstream first-run preset for new installs. Never create a partial Dalamud config.
     internal static readonly Dictionary<string,bool> Options=new(){
         ["DlssControls"]=false,["DlssJitterMatch"]=false,["FsrOn"]=false,
-        ["HdrOwn"]=false,["HdrDeepBackBuffer"]=false,["HdrOutput"]=false,
         ["PostBeforeUi"]=true,["PostKeepAlpha"]=true
     };
 
@@ -21,7 +20,7 @@ internal static class LightwardenConfig
         foreach(var (name,want) in Options){
             if(profile[name] is not {} node||node.GetValue<bool>()==want)continue;
             issues.Add(name.StartsWith("Post")?"请开启 UI 前特效与保留 Alpha":
-                name.StartsWith("Hdr")?"请关闭 Lightwarden HDR 及高精度后备缓冲":"请将 Lightwarden 超分设为游戏默认，并关闭抖动接管");
+                "请将 Lightwarden 超分设为游戏默认，并关闭抖动接管");
             profile[name]=want;
         }
         warning=string.Join("。",issues);

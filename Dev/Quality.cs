@@ -43,24 +43,20 @@ public sealed partial class Plugin
                 throw new InvalidOperationException("请先停用 FramePerfectCN、Frame Perfect 或 DLSS Fix");
             quality=pi.GetPluginConfig() as Configuration ?? new Configuration{UseAutomaticOutput=true,Mode=DlssMode.GameDefault,Preset=PresetOverride.Game,Reflex=ReflexMode.On,Enabled=false};
             OutputSettings.RestoreFlipPreference(quality);
-            mode=Math.Max(0,Array.IndexOf(Modes,quality.Mode));
-            mvScale=quality.MvScale==MotionVectorScale.RenderSize?1:0;
-            preset=Math.Max(0,Array.IndexOf(Presets,quality.Preset));
-            antiLag2=quality.AntiLag2;
-            earlyWait=quality.EarlyFrameWait;
-            reflexMode=Math.Clamp((int)quality.Reflex,0,2);
-            superResolution=quality.ForceXeSS?1:0;
-            xeDraft=SavedXe;
+            quality.GraphicsPresets=(quality.GraphicsPresets??[]).Where(p=>p!=null&&GraphicsPreset.ValidName(p.Name))
+                .DistinctBy(p=>p.Name,StringComparer.OrdinalIgnoreCase).ToList();
+            LoadQualityDraft(GraphicsPreset.Capture("",quality,OutputSettings.SavedMode(quality)).NormalizeQuality());
             quality.Mode=Modes[mode];
             quality.Preset=Presets[preset];
             quality.Reflex=(ReflexMode)reflexMode;
-            quality.CustomScalePercent=float.IsFinite(quality.CustomScalePercent)?Math.Clamp(quality.CustomScalePercent,33,100):66.7f;
-            quality.Sharpness=float.IsFinite(quality.Sharpness)?Math.Clamp(quality.Sharpness,0,1):0;
-            scale=quality.CustomScalePercent;sharp=quality.Sharpness*100;fixedScale=quality.LockResolution;
+            quality.CustomScalePercent=scale;
+            quality.Sharpness=sharp/100;
+            quality.MvScale=(MotionVectorScale)mvScale;
             quality.OriginalLimit=Math.Clamp(quality.OriginalLimit,30,360);
             quality.OutputTarget=Math.Clamp(quality.OutputTarget,60,480);
             if(!Enum.IsDefined(quality.Cadence))quality.Cadence=FrameCadence.Balanced;
             fg=new FrameGeneration(dir,Write){SeparateHud=quality.ProtectHud,UiDetect=quality.UiDetection,FsrUi=OutputSettings.SavedFsrUi(quality),Cadence=quality.Cadence};
+            Interlocked.Exchange(ref checkCapturePlugins,1);
             fg.GpuMonitor=gpuLoad;
             fg.AdoptWorker();
             fg.ConfigureGeneration(quality);
@@ -101,6 +97,7 @@ public sealed partial class Plugin
                 Write(pose?"GPose · 进入":"GPose · 退出");
             }
             fg.UpdateGameplay(ClientState.IsLoggedIn,PlayerState.IsLoaded,quality.StopSlowGeneration,pose);
+            UpdateNameplates(fg);
             OutputSettings.SampleRefresh();
             fg.ConfigureGeneration(quality);
             if(pacing!=null)pacing.FrameStart();
@@ -112,7 +109,7 @@ public sealed partial class Plugin
                     fg.ExternalPacing=chill;
                     Write(chill?"ChillFrame 已加载，Streamline 固定在输出线程等待":"ChillFrame 已卸载，恢复帧首调度");
                 }
-                fg.AcrylicLoaded=plugins.Any(p=>p.IsLoaded && p.InternalName=="AcrylicXIV");
+                fg.AcrylicLoaded=plugins.Any(p=>p.IsLoaded && p.InternalName.Equals("AcrylicXIV",StringComparison.OrdinalIgnoreCase));
                 var capture=plugins.FirstOrDefault(p=>p.IsLoaded && p.InternalName.Equals("CleanWindow",StringComparison.OrdinalIgnoreCase));
                 if(cleanWindow.Refresh(capture?.Version)){
                     Write($"CleanWindow {cleanWindow.LoadedVersion} · {CleanWindowCompat.Warning}");
@@ -121,39 +118,8 @@ public sealed partial class Plugin
                     });
                 }
             }
-            if(applyQuality)
-            {
-                applyQuality=false;
-                var rebuild=quality.Mode!=Modes[mode] || quality.Preset!=Presets[preset] ||
-                    quality.LockResolution!=fixedScale || (Modes[mode]==DlssMode.Custom && quality.CustomScalePercent!=scale);
-                if(quality.MvScale!=(MotionVectorScale)mvScale){
-                    quality.MvScale=(MotionVectorScale)mvScale;
-                    dlss?.RequestHistoryReset("DLSS motion scale");
-                }
-                quality.Mode=Modes[mode];quality.Preset=Presets[preset];quality.LockResolution=fixedScale;
-                quality.CustomScalePercent=scale;
-                if(!applyNrDlss){
-                    if(fg is {Rtx:false,NeedsXeAttention:true}&&xeDraft!=SavedXe)fg.RetryXe();
-                    quality.XeSpatialMode=xeDraft.Mode;
-                    quality.XeSpatialPercent=xeDraft.Percent;
-                    quality.XeSpatialLock=xeDraft.Locked;
-                    quality.XeSpatialSharpness=xeDraft.Sharpness;
-                    quality.Sharpness=sharp/100f;
-                    quality.AntiLag2=antiLag2;
-                    quality.EarlyFrameWait=earlyWait;
-                    quality.Reflex=(ReflexMode)reflexMode;
-                    if(quality.ForceXeSS!=(superResolution==1)){
-                        quality.ForceXeSS=superResolution==1;
-                        fg?.RetryXe();
-                        dlss?.RequestHistoryReset("super resolution switch");
-                    }
-                }
-                applyNrDlss=false;
-                quality.Enabled=dlss?.HooksOk==true && (mode!=0 || preset!=0 || quality.Sharpness>0 || mvScale!=0);
-                quality.Save();
-                if(dlss?.HooksOk==true) dlss.OnSettingsChanged(rebuild);
-                qualityInfo="已保存";
-            }
+            FinishSettings(fg);
+            if(applyQuality)ApplyQualityChanges();
             fg?.UpdateXe(!NrOwnsDlss() && quality.ForceXeSS,dlss?.HooksOk==true,SavedXe);
             // Pre-SR TargetW is the dynamic render width. Anchor limits to
             // display pixels so a varying render scale cannot churn NR buffers.
@@ -173,6 +139,40 @@ public sealed partial class Plugin
         }
         catch(Exception e){qualityInfo=e.Message;Write("画质更新 "+e);DisposeQuality();}
     }
+    private void ApplyQualityChanges()
+    {
+        applyQuality=false;
+        var rebuild=quality.Mode!=Modes[mode] || quality.Preset!=Presets[preset] ||
+            quality.LockResolution!=fixedScale || (Modes[mode]==DlssMode.Custom && quality.CustomScalePercent!=scale);
+        if(quality.MvScale!=(MotionVectorScale)mvScale){
+            quality.MvScale=(MotionVectorScale)mvScale;
+            dlss?.RequestHistoryReset("DLSS motion scale");
+        }
+        quality.Mode=Modes[mode];quality.Preset=Presets[preset];quality.LockResolution=fixedScale;
+        quality.CustomScalePercent=scale;
+        if(!applyNrDlss){
+            if(fg is {Rtx:false,NeedsXeAttention:true}&&xeDraft!=SavedXe)fg.RetryXe();
+            quality.XeSpatialMode=xeDraft.Mode;
+            quality.XeSpatialPercent=xeDraft.Percent;
+            quality.XeSpatialLock=xeDraft.Locked;
+            quality.XeSpatialSharpness=xeDraft.Sharpness;
+            quality.Sharpness=sharp/100f;
+            quality.AntiLag2=antiLag2;
+            quality.EarlyFrameWait=earlyWait;
+            quality.Reflex=(ReflexMode)reflexMode;
+            if(quality.ForceXeSS!=(superResolution==1)){
+                quality.ForceXeSS=superResolution==1;
+                fg?.RetryXe();
+                dlss?.RequestHistoryReset("super resolution switch");
+            }
+        }
+        applyNrDlss=false;
+        quality.Enabled=dlss?.HooksOk==true && (mode!=0 || preset!=0 || quality.Sharpness>0 || mvScale!=0);
+        quality.Save();
+        if(dlss?.HooksOk==true) dlss.OnSettingsChanged(rebuild);
+        qualityInfo="已保存";
+    }
+
     private static void Choice(string name,ReadOnlySpan<string> items,ref int index)
     {
         Row(name);
@@ -251,6 +251,8 @@ public sealed partial class Plugin
         }
         if(gen.NeedsXeAttention||((nrRouted||!quality.ForceXeSS)&&gen.DlssPending)){
             ImGui.TextWrapped(gen.XeStatus);
+            if(gen.MissingXeScene&&SavedXe.Ratio<1)
+                ImGui.TextWrapped("可选择「XeSS AA · 100%」并应用，检查全分辨率下能否接管。");
             if(ImGui.SmallButton("重新检测输入"))gen.RetryXe();
         }
 
@@ -278,10 +280,11 @@ public sealed partial class Plugin
             if(!gen.Rtx)xeDraft=XeScale.Default;
             earlyWait=antiLag2=true;reflexMode=(int)ReflexMode.On;superResolution=mvScale=mode=preset=0;fixedScale=true;sharp=0;scale=66.7f;applyQuality=true;
         }
-        bool dirty=xeDraft!=SavedXe||mvScale!=(int)quality.MvScale||earlyWait!=quality.EarlyFrameWait||antiLag2!=quality.AntiLag2||quality.Mode!=Modes[mode]||quality.Preset!=Presets[preset]||quality.LockResolution!=fixedScale||
-            quality.ForceXeSS!=(superResolution==1)||quality.Reflex!=(ReflexMode)reflexMode||
-            Math.Abs(quality.Sharpness*100-sharp)>.01f||Math.Abs(quality.CustomScalePercent-scale)>.01f;
-        if(dirty||qualityInfo=="已保存"){
+        bool dirty=QualityEdited;
+        if(dirty&&!applyQuality){
+            ImGui.SameLine();
+            if(ImGui.SmallButton("撤销编辑"))LoadQualityDraft(CurrentPreset(gen));
+        }else if(dirty||qualityInfo=="已保存"){
             ImGui.SameLine();
             ImGui.TextColored(dirty?Warn:Mint,dirty?"待应用":"已保存");
         }
@@ -298,8 +301,7 @@ public sealed partial class Plugin
                 ImGui.BeginDisabled();
                 Switch("DLSS NR",ref unavailable);
                 ImGui.EndDisabled();
-                if(standaloneError.Length!=0)ImGui.TextWrapped(standaloneError+"。请重启游戏后再试。");
-                else DrawNrDownload(gen);
+                DrawNrDownload(gen);
             }
         }
     }
@@ -320,6 +322,7 @@ public sealed partial class Plugin
     }
     private void DisposeQuality()
     {
+        pendingPreset=null;
         var cleanup=new Teardown(log.Warn);
         if(fg!=null)fg.NrPresent=null;
         cleanup.Release(standalone);

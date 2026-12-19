@@ -30,17 +30,28 @@ internal static class NrInstallerTests
         var root=Path.Combine(temp.FullName,"SodiumNR");
         string model=Path.Combine(root,NrInstaller.Model),ini=Path.Combine(root,"SodiumNR.ini");
         int verify=0;
-        Task Install(NrInstaller.Variant variant,bool accept=false,CancellationToken ct=default)=>
+        Task Install(NrInstaller.Variant variant,bool accept=false,CancellationToken ct=default,bool repair=false)=>
             NrInstaller.Install(client,root,temp.FullName,variant,accept,_=>{},file=>{
                 if(!File.Exists(file))throw new Exception("missing staged model");
                 verify++;
-            },ct);
+            },ct,repair);
         try{
             try{await Install(NrInstaller.Variant.Fp16);throw new Exception("consent skipped");}catch(InvalidOperationException){}
             try{await Install(NrInstaller.Variant.Native,false,new CancellationToken(true));throw new Exception("cancel ignored");}catch(OperationCanceledException){}
             if(handler.Requests.Count!=0)throw new Exception("download before confirmation");
             try{await Install(NrInstaller.Variant.Native);throw new Exception("truncation accepted");}catch(InvalidDataException){}
             if(Directory.EnumerateFileSystemEntries(root).Any())throw new Exception("partial install");
+            string marker=Path.Combine(root,NrInstaller.Marker),host=Path.Combine(root,NrInstaller.Host);
+            if(NrInstaller.Inspect(root).State!=NrInstaller.State.Missing)throw new Exception("empty NR directory");
+            foreach(string path in new[]{marker,model,host})File.WriteAllBytes(path,[]);
+            if(NrInstaller.Installed(root)||NrInstaller.Inspect(root).State!=NrInstaller.State.Repair)throw new Exception("zero-byte NR files accepted");
+            File.WriteAllText(marker,"1");
+            if(NrInstaller.Installed(root))throw new Exception("empty NR bridge accepted");
+            File.WriteAllText(host,"damaged");
+            File.WriteAllText(model,"partial");
+            try{await Install(NrInstaller.Variant.Native,repair:true);throw new Exception("truncated repair");}catch(InvalidDataException){}
+            if(File.ReadAllText(host)!="damaged"||File.ReadAllText(model)!="partial")throw new Exception("repair damaged originals");
+            foreach(string path in new[]{marker,model,host})File.Delete(path);
             Console.WriteLine("PASS NR GPU selection, consent, cancellation and truncated response cleanup");
             if(string.IsNullOrEmpty(folder))return;
             handler.Truncate=false;
@@ -50,6 +61,20 @@ internal static class NrInstallerTests
                 !handler.Requests.SequenceEqual(new[]{NrInstaller.Host,NrInstaller.Native.Name,"SodiumNR-Notices.txt"}))
                 throw new Exception("native install");
             File.WriteAllText(ini,"[SodiumNR]\nNeuralUplift=1");
+            handler.Requests.Clear();
+            using(var file=File.Open(model,FileMode.Open,FileAccess.ReadWrite)){
+                int first=file.ReadByte();file.Position=0;file.WriteByte((byte)(first^1));
+            }
+            if(NrInstaller.Installed(root))throw new Exception("same-size damaged model accepted");
+            File.WriteAllText(marker,"");
+            File.WriteAllText(host,"local build");
+            try{await Install(NrInstaller.Variant.Native);throw new Exception("implicit replacement");}catch(IOException){}
+            await Install(NrInstaller.Variant.Native,repair:true);
+            var backup=Directory.GetDirectories(root,"backup-*").Single();
+            if(!NrInstaller.Installed(root)||File.ReadAllText(Path.Combine(backup,NrInstaller.Host))!="local build"||
+               !File.Exists(Path.Combine(backup,NrInstaller.Model))||!File.Exists(Path.Combine(backup,NrInstaller.Marker))||
+               !File.ReadAllText(ini).EndsWith("=1"))throw new Exception("backup or repair failed");
+            Console.WriteLine("PASS NR same-size corruption, repair consent, backup and INI preservation");
             handler.Requests.Clear();
             await Install(NrInstaller.Variant.Native);
             try{await Install(NrInstaller.Variant.Fp16,true);throw new Exception("model overwritten");}catch(IOException){}

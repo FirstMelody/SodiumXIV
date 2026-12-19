@@ -5,9 +5,10 @@ namespace FramePerfect;
 
 public sealed partial class Plugin
 {
-    private int page;
-    private static readonly string[] Pages=["超分","补帧","运行库与状态"];
-    private static readonly string[] NrPages=["DLSS NR",Pages[1],Pages[2]];
+    private const int PresetPage=4;
+    private int page=PresetPage;
+    private static readonly string[] Pages=["预设","超分","补帧","运行库"];
+    private static readonly string[] NrPages=[Pages[0],"DLSS NR",Pages[2],Pages[3]];
     private static readonly string[] LightPages=[..Pages,"Lightwarden"];
     private static readonly string[] NrLightPages=[..NrPages,"Lightwarden"];
     private static readonly Vector4 Panel=new(.125f,.165f,.215f,1);
@@ -23,13 +24,15 @@ public sealed partial class Plugin
         if(action is "lw" or "lightwarden"){OpenLighting();return;}
         if(action=="report"){visible=true;page=2;StartReport();return;}
         if(action=="hud"){SetHud(!quality.ShowPerformance);return;}
+        if(action=="preset"||action.StartsWith("preset ")){PresetCommand(args.Trim()[6..].Trim());return;}
         if(fg==null){Toggle();return;}
         if(action=="traceframes"){fg.ToggleFrameTrace();return;}
+        if(action=="filters off"&&quality.PreferFlip&&fg.PendingSettings==null)return;
         var current=fg.SettingsMode(quality);
         var mode=OutputSettings.Command(action,quality,current);
         if(mode==null){Toggle();return;}
         mode=fg.RouteEngine(mode.Value);
-        if(!quality.PreferFlip && mode is not (OutputMode.Native or OutputMode.Fsr)){
+        if(!quality.PreferFlip && action!="filters off" && mode is not (OutputMode.Native or OutputMode.Fsr)){
             visible=true;page=2;openDiagnostics=true;return;
         }
         if(trial.Owned && mode is OutputMode.Flip or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip){
@@ -39,11 +42,7 @@ public sealed partial class Plugin
         if(!fg.KeepsFlip(mode.Value)&&fg.Runtimes.Missing(mode.Value)!=null){
             visible=true;page=2;Refresh();return;
         }
-        fg.RequestMode(mode.Value);
-        if(fg.SettingsMode(quality)==mode.Value){
-            OutputSettings.Read(quality,mode.Value).Write(quality);
-            quality.Save();
-        }
+        RequestOutput(fg,OutputSettings.Read(quality,mode.Value));
     }
     private void DrawWindow()
     {
@@ -151,15 +150,20 @@ public sealed partial class Plugin
     {
         bool nr=nrRouted&&fg is {Rtx:true};
         var tabs=(LightInstalled||lwStatus?.NeedsHost==true)?(nr?NrLightPages:LightPages):(nr?NrPages:Pages);
-        if(page>=tabs.Length)page=2;
-        if(Segments("tabs",tabs,ref page,true)&&page>=2)Refresh();
+        // Keep the existing page IDs used by commands, NR and Lightwarden.
+        if(page==3&&tabs.Length<5)page=2;
+        int selected=page==PresetPage?0:page+1;
+        if(Segments("tabs",tabs,ref selected,true)){
+            page=selected==0?PresetPage:selected-1;
+            if(page is 2 or 3)Refresh();
+        }
         bool nrPage=page==0&&nr;
         var size=nrPage?new Vector2(0,-Em*4.6f):page==1&&fg!=null?new Vector2(0,-Em*3.05f):Vector2.Zero;
         // Borderless children otherwise discard horizontal window padding.
         float inset=.85f*Em;
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding,new Vector2(inset,.48f*Em));
         bool open;
-        try{open=ImGui.BeginChild(tabs[page],size,false,ImGuiWindowFlags.AlwaysUseWindowPadding);}
+        try{open=ImGui.BeginChild(tabs[selected],size,false,ImGuiWindowFlags.AlwaysUseWindowPadding);}
         finally{ImGui.PopStyleVar();}
         try
         {
@@ -167,12 +171,14 @@ public sealed partial class Plugin
             if(page==3)DrawLightingTab();
             else if(page==2)DrawLibrary();
             else if(fg==null)ImGui.TextWrapped("画面模块不可用  "+qualityInfo);
+            else if(page==PresetPage)DrawPresets(fg);
+            else if(pendingPreset!=null&&page==0)ImGui.TextWrapped("正在切换预设，可在预设页取消。");
             else if(nrPage)DrawNrPage(fg);
             else if(page==0)DrawQuality();
             else DrawOutput(fg);
         }
         finally{ImGui.EndChild();}
-        if(nrPage)DrawNrFooter();
+        if(nrPage&&pendingPreset==null)DrawNrFooter();
         if(page==1&&fg!=null){
             ImGui.Indent(inset);
             try{DrawOutputFooter(fg);}
@@ -195,13 +201,33 @@ public sealed partial class Plugin
 
     private void DrawOutput(FrameGeneration gen)
     {
-        var current=OutputSettings.Panel(quality,gen.SettingsMode(quality));
+        var current=gen.PendingSettings??OutputSettings.Panel(quality,gen.SettingsMode(quality));
         if(gen.AdapterReady&&current.Flip&&current.Generation)
             current.SelectEngine(current.EngineIndex,gen.Rtx);
         var draft=outputDraft??current;
         Section("输出方式");
+        if(gen.WideColor){
+            ImGui.TextWrapped($"画面格式 · {gen.ColorLabel}");
+            if(ImGui.IsItemHovered())ImGui.SetTooltip(gen.ColorReport);
+        }
+        if(gen.SawRgb10||draft.Rgb10!=0){
+            Row("10 位输入");
+            Segments("rgb10",["自动","SDR","HDR10"],ref draft.Rgb10,hints:[
+                "按游戏所在显示器的 Windows HDR 状态判断。仅影响 RGB10A2 输入。",
+                "用于 10 位 SDR 画面，例如 Windows HDR 已开，但游戏没有输出 PQ。",
+                "用于 RenoDX 等输出的 PQ / BT.2020 画面。此选项不会将 SDR 转成 HDR。"]);
+        }
         if(gen.ExclusiveOutput)ImGui.TextWrapped("独占全屏仅支持 FSR FG");
         if(cleanWindow.NeedsUpdate)ImGui.TextColored(Warn,CleanWindowCompat.Warning);
+        // A Present filter on the game HWND cannot see a separate Flip window.
+        // Keep engine and multiplier in the draft for switching back to Flip.
+        bool gameWindow=!draft.Flip;
+        bool nvidia=gen.Rtx||gen.AdapterName.Contains("NVIDIA",StringComparison.OrdinalIgnoreCase);
+        if(Switch(nvidia?"原窗口输出（NVIDIA 滤镜兼容）":"原窗口输出",ref gameWindow,"##gameWindow"))draft.Flip=!gameWindow;
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("滤镜无效或闪烁时可尝试。与详细诊断中的「常驻 Flip」互斥，应用后重载仍保留。");
+        if(gameWindow)
+            ImGui.TextWrapped(nvidia?"保留超分。建议先关闭补帧测试滤镜，再试 FSR FG ×2。使用 XeFG 或 DLSSG 需关闭原窗口输出。":
+                "保留超分，补帧仅支持 FSR FG ×2。使用 XeFG 需关闭原窗口输出。");
         Switch("补帧",ref draft.Generation);
         if(gen.WaitingForVram)ImGui.TextColored(Warn,"显存不足 · 正在重试释放 Streamline");
         else if(gen.BudgetBlocked)ImGui.TextColored(Warn,"显存保护中 · 暂停补帧");
@@ -251,7 +277,7 @@ public sealed partial class Plugin
                     if(Segments("fgmult",["×2","×3","×4","自适应"],ref index))draft.Multiplier=index==3?0:index+2;
                 }
             }
-            else ImGui.TextUnformatted("FSR FG · 其他引擎需在详细诊断中恢复默认输出");
+            else ImGui.TextUnformatted("FSR FG ×2 · 游戏原窗口");
             Section("补帧参数");
             Row("帧调度");
             int cadence=(int)draft.Cadence;
@@ -304,10 +330,15 @@ public sealed partial class Plugin
                 Row("UI 识别");
                 int detect=draft.UiDetect;
                 if(Segments("uidetect",["自动","兼容模式","原方式"],ref detect,hints:[
-                    "画面异常时暂时停用补帧。",
+                    "加载 AcrylicXIV 且已接入 ReShade 时自动使用兼容模式。其他情况下检测到画面异常会暂时停用补帧。",
                     "优先使用 ReShade 绘制事件。",
                     "仅比较画面差异，不重放 UI 绘制，也不采样覆盖率。"]))
                     draft.UiDetect=detect;
+            }
+            if(draft.Flip&&draft.Streamline&&draft.Cuda){
+                bool smooth=draft.SmoothNameplates!=false;
+                if(Switch("铭牌平滑",ref smooth))draft.SmoothNameplates=smooth;
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("平滑移动中的铭牌，支持 SDR 和 HDR10。交叉、遮挡或字形变化时保留原有 UI。");
             }
             if(draft.Flip){
                 Switch("补帧降速时停用",ref draft.StopSlow);
@@ -354,8 +385,21 @@ public sealed partial class Plugin
 
     private void DrawOutputFooter(FrameGeneration gen)
     {
-        var draft=outputDraft??OutputSettings.Panel(quality,gen.SettingsMode(quality));
+        var draft=outputDraft??gen.PendingSettings??OutputSettings.Panel(quality,gen.SettingsMode(quality));
         ImGui.Separator();
+        if(gen.PendingSettings!=null&&outputDraft==null){
+            if(ImGui.Button("取消应用")){
+                gen.CancelSettings(quality);
+                pendingPreset=null;
+                return;
+            }
+            ImGui.SameLine();
+            ImGui.TextColored(Subtle,gen.ExclusiveOutput?"等待退出独占全屏":gen.WaitingForWorld?"等待进入游戏":
+                gen.Paused?"等待切回游戏":gen.Changing?"正在切换":
+                draft.Generation&&gen.WaitingForXeScene?FrameGeneration.XeSceneWaitLabel:
+                draft.Generation?"等待首个补帧":"等待输出确认");
+            return;
+        }
         if(outputDraft.HasValue){
             if(ImGui.Button("撤销编辑")){outputDraft=null;return;}
             ImGui.SameLine();
@@ -376,16 +420,7 @@ public sealed partial class Plugin
             return;
         }
         if(Primary("应用",5)){
-            draft.Write(quality);
-            gen.SeparateHud=draft.Protect;
-            gen.UiDetect=draft.UiDetect;
-            gen.FsrUi=draft.FsrUi;
-            gen.Cadence=draft.Cadence;
-            gen.XeFallback="";
-            gen.ConfigureGeneration(quality);
-            gen.RequestMode(draft.Mode);
-            outputDraft=null;
-            quality.Save();
+            RequestOutput(gen,draft);
         }
         ImGui.SameLine();
         ImGui.AlignTextToFramePadding();
@@ -394,7 +429,8 @@ public sealed partial class Plugin
             return;
         }
         var status=outputDraft.HasValue?"待应用":gen.Changing?"正在应用":gen.ExclusiveOutput?(gen.Enabled?"独占全屏 · FSR FG":"独占全屏 · 原生输出"):gen.Paused?"后台暂停，切回自动恢复":
-            gen.SettingsMode(quality)!=gen.SelectedMode?"等待前台窗口":gen.WaitingForWorld?"进入游戏后补帧":gen.Preparing?"正在准备":gen.RemainingSeconds>0?$"试用剩余 {gen.RemainingSeconds} 秒":
+            gen.SettingsMode(quality)!=gen.SelectedMode?"等待前台窗口":gen.WaitingForWorld?"进入游戏后补帧":
+            gen.WaitingForXeScene?FrameGeneration.XeSceneWaitLabel:gen.Preparing?"正在准备":gen.RemainingSeconds>0?$"试用剩余 {gen.RemainingSeconds} 秒":
             gen.Combined?gen.ComboHud.Length>0?gen.ComboHud:"联合输出采样中":
             gen.Enabled?gen.Rate.Length>0?gen.Rate:"等待补帧输入":
             gen.Flip?"仅输出原始帧":"游戏原生输出";

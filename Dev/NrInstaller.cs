@@ -36,8 +36,49 @@ internal static class NrInstaller
             (model.Length>4&&char.IsAsciiDigit(model[4])))return Variant.Unknown;
         return model[..2] switch{"50"=>Variant.Native,"40" or "30" or "20"=>Variant.Fp16,_=>Variant.Unknown};
     }
-    internal static bool Installed(string dir)=>File.Exists(Path.Combine(dir,Marker))&&
-        File.Exists(Path.Combine(dir,Host))&&File.Exists(Path.Combine(dir,Model));
+    internal enum State { Missing, Checking, Ready, Local, Repair, Error }
+    internal readonly record struct Inspection(State State,string Message,Variant ModelType=Variant.Unknown){
+        internal bool Loadable=>State is State.Ready or State.Local;
+    }
+    internal readonly record struct Stamp(long Size,long Modified){
+        internal static Stamp Read(string path){
+            var file=new FileInfo(path);
+            return file.Exists?new(file.Length,file.LastWriteTimeUtc.Ticks):new(-1,0);
+        }
+    }
+    internal readonly record struct Files(Stamp MarkerFile,Stamp BridgeFile,Stamp ModelFile){
+        internal bool Empty=>MarkerFile.Size<0&&BridgeFile.Size<0&&ModelFile.Size<0;
+        internal static Files Read(string dir)=>new(Stamp.Read(Path.Combine(dir,Marker)),
+            Stamp.Read(Path.Combine(dir,Host)),Stamp.Read(Path.Combine(dir,Model)));
+    }
+    internal static bool MarkerValid(string file)=>new FileInfo(file).Length is >0 and <=16&&File.ReadAllText(file).Trim()=="1";
+    // Hash the large model only on the background worker, once per file change.
+    // StageSodiumNR.ps1 also supports a locally compiled development bridge.
+    internal static Inspection Inspect(string dir,bool development=false){
+        try{
+            var files=Files.Read(dir);
+            if(files.Empty)return new(State.Missing,"未安装");
+            if(files.MarkerFile.Size<=0||!MarkerValid(Path.Combine(dir,Marker)))
+                return new(State.Repair,"独立版启用标记缺失或无效");
+            string host=Path.Combine(dir,Host),model=Path.Combine(dir,Model);
+            if(files.BridgeFile.Size<=0)return new(State.Repair,Host+" 缺失或为空");
+            if(files.ModelFile.Size<=0)return new(State.Repair,Model+" 缺失或为空");
+            bool local=!Valid(host,Bridge);
+            if(local&&(!development||files.BridgeFile.Size==Bridge.Size||!IsLocalBridge(host)))
+                return new(State.Repair,Host+" 已损坏或与发布版本不同");
+            var native=files.ModelFile.Size==Native.Size;
+            if(!Valid(model,native?Native:Fp16))return new(State.Repair,Model+" 大小或 SHA-256 不匹配");
+            return new(local?State.Local:State.Ready,local?"本地开发桥 · 模型已校验":"已校验",native?Variant.Native:Variant.Fp16);
+        }catch(Exception e){return new(State.Error,"校验失败 · "+e.Message);}
+    }
+    private static bool IsLocalBridge(string file){
+        try{
+            using var stream=File.OpenRead(file);
+            using var pe=new System.Reflection.PortableExecutable.PEReader(stream);
+            return pe.PEHeaders.IsDll&&pe.PEHeaders.CoffHeader.Machine==System.Reflection.PortableExecutable.Machine.Amd64;
+        }catch(BadImageFormatException){return false;}
+    }
+    internal static bool Installed(string dir)=>Inspect(dir).Loadable;
 
     static async Task Download(HttpClient http,Asset asset,string file,Action<string> progress,CancellationToken ct){
         progress("正在连接 GitHub · "+asset.Name);
@@ -87,7 +128,7 @@ internal static class NrInstaller
     }
 
     internal static async Task Install(HttpClient http,string root,string game,Variant variant,bool acceptUnsigned,
-        Action<string> progress,Action<string> verifyNvidia,CancellationToken ct){
+        Action<string> progress,Action<string> verifyNvidia,CancellationToken ct,bool repair=false){
         var model=variant switch{
             Variant.Native=>Native,
             Variant.Fp16 when acceptUnsigned=>Fp16,
@@ -107,8 +148,8 @@ internal static class NrInstaller
                 ct.ThrowIfCancellationRequested();
                 string dest=Path.Combine(root,name),temp=Path.Combine(stage,name);
                 if(File.Exists(dest)){
-                    if(!Valid(dest,asset))throw new IOException($"已有不同版本的 {name}，已保留。请退出游戏并备份移走该文件后重试。");
-                    continue;
+                    if(Valid(dest,asset))continue;
+                    if(!repair)throw new IOException($"已有不同版本的 {name}，已保留。请使用备份并修复。");
                 }
                 var downloads=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads");
                 var local=new[]{game,downloads,root}.SelectMany(dir=>new[]{Path.Combine(dir,name),Path.Combine(dir,asset.Name)})
@@ -122,15 +163,38 @@ internal static class NrInstaller
             var staged=Path.Combine(stage,Model);
             if(variant==Variant.Native)verifyNvidia(File.Exists(staged)?staged:Path.Combine(root,Model));
             File.WriteAllText(Path.Combine(stage,"SodiumNR.ini"),Defaults);
-            File.WriteAllText(Path.Combine(stage,Marker),"1");
+            string marker=Path.Combine(root,Marker);
+            if(!File.Exists(marker)||!MarkerValid(marker))File.WriteAllText(Path.Combine(stage,Marker),"1");
             ct.ThrowIfCancellationRequested();
-            // Publish only verified files. Never overwrite an existing profile or a running DLL.
-            foreach(var name in new[]{"SodiumNR.ini","directions.bin",Notices.Name,Host,Model,Marker}){
+            Publish(stage,root,repair);
+        }finally{Directory.Delete(stage,true);}
+    }
+
+    // Backups live outside the temporary directory. A locked file or a failed
+    // rename must not leave a partially updated pair of binaries.
+    private static void Publish(string stage,string root,bool repair){
+        var changes=new Stack<(string File,string? Backup)>();
+        string backup=Path.Combine(root,"backup-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N")[..8]);
+        try{
+            foreach(string name in new[]{"SodiumNR.ini","directions.bin",Notices.Name,Host,Model,Marker}){
                 string from=Path.Combine(stage,name),to=Path.Combine(root,name);
                 if(!File.Exists(from))continue;
-                if((name is "SodiumNR.ini" or Marker)&&File.Exists(to))continue;
-                File.Move(from,to);
+                string? saved=null;
+                if(File.Exists(to)){
+                    if(name is "SodiumNR.ini" or "directions.bin")continue;
+                    if(!repair||new FileInfo(to).LinkTarget!=null)throw new IOException("已保留现有文件 · "+name);
+                    Directory.CreateDirectory(backup);
+                    saved=Path.Combine(backup,name);
+                    File.Replace(from,to,saved);
+                }else File.Move(from,to);
+                changes.Push((to,saved));
             }
-        }finally{Directory.Delete(stage,true);}
+        }catch{
+            while(changes.TryPop(out var change)){
+                if(change.Backup==null)File.Delete(change.File);
+                else File.Replace(change.Backup,change.File,null);
+            }
+            throw;
+        }
     }
 }

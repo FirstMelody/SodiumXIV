@@ -199,8 +199,10 @@ internal static class LightwardenTests
            output!=ReShadeSettings.ReShade(output))throw new Exception("ReShade settings merge");
         const string config="""{"$type":"Lightwarden.Configuration, Lightwarden","DlssControls":true,"PostBeforeUi":false,"HdrOwn":true,"Keep":42}""";
         var profile=LightwardenConfig.Profile(config,out var warning);
-        if(!profile.Contains("\"Keep\": 42")||warning.Length==0||profile!=LightwardenConfig.Profile(profile,out var clear)||clear!="")
+        if(!profile.Contains("\"Keep\": 42")||!profile.Contains("\"HdrOwn\": true")||warning.Length==0||profile!=LightwardenConfig.Profile(profile,out var clear)||clear!="")
             throw new Exception("Lightwarden profile");
+        const string hdr="""{"$type":"Lightwarden.Configuration, Lightwarden","HdrOwn":true,"HdrDeepBackBuffer":true,"HdrOutput":true}""";
+        if(LightwardenConfig.Profile(hdr,out var hdrWarning)!=hdr||hdrWarning!="")throw new Exception("Lightwarden HDR was changed");
         Console.WriteLine("PASS Lightwarden profile and ReShade idempotent merge");
         if(Environment.GetEnvironmentVariable("LW_FIXTURES") is not {Length:>0} dir)return;
         var root=Directory.CreateTempSubdirectory();

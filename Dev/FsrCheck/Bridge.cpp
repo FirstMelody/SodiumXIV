@@ -48,6 +48,7 @@ struct Surface {
     ComPtr<ID3D11UnorderedAccessView> uav;
     ComPtr<ID3D12Resource> shared;
     ComPtr<ID3D11CommandList> overlay;
+    ComPtr<ID3D11ShaderResourceView> finalView;
 };
 #ifdef FPCN_COMBO_TEST
 static void simulateUiPresent();
@@ -72,8 +73,10 @@ static std::atomic<DWORD> g_uiPhase{};
 static std::atomic<int> g_uiMode{};
 // 0 automatic, 1 AMD HUD-less input, 2 separate UI surface, 3 full frame.
 static std::atomic<int> g_fsrUi{};
+#include "OutputColor.h"
 #include "ReShadeLayers.h"
 #include "UiComposition.h"
+#include "PlateMotion.h"
 #include "HudResolve.h"
 #include "IntelFG.h"
 #ifdef SODIUM_DLSSG
@@ -103,6 +106,8 @@ struct SubmitBudget {
     }
 };
 struct Engine {
+    fgcolor::Color color;
+    fgcolor::Display display;
     SubmitBudget budget;
     std::atomic<Cadence> cadence{Cadence::Balanced};
     Cadence lastCadence=Cadence::Balanced;
@@ -154,6 +159,15 @@ struct Engine {
     std::atomic<unsigned> xePolicy{4};
     AdaptiveMultiplier adaptive;
     std::atomic<unsigned> busyInputs{};
+    // One owner-thread telemetry update per second. Never query the driver
+    // on the output thread or carry idle GPU samples across a pause.
+    std::atomic<UINT64> adaptiveLoad{};
+    unsigned previousPresents{};
+    unsigned chooseMultiplier(unsigned policy,unsigned cap,float dt){
+        auto sample=adaptiveLoad.load(std::memory_order_relaxed);
+        int gpu=sample && GetTickCount64()-(sample>>8)<1700 ? int(sample&255)-2 : -1;
+        return adaptive.choose(policy,cap,dt,busyInputs.exchange(0),gpu,previousPresents);
+    }
     // Sleep belongs to the producer. Only shutdown waits for an outstanding
     // call. The worker never holds this mutex while rendering or presenting.
     std::mutex latencyLifetime;
@@ -258,6 +272,15 @@ struct Engine {
     Surface input[6]; // 0/4 real images, 1 depth, 2 motion, 3 midpoint, 5 pre-HUD scene
     bool gotScene{},isolated{},hasLayers{},sceneInMask{};
     layers::UiCompositor compositor;
+    PlateMotion plates;
+    ComPtr<ID3D11ComputeShader> plateShader;
+    bool canSmoothPlates()const{
+#ifdef SODIUM_DLSSG
+        return useNv&&(nvFlags&1)&&PlateMotion::supports(color.format);
+#else
+        return false;
+#endif
+    }
     layers::Protection protection;
     layers::UiHealth health;
     layers::CandidateCheck reference;
@@ -309,7 +332,7 @@ struct Engine {
         ComPtr<ID3D11Texture2D> back;
         if(FAILED(sc->GetBuffer(0,IID_PPV_ARGS(&back))))return false;
         D3D11_TEXTURE2D_DESC d{};back->GetDesc(&d);
-        if(d.Width!=W||d.Height!=H||d.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||d.SampleDesc.Count!=1)return false;
+        if(d.Width!=W||d.Height!=H||!color.matches(d))return false;
         auto& s=layers::current;
         s.context=ctx;s.back=back;s.finalImage=input[0].image;
         if(!plain&&protect&&!gotScene&&maskReady){
@@ -388,6 +411,13 @@ struct Engine {
         ComPtr<ID3D11DeviceContext> immediate;
         a->GetImmediateContext(&immediate);
         CHECK(immediate.As(&ctx));
+        if(hasLayers){
+            // ReShade's IID_UnwrappedObject (com_utils.hpp). Its draw events
+            // expose the real D3D11 context even when the game owns a proxy.
+            constexpr GUID unwrapped={0x7f2c9a11,0x3b4e,0x4d6a,{0x81,0x2f,0x5e,0x9c,0xd3,0x7a,0x1b,0x42}};
+            if(FAILED(immediate->QueryInterface(unwrapped,reinterpret_cast<void**>(gameContext.GetAddressOf()))))
+                gameContext=immediate;
+        }
         CHECK(a->CreateDeferredContext(0,&deferred));
         ComPtr<IDXGIDevice> dxDevice;CHECK(a.As(&dxDevice));
         ComPtr<IDXGIAdapter> adapter;CHECK(dxDevice->GetAdapter(&adapter));
@@ -412,7 +442,7 @@ struct Engine {
 #endif
         D3D12_COMMAND_QUEUE_DESC qd{};
         CHECK(b->CreateCommandQueue(&qd,IID_PPV_ARGS(&queue)));
-        DXGI_FORMAT formats[]={DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R16G16_FLOAT,DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R8G8B8A8_UNORM};
+        const DXGI_FORMAT formats[]={color.format,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R16G16_FLOAT,color.format,color.format,color.format};
         auto prepareInputs=[&]() -> int {
             const int slotCount=unified?(retainHistory()?3:2):1;
             Surface* sets[]={input,work,historySlot};
@@ -447,7 +477,7 @@ struct Engine {
             D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
             srv.Format=DXGI_FORMAT_R24_UNORM_X8_TYPELESS;srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;srv.Texture2D.MipLevels=1;
             CHECK(a->CreateShaderResourceView(depth.Get(),&srv,&view));
-            hud.compile(a.Get());
+            hud.compile(a.Get(),color.wide());
             const char shader[]=R"(Texture2D<float> src : register(t0);
                 RWTexture2D<float> dst : register(u0);
                 [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){dst[p.xy]=src.Load(int3(p.xy,0));})";
@@ -467,6 +497,7 @@ struct Engine {
                 if(useNv&&UINT64(W)*H>=6000000)
                     CHECK(recordDepth(slot==2?historyQualityConvert:slot?workQualityConvert:qualityConvert,qualityGroups(W),qualityGroups(H)));
             }
+            if(canSmoothPlates())plateShader=PlateMotion::compile(a.Get());
             return compositor.init(a.Get(),deferred.Get(),input,work,W,H,unified,hasLayers,error,slotCount==3?historySlot:nullptr);
         };
         int inputResult=0;
@@ -482,20 +513,20 @@ struct Engine {
             if(nvCancelled()||stopping)return -3119;
             UINT detail{};
             auto start=GetTickCount64();
-            int rc=nv->create(b.Get(),queue.Get(),fac.Get(),window,W,H,chain.GetAddressOf(),&nvOpening,&detail);
+            int rc=nv->create(b.Get(),queue.Get(),fac.Get(),window,W,H,color.format,chain.GetAddressOf(),&nvOpening,&detail);
             nvBindMs=UINT(GetTickCount64()-start);
             if(rc)error=detail;
             if(inputs.joinable())inputs.join();
-            return rc?rc:inputResult;
+            return rc?rc:inputResult?inputResult:color.configure(chain.Get(),W,H,error);
         }
 #endif
         if(useIntel){
 #ifndef FPCN_COMBO_TEST
             if(!amdAdapter&&intel.requested>2){if(inputs.joinable())inputs.join();return -2112;}
 #endif
-            int rc=intel.init(path,b.Get(),queue.Get(),fac.Get(),window,W,H,chain);
+            int rc=intel.init(path,b.Get(),queue.Get(),fac.Get(),window,W,H,chain,color.format);
             if(inputs.joinable())inputs.join();
-            return rc?rc:inputResult;
+            return rc?rc:inputResult?inputResult:color.configure(chain.Get(),W,H,error);
         }
         lib=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
         if(!lib){error=GetLastError();return -__LINE__;}
@@ -514,6 +545,7 @@ struct Engine {
     sd.header={FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_FOR_HWND_DX12,&sv.header};
     sd.swapchain=chain.GetAddressOf();sd.hwnd=window;sd.desc=&sc;sd.dxgiFactory=fac.Get();sd.gameQueue=queue.Get();
     CHECK(f.CreateContext(&swap,&sd.header,nullptr));
+    if(unified)if(int rc=color.configure(chain.Get(),W,H,error))return rc;
 #ifdef FPCN_COMBO_TEST
         printf(" swap %.1f",duration<double,std::milli>(steady_clock::now()-startTime).count());
 #endif
@@ -521,6 +553,7 @@ struct Engine {
     ffxCreateContextDescFrameGenerationVersion ver{};ver.header={FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION,&device.header};ver.version=FFX_FRAMEGENERATION_VERSION;
     ffxCreateContextDescFrameGeneration settings{};settings.header={FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION,&ver.header};settings.displaySize=settings.maxRenderSize={W,H};settings.backBufferFormat=ffxApiGetSurfaceFormatDX12(formats[0]);
     settings.flags=FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED;
+    if(color.hdr())settings.flags|=FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE;
     CHECK(f.CreateContext(&model,&settings.header,nullptr));
     if(inputs.joinable())inputs.join();
     if(inputResult)return inputResult;
@@ -603,8 +636,7 @@ struct Engine {
         if(!ready||!sc||FAILED(sc->GetBuffer(0,IID_PPV_ARGS(&back))))return -3;
         D3D11_TEXTURE2D_DESC d{};back->GetDesc(&d);
         ComPtr<ID3D11Device> dev;back->GetDevice(&dev);
-        if(d.Width!=W||d.Height!=H||d.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||
-           d.SampleDesc.Count!=1||d.ArraySize!=1||d.MipLevels!=1||dev.Get()!=a.Get())return -4;
+        if(d.Width!=W||d.Height!=H||!color.matches(d)||dev.Get()!=a.Get())return -4;
         ctx->CopyResource(hud.post.Get(),src.Get());
         // Unified output has not yet captured the final Dalamud/ReShade image.
         ctx->CopyResource(unified?input[0].image.Get():hud.standalone.Get(),back.Get());
@@ -653,6 +685,8 @@ struct Engine {
     }
     void* runtime{};
     void* commands{};
+    ComPtr<ID3D11DeviceContext> gameContext;
+    bool acrylicOverlay{};
     DWORD renderThread{};
     std::atomic<bool> armed{};
     UINT drawBudget{};
@@ -673,7 +707,7 @@ struct Engine {
         if(drawBudget){drawBudget=0;g_uiPhase=0;}
         renderThread=GetCurrentThreadId();
         fxEngine=this;armed=true;
-        if(!commands||requestDual)return;
+        if(requestDual||(!commands&&!acrylicOverlay))return;
         drawSeen=false;
         if(uiOpen||!uiWanted()||replayReady.load()!=1)return;
         uiOpen=true;uiLastRtv=nullptr;uiBgTaken=uiBgStale=false;uiBgCopies=0;
@@ -692,8 +726,7 @@ struct Engine {
         if(!depth||!ready||gotScene||!hasLayers||!runtime||!commands||!compositor.maskReady||
            !protection.active||frameMode!=0||reference.cooldown||!compositor.coverage.read)return 0;
         D3D11_TEXTURE2D_DESC desc{};color->GetDesc(&desc);
-        if(desc.Width!=W||desc.Height!=H||desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||
-           desc.ArraySize!=1||desc.MipLevels!=1||desc.SampleDesc.Count!=1)return 0;
+        if(desc.Width!=W||desc.Height!=H||!this->color.matches(desc))return 0;
         ComPtr<ID3D11Device> owner;color->GetDevice(&owner);
         if(owner!=a)return 0;
         std::lock_guard fx(fxLock);
@@ -814,7 +847,7 @@ struct Engine {
     // and auto moves to the native mask, where the hook and the replay only then start to cost.
     // Below 60% five times in a row it moves back. On the native mask, 3 frames in a row where it
     // cannot be trusted fall back to colour difference, 30 good frames return. uiState: 0 colour difference chosen, 1 native mask, 2 no ReShade layers,
-    // 3 no pre-HUD snapshot this frame, 4 fallback: HUD draws not recognised, 5 fallback: mask resources failed.
+    // 3 incomplete layer capture, 4 fallback: HUD draws not recognised, 5 fallback: mask resources failed.
     std::atomic<int> uiState{};
     int uiBad{},uiGood{},uiWhy{};bool uiFallback{};
     std::atomic<bool> uiEscalated{};int uiHigh{},uiLow{};
@@ -869,8 +902,7 @@ struct Engine {
         ComPtr<ID3D11Texture2D> texture;
         if(FAILED(source->QueryInterface(IID_PPV_ARGS(&texture))))return 0;
         D3D11_TEXTURE2D_DESC desc{};texture->GetDesc(&desc);
-        if(desc.Width!=W||desc.Height!=H||desc.ArraySize!=1||desc.MipLevels!=1||desc.SampleDesc.Count!=1||
-           desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)return 0;
+        if(desc.Width!=W||desc.Height!=H||!color.matches(desc))return 0;
         ComPtr<ID3D11Device> owner;texture->GetDevice(&owner);
         if(owner!=a)return 0;
         ctx->CopyResource(compositor.maskReady?compositor.maskFx.scene.Get():input[5].image.Get(),texture.Get());
@@ -912,6 +944,10 @@ struct Engine {
         case DXGI_FORMAT_B8G8R8A8_TYPELESS:
         case DXGI_FORMAT_B8G8R8A8_UNORM:
         case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:fmt=DXGI_FORMAT_B8G8R8A8_UNORM;break;
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+        case DXGI_FORMAT_R10G10B10A2_UNORM:fmt=DXGI_FORMAT_R10G10B10A2_UNORM;break;
+        case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+        case DXGI_FORMAT_R16G16B16A16_FLOAT:fmt=DXGI_FORMAT_R16G16B16A16_FLOAT;break;
         default:return -8;
         }
         if(hudRequest.load()!=DXGI_FORMAT_UNKNOWN)return -11;
@@ -936,7 +972,7 @@ struct Engine {
         ComPtr<ID3D11Texture2D> color;
         if(FAILED(sc->GetBuffer(0,IID_PPV_ARGS(&color))))return -3;
         D3D11_TEXTURE2D_DESC desc{};color->GetDesc(&desc);
-        if(desc.Width!=W||desc.Height!=H||desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||desc.SampleDesc.Count!=1)return -4;
+        if(desc.Width!=W||desc.Height!=H||!this->color.matches(desc))return -4;
         ComPtr<ID3D11Device> dev;color->GetDevice(&dev);
         if(dev.Get()!=a.Get())return -5;
         sceneInMask=compositor.maskReady;
@@ -952,12 +988,13 @@ struct Engine {
         ready=false;
         DXGI_SWAP_CHAIN_DESC desc{};CHECK(sc->GetDesc(&desc));
         if(!test && (GetForegroundWindow()!=desc.OutputWindow||IsIconic(desc.OutputWindow))){skipped=true;return 0;}
-        if(desc.SwapEffect!=DXGI_SWAP_EFFECT_DISCARD||desc.SampleDesc.Count!=1)return -__LINE__;
+        if(color.wide()&&display.stale(desc.OutputWindow,GetTickCount64()))return fgcolor::changed;
+        if(desc.SwapEffect!=DXGI_SWAP_EFFECT_DISCARD&&desc.SwapEffect!=DXGI_SWAP_EFFECT_FLIP_DISCARD)return fgcolor::invalidSurface;
         ComPtr<ID3D11Texture2D> back;
         CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&back)));
         D3D11_TEXTURE2D_DESC bd{};back->GetDesc(&bd);
         error=bd.Format;
-        if(bd.Width!=W||bd.Height!=H||bd.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)return -__LINE__;
+        if(bd.Width!=W||bd.Height!=H||!color.matches(bd))return fgcolor::changed;
         ComPtr<ID3D11Device> device;back->GetDevice(&device);if(device.Get()!=a.Get())return -__LINE__;
         if(midpointCooldown&&!--midpointCooldown){health={};uiState=0;}
         if(protection.passthrough(gotScene&&!midpointCooldown)){
@@ -1010,7 +1047,7 @@ struct Engine {
         if(!warmup){
             CHECK(ctx->Wait(displayGate.Get(),target));
             if(isolated){
-                ctx->ExecuteCommandList(input[0].overlay.Get(),TRUE);
+                compositor.midpoint(ctx.Get(),input,resolved);
                 if(frameMode==0)sampleCoverage(false,false);
             }
             ctx->CopyResource(back,input[3].image.Get());
@@ -1069,6 +1106,7 @@ struct Engine {
     std::atomic<int> phase{};
     static ffxReturnCode_t interpolate(ffxDispatchDescFrameGeneration* args,void* opaque){
         auto& self=*static_cast<Engine*>(opaque);
+        if(self.color.wide())self.color.transfer(*args);
         auto rc=self.f.Dispatch(&self.model,&args->header);
         if(rc==FFX_API_RETURN_OK)self.generatedCount+=args->numGeneratedFrames;
         else self.fault=-__LINE__;
@@ -1101,6 +1139,10 @@ struct Engine {
         if(busy||!unified||!sc)return -__LINE__;
         auto& s=layers::current;
         const bool staged=s.captured&&s.finalImage.Get()==input[0].image.Get();
+        const bool sameRuntime=runtime&&runtime==s.runtime;
+        // A muted SodiumLight still emits overlay and draw events, but never
+        // starts a Present effect pass. A half-finished pass is NOT equivalent.
+        acrylicOverlay=staged&&s.overlayOnly()&&acrylicEdges&&!color.wide()&&!plain;
         if(staged&&s.runtime&&(s.overlay||s.pair)){
             if(runtime!=s.runtime)commands=nullptr;
             runtime=s.runtime;
@@ -1113,18 +1155,22 @@ struct Engine {
         D3D11_TEXTURE2D_DESC desc{};image->GetDesc(&desc);
         // ResizeBuffers can precede the owner thread's next geometry poll.
         if(desc.Width!=W||desc.Height!=H){skipped=true;return 0;}
-        if(desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM||desc.SampleDesc.Count!=1)return -__LINE__;
+        if(!color.matches(desc)){error=desc.Format;return fgcolor::changed;}
         ComPtr<ID3D11Device> dev;image->GetDevice(&dev);
         if(dev.Get()!=a.Get())return -__LINE__;
         auto now=steady_clock::now();
         dt=duration<float,std::milli>(now-last).count();last=now;
-        const bool dual=!plain&&requestDual&&gotScene;
+        // Offscreen HDR encodes coverage in alpha. The separate UI pass
+        // consumes this mask, whereas AMD's automatic extraction compares RGB.
+        const bool dual=!plain&&requestDual&&gotScene&&!(color.wide()&&resolved);
         reset|=dt>100||isolated!=gotScene||queuedDual!=dual;
         queuedDual=dual;
         isolated=gotScene;
         if(!staged)ctx->CopyResource(input[0].image.Get(),image.Get());
         const bool maskPath=isolated&&staged&&s.pair&&compositor.maskReady;
-        const bool native=!dual&&uiChoose(maskPath&&uiDone&&!s.partial);
+        const bool overlayMask=acrylicOverlay&&sameRuntime&&isolated&&uiEnded;
+        const bool native=!dual&&uiChoose((maskPath||overlayMask)&&uiDone&&!s.partial);
+        if(native&&overlayMask)uiState=25;
         const bool checking=candidateUsed&&(!reference.ready()||referenceChanged()||compositor.coverage.paired!=maskPath);
         if(!plain&&protection.passthrough(gotScene&&!s.partial&&!checking)){
             queuedPlain=true;reset=true;
@@ -1137,23 +1183,29 @@ struct Engine {
         }
         if(isolated&&(!queuedPlain||checking)){
             const bool monitor=!dual&&!s.partial&&frameMode==0;
-            const bool binary=monitor&&health.binary;
+            // RGB10A2 only has two bits of alpha. Keep the exact final colour
+            // on covered pixels and avoid bounded SDR alpha math on scRGB.
+            const bool binary=color.wide()||(monitor&&health.binary);
             const auto encoding=binary?layers::UiEncoding::Binary:useNv||(useIntel&&intel.canCompose())?layers::UiEncoding::Premultiplied:
                 useIntel?layers::UiEncoding::Binary:layers::UiEncoding::Straight;
             if(monitor&&health.unsafe&&protection.active){
                 queuedPlain=true;reset=true;
                 uiState=health.periodic?17:16;
-            }else if(binary)uiState=15;
+            }else if(binary&&!dual&&!queuedPlain)uiState=color.wide()?24:15;
             const bool soften=encoding!=layers::UiEncoding::Binary&&(acrylicEdges||(monitor&&health.soften));
             compositor.compose(ctx.Get(),input,{encoding,maskPath,native,native&&uiEnded,native&&uiBgTaken,
-                resolved,soften&&(!hasLayers||native),dual,sceneInMask});
+                resolved,soften&&(!hasLayers||native||(acrylicOverlay&&frameMode!=2)),dual,sceneInMask});
             if(monitor)sampleCoverage(maskPath,native);
             if(candidateUsed){
                 if(!reference.ready()){queuedPlain=reset=true;uiState=reference.cooldown?22:18;}
                 else if(!queuedPlain)uiState=drawCandidate?23:19;
             }
         }
-        if(traceOrder&&W>=272&&H>=20){
+        if(plates.enabled)
+            plates.apply(a.Get(),ctx.Get(),input,W,H,rw,rh,mx,my,
+                canSmoothPlates()&&isolated&&!queuedPlain&&!s.partial&&!checking&&!health.unsafe,
+                reset,plateShader.Get(),compositor.slotIndex(input));
+        if(traceOrder&&!color.wide()&&W>=272&&H>=20){
             UINT id=UINT(frame+1)&4095;
             stampOrder(0,0xa000|id);
             if(isolated&&!queuedPlain)stampOrder(3,0xb000|id);
@@ -1417,6 +1469,7 @@ struct Engine {
             if(!plainOutput&&(multiplierRejected||nvStats.maxGenerated))
                 nvLimit=acceptedMax;
             UINT count=plainOutput?1:nvStats.presented;
+            previousPresents=count;
             displayCount+=count;
             if(count>1)generatedCount+=count-1;
             ++realCount;phase=2;return 0;
@@ -1427,6 +1480,7 @@ struct Engine {
             xefg_swapchain_present_status_t s{};
             int result=intel.xefgSwapChainGetLastPresentStatus(intel.handle,&s);
             if(result<0)return -2000+result;
+            previousPresents=result==0?s.framesPresented:0;
             if(result==0){
                 displayCount+=s.framesPresented;
                 if(s.framesPresented>1)generatedCount+=s.framesPresented-1;
@@ -1477,7 +1531,7 @@ struct Engine {
         if(useNv){
             // A missing HUD-less pair must never interpolate the game's interface.
             plain|=!isolated;
-            if(!plain&&(nvFlags&1))plain=!sodium::validHudPair(input[5].shared.Get(),input[3].shared.Get(),W,H);
+            if(!plain&&(nvFlags&1))plain=!sodium::validHudPair(input[5].shared.Get(),input[3].shared.Get(),W,H,color.format);
             if((plain!=plainOutput||reset)&&submitted&&!wait(submitted))return -3120;
             reset|=plainOutput!=plain;
             auto failure=[](int result,int fallback){return result==sodium::outOfVram?-3122:fallback;};
@@ -1493,7 +1547,7 @@ struct Engine {
                     if(int r=nv->enable())return failure(r,-3109);
                     reset=true;
                 }
-                unsigned desired=adaptive.choose(nvPolicy.load(),acceptedMax,dt,busyInputs.exchange(0));
+                unsigned desired=chooseMultiplier(nvPolicy.load(),acceptedMax,dt);
                 if(int result=nv->update(desired)){
                     if(result==sodium::outOfVram)return -3122;
                     multiplierRejected=true;acceptedMax=2;
@@ -1508,7 +1562,7 @@ struct Engine {
         }
 #endif
         if(useIntel&&!plain&&intel.port){
-            intel.requested.store(int(adaptive.choose(xePolicy.load(),4,dt,busyInputs.exchange(0))));
+            intel.requested.store(int(chooseMultiplier(xePolicy.load(),4,dt)));
             if(int rc=intel.applyCount())return rc;
         }
         if(useIntel){
@@ -1601,7 +1655,7 @@ struct Engine {
         if(unified)return presentUnified(frame,isolated&&!dual,dt,reset);
         ffxDispatchDescFrameGeneration gen{};gen.header.type=FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION;gen.commandList=cmd.Get();gen.frameID=frame;gen.reset=reset;gen.generationRect=cfg.generationRect;
         gen.presentColor=ffxApiGetResourceDX12(input[isolated?5:0].shared.Get(),FFX_API_RESOURCE_STATE_COMMON);gen.outputs[0]=ffxApiGetResourceDX12(input[3].shared.Get(),FFX_API_RESOURCE_STATE_COMMON);
-        gen.numGeneratedFrames=1;gen.backbufferTransferFunction=FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;gen.minMaxLuminance[1]=80;
+        gen.numGeneratedFrames=1;color.transfer(gen);
         CHECK(f.Dispatch(&model,&gen.header));
         CHECK(cmd->Close());
         CHECK(queue->Wait(fence.Get(),frame*2-1));
@@ -1713,11 +1767,18 @@ static bool onDraw(void* cmd,int indexed,UINT count,UINT instances,UINT first,IN
     const DWORD owner=g_uiPhase.load(std::memory_order_relaxed);
     if(!owner||owner!=GetCurrentThreadId()||replaying||!cmd)return false;
     std::unique_lock fx(fxLock,std::try_to_lock);
-    if(!fx||!fxEngine||fxEngine->renderThread!=owner||cmd!=fxEngine->commands||fxEngine->effectsDepth)return false;
+    if(!fx||!fxEngine||fxEngine->renderThread!=owner||fxEngine->effectsDepth)return false;
+    if(fxEngine->commands&&cmd!=fxEngine->commands)return false;
     // reshade::api::api_object::get_native() is the first virtual function.
     auto native=(*reinterpret_cast<UINT64(***)(void*)>(cmd))[0](cmd);
     auto c=reinterpret_cast<ID3D11DeviceContext*>(native);
     if(!c)return false;
+    if(!fxEngine->commands){
+        // No effect callback since startup. Never replay an unverified draw
+        // from another device, the output swap chain or a deferred context.
+        if(!fxEngine->acrylicOverlay||!fxEngine->uiOpen||c!=fxEngine->gameContext.Get())return false;
+        fxEngine->commands=cmd;
+    }
     replaying=true;
     if(fxEngine->drawBudget&&count&&instances)fxEngine->observeDraw(c);
     else fxEngine->uiDraw(c,indexed,count,instances,first,offset,firstInst);

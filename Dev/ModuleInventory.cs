@@ -18,8 +18,10 @@ internal static class ModuleInventory
         if(name=="sodiumlightapi.dll"||metadata.Contains("SodiumLight",StringComparison.OrdinalIgnoreCase))return "SodiumLight";
         if(name.Contains("reshade")||metadata.Contains("reshade",StringComparison.OrdinalIgnoreCase))return "ReShade";
         if(name.Contains("renodx")||name.EndsWith(".addon64")||name.EndsWith(".addon"))return "图形插件";
+        if(name is "nvcamera.dll" or "nvcamera64.dll")return "NVIDIA 摄影/滤镜候选";
+        if(name.StartsWith("nvspcap")||name is "_nvspcaps64.dll" or "nvspapi64.dll")return "NVIDIA 叠加层/录制候选";
         if(name.StartsWith("rtsshooks")||name.StartsWith("discordhook")||name.StartsWith("gameoverlayrenderer")||
-            name.StartsWith("graphics-hook")||name.StartsWith("nvspcap")||name.StartsWith("specialk")||
+            name.StartsWith("graphics-hook")||name.StartsWith("specialk")||
             name.StartsWith("overwolf")||name.StartsWith("eosoverlay")||name.StartsWith("gamebarpresence"))
             return "叠加层/录制候选";
         if(name is "dxgi.dll" or "d3d11.dll" or "d3d9.dll" or "d3d12.dll" or "dinput8.dll" or "version.dll" or "winmm.dll")

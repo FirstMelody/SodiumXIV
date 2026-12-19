@@ -1,8 +1,10 @@
 #include "Bridge.cpp"
-int main(){
+int main(int argc,char** argv){
+    const bool rgb10=argc>1&&std::string_view(argv[1])=="rgb10";
     const UINT W=1920,H=1080;
     HWND window=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"Test",WS_POPUP,0,0,W,H,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     DXGI_SWAP_CHAIN_DESC d{};d.BufferDesc.Width=W;d.BufferDesc.Height=H;d.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.SampleDesc.Count=1;d.BufferCount=2;d.OutputWindow=window;d.Windowed=TRUE;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    if(rgb10){d.BufferDesc.Format=DXGI_FORMAT_R10G10B10A2_UNORM;d.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;}
     ComPtr<IDXGISwapChain> sc;ComPtr<ID3D11Device> a;ComPtr<ID3D11DeviceContext> ctx;
     unsigned error{};
     CHECK(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d,&sc,&a,nullptr,&ctx));
@@ -25,11 +27,19 @@ int main(){
     std::vector<UINT> pixels(W*H);
     Engine* e=nullptr;
     UnifiedRef* standalone=nullptr;
-    CHECK(standaloneOpen(&standalone,&e,z.Get(),path));
+    fgcolor::Info info{};
+    CHECK(standaloneOpenColor(&standalone,&e,z.Get(),path,sc.Get(),&info));
+    if(info.actual!=d.BufferDesc.Format)return 20;
     if(!e||!standalone||e->unified)return 16;
+    // A filter attached only to the game swap chain must see both halves
+    // of an interpolated pair. Do not count the worker's hidden DX12 chain.
+    UINT initial=0,expected=0;
     auto deadline=GetTickCount64()+15000;
     int passed=0;
-    for(int i=0;i<12;i++){
+    // A cold driver can take >100 ms on the first dispatch and cause a real
+    // history reset. Prime the pair, then make a cut before measuring frame 0.
+    for(int sample=-3;sample<12;sample++){
+        const int i=sample<0?sample+3:sample;
         if(GetTickCount64()>deadline)return 7;
         LONG left=300+16*i; D3D11_RECT rect{left,400,left+320,680};
         float bg[4]={},fg[4]={1,.4f,.1f,1},mv[4]={-16.f/W};
@@ -40,7 +50,7 @@ int main(){
         ctx->UpdateSubresource(source.Get(),0,nullptr,pixels.data(),W*4,0);
         ctx->CopyResource(z.Get(),source.Get());
         auto r=capture(&e,path,z.Get(),v.Get(),W,H,0,0,W,H,i==0);
-        if(r>0){Sleep(1);i--;continue;}
+        if(r>0){Sleep(1);sample--;continue;}
         if(!r&&saveScene(e,sc.Get())!=1)return 11;
         if(!e->compositor.coverage.read)return 14;
         e->compositor.coverage.next=0;
@@ -50,23 +60,41 @@ int main(){
         D3D11_RECT badge{start,90,start+24,130};
         float white[4]={1,1,1,1};
         ctx1->ClearView(color.Get(),white,&badge,1);
+        if(sample==0)CHECK(sc->GetLastPresentCount(&initial));
         if(!r)r=e->present(sc.Get(),true);
+        if(sample<0){
+            if(r!=1&&r!=2)return 3;
+            CHECK(sc->Present(0,0));
+            if(!e->wait(e->frame*2))return 10;
+            continue;
+        }
         printf("frame %d result %d detail %x\n",i,r,detail(e));
         if(r!=(i>=2?2:1))return 3;
         ctx->CopyResource(read.Get(),back.Get());
         D3D11_MAPPED_SUBRESOURCE map{};CHECK(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&map));
         auto row=(unsigned char*)map.pData+540*map.RowPitch;
-        int first=0;while(first<W&&row[first*4]<120)first++;
+        auto red=[&](unsigned char* row,int x){
+            return rgb10?int((reinterpret_cast<UINT*>(row)[x]&1023)>>2):int(row[x*4]);
+        };
+        int first=0;while(first<W&&red(row,first)<120)first++;
         auto hud=(unsigned char*)map.pData+110*map.RowPitch;
         for(int x=0;x<640;x++){
             bool inside=x>=start&&x<start+24;
-            if(inside?hud[x*4]!=255:hud[x*4]>10)return 12;
+            if(inside?red(hud,x)!=255:red(hud,x)>10)return 12;
         }
         ctx->Unmap(read.Get(),0);
         printf("source %d midpoint %d observed %d\n",left,left-8,first);
         if(i&&abs(first-left+8)<=2)passed++;
         CHECK(sc->Present(0,0));
+        expected+=r;
+        UINT submitted=0;
+        CHECK(sc->GetLastPresentCount(&submitted));
+        if(submitted-initial!=expected){
+            printf("game swap chain: expected %u presents, saw %u\n",expected,submitted-initial);
+            return 19;
+        }
     }
+    printf("PASS: %u presents on the game swap chain including the extra real frames\n",expected);
     printf("caller=%lu worker=%lu passed=%d/11\n",GetCurrentThreadId(),e->workerId,passed);
     if(uiSamples(e)>>32&65535)return 15;
     if(e->workerId==GetCurrentThreadId())return 6;

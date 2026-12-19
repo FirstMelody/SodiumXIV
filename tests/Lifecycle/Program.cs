@@ -16,6 +16,7 @@ class Program
     static string dll="",root="";
     static bool fail,decline,wrongRemoval;
     static bool gameUiHidden,gposing;
+    static int saves;
     static object? Handle(MethodInfo method,object?[] args){
         var name=method.Name;
         var result=method.ReturnType;
@@ -23,6 +24,7 @@ class Program
             case "get_GameUiHidden":return gameUiHidden;
             case "get_IsGPosing":return gposing;
             case "GetPluginConfigDirectory":return root;
+            case "SavePluginConfig":saves++;return null;
             case "get_AssemblyLocation":return new FileInfo(dll);
             case "get_UiBuilder":return Ui??=Proxy(result);
             case "get_InstalledPlugins":{
@@ -62,6 +64,113 @@ class Program
         obj.Handler=Handle;
         return obj;
     }
+    static void TestPresetSwitch(object plugin){
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var type=plugin.GetType();
+        var gen=type.GetField("fg",flags)!.GetValue(plugin)!;
+        var config=type.GetField("quality",flags)!.GetValue(plugin)!;
+        var gt=gen.GetType();
+        var manager=gt.GetField("Runtimes",flags)!.GetValue(gen)!;
+        object? Read(string name)=>config.GetType().GetProperty(name)!.GetValue(config);
+        void Finish(){
+            gt.GetMethod("ApplyPending",flags)!.Invoke(gen,null);
+            gt.GetField("showing",flags)!.SetValue(gen,true);
+            type.GetMethod("FinishSettings",flags)!.Invoke(plugin,[gen]);
+            if(type.GetField("applyQuality",flags)!.GetValue(plugin) is not true)throw new Exception("Preset not staged");
+            type.GetMethod("ApplyQualityChanges",flags)!.Invoke(plugin,null);
+        }
+        var command=type.GetMethod("HandleCommand",flags)!;
+        gt.GetField("hasAdapter",flags)!.SetValue(gen,true);
+        gt.GetField("AdapterName",flags)!.SetValue(gen,"AMD Radeon RX 7800 XT");
+        // No DLSS or XeSS frames have been submitted on first launch.
+        gt.GetProperty("DisplayWidth",flags)!.SetValue(gen,3840u);
+        gt.GetProperty("DisplayHeight",flags)!.SetValue(gen,2160u);
+        saves=0;
+        command.Invoke(plugin,["/sodium","preset 低延迟"]);
+        if(saves!=0||gt.GetProperty("Changing",flags)!.GetValue(gen) is true)throw new Exception("Missing runtime ignored");
+        foreach(string name in new[]{"XeSr","Fsr"}){
+            var bundle=manager.GetType().GetField(name,flags)!.GetValue(manager)!;
+            bundle.GetType().GetField("Installed",flags)!.SetValue(bundle,true);
+        }
+        command.Invoke(plugin,["/sodium","preset 低延迟"]);
+        if(saves!=0||Read("UseAutomaticOutput") is not true)throw new Exception("Preset saved before confirmation");
+        Finish();
+        var previous=Read("PreviousPreset");
+        if(saves!=1||previous==null||Read("UseAutomaticOutput") is true||Read("PreferGeneration") is true||
+           Read("XeSpatialMode") is not 5||Read("Cadence")?.ToString()!="LowLatency")throw new Exception("First 4K preset apply");
+        command.Invoke(plugin,["/sodium","preset 低延迟"]);
+        if(saves!=1||gt.GetProperty("Changing",flags)!.GetValue(gen) is true||Read("PreviousPreset")!=previous)
+            throw new Exception("Repeated preset overwrote undo");
+        type.GetMethod("StartPreset",flags)!.Invoke(plugin,[gen,previous]);
+        Finish();
+        if(saves!=2||Read("UseAutomaticOutput") is not true||Read("PreferGeneration") is not true||
+           Read("XeSpatialMode") is not 0||Read("Mode")?.ToString()!="GameDefault")throw new Exception("Restore previous settings");
+
+        // Only FSR and XeSS SR are available. Never silently switch the
+        // recommendation to FSR or require XeFG to apply/undo just SR.
+        var hz=type.Assembly.GetType("FramePerfect.OutputSettings")!.GetField("cachedHz",BindingFlags.NonPublic|BindingFlags.Static)!;
+        hz.SetValue(null,144);
+        command.Invoke(plugin,["/sodium","preset 均衡"]);
+        if(gt.GetProperty("Changing",flags)!.GetValue(gen) is true||saves!=2||
+           !((string)type.GetField("presetMessage",flags)!.GetValue(plugin)!).Contains("XeFG"))
+            throw new Exception("Missing XeFG replaced with FSR");
+        var device=type.GetMethod("DeviceForPreset",flags)!.Invoke(plugin,[gen]);
+        var selected=type.GetMethod("SelectedPreset",flags)!.Invoke(plugin,[gen,device]);
+        var sr=type.GetMethod("ApplyResolutionOnly",flags)!;
+        sr.Invoke(plugin,[gen,selected]);
+        type.GetMethod("ApplyQualityChanges",flags)!.Invoke(plugin,null);
+        var undo=Read("PreviousPreset")!;
+        if(saves!=3||Read("XeSpatialMode") is not 5||Read("UseAutomaticOutput") is not true||
+           Read("PreferIntel") is true||gt.GetProperty("Changing",flags)!.GetValue(gen) is true)
+            throw new Exception("Resolution-only preset changed output");
+        sr.Invoke(plugin,[gen,selected]);
+        if(Read("PreviousPreset")!=undo||saves!=3)throw new Exception("Repeated SR lost undo");
+        type.GetMethod("StartPreset",flags)!.Invoke(plugin,[gen,undo]);
+        type.GetMethod("ApplyQualityChanges",flags)!.Invoke(plugin,null);
+        if(saves!=4||Read("XeSpatialMode") is not 0||Read("UseAutomaticOutput") is not true||
+           gt.GetProperty("Changing",flags)!.GetValue(gen) is true)throw new Exception("SR undo depended on missing FG");
+    }
+    static void TestFilterOutput(object plugin){
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var type=plugin.GetType();
+        var gen=type.GetField("fg",flags)!.GetValue(plugin)!;
+        var gt=gen.GetType();
+        var config=type.GetField("quality",flags)!.GetValue(plugin)!;
+        var ct=config.GetType();
+        object? Read(string name)=>ct.GetProperty(name)!.GetValue(config);
+        gt.GetProperty("Rtx",flags)!.SetValue(gen,true);
+        gt.GetField("hasAdapter",flags)!.SetValue(gen,true);
+        ct.GetProperty("PreferStreamline")!.SetValue(config,true);
+        ct.GetProperty("FgMultiplier")!.SetValue(config,4);
+        var manager=gt.GetField("Runtimes",flags)!.GetValue(gen)!;
+        var fsr=manager.GetType().GetField("Fsr",flags)!.GetValue(manager)!;
+        var installed=fsr.GetType().GetField("Installed",flags)!;
+        var sr=Read("Mode");
+        var model=Read("Preset");
+        void Switch(string action,string expected){
+            int before=saves;
+            type.GetMethod("HandleCommand",flags)!.Invoke(plugin,["/sodium",action]);
+            gt.GetMethod("ApplyPending",flags)!.Invoke(gen,null);
+            if(saves!=before||gt.GetProperty("ActiveMode",flags)!.GetValue(gen)?.ToString()!=expected)
+                throw new Exception("Wrong filter route: "+action);
+            if(expected=="Fsr")gt.GetField("total",flags)!.SetValue(gen,1);
+            if(expected=="Flip")gt.GetField("showing",flags)!.SetValue(gen,true);
+            type.GetMethod("FinishSettings",flags)!.Invoke(plugin,[gen]);
+            if(saves!=before+1||!Equals(Read("Mode"),sr)||!Equals(Read("Preset"),model)||
+               Read("PreferStreamline") is not true||Read("FgMultiplier") is not 4||
+               !Equals(Read("DisableFlipForDiagnostics"),expected!="Flip")||!Equals(Read("PreferFlip"),expected=="Flip"))
+                throw new Exception("Filter settings or backend preference lost: "+action);
+        }
+        // Plain game output must work even if no FG runtime can be opened.
+        installed.SetValue(fsr,false);
+        Switch("filters","Native");
+        type.Assembly.GetType("FramePerfect.OutputSettings")!.GetMethod("RestoreFlipPreference",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,[config]);
+        if(Read("PreferFlip") is true)throw new Exception("Game window lost on reload");
+        installed.SetValue(fsr,true);
+        Switch("on","Fsr");
+        Switch("off","Native");
+        Switch("filters off","Flip");
+    }
     [MethodImpl(MethodImplOptions.NoInlining)]
     static WeakReference Load(){
         var alc=new AssemblyLoadContext("SodiumXIV",true);
@@ -74,6 +183,9 @@ class Program
             // Exercise wraparound, expiry and invariant CSV with no live hooks.
             var type=plugin.GetType();
             const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
+            type.GetProperty("PluginInterface",BindingFlags.Static|BindingFlags.NonPublic)!.SetValue(null,args[0]);
+            TestPresetSwitch(plugin);
+            TestFilterOutput(plugin);
             // Collapsed ImGui windows keep the open flag and the last selected tab.
             foreach(var name in new[]{"GameGui","ClientState","Condition"}){
                 var prop=type.GetProperty(name,BindingFlags.Static|BindingFlags.NonPublic)!;
@@ -85,7 +197,7 @@ class Program
             var panel=type.GetField("fullPanel",fields)!;
             visible.SetValue(plugin,true);
             panel.SetValue(plugin,Stream.Null);
-            for(int tab=0;tab<=3;tab++){
+            for(int tab=0;tab<=4;tab++){
                 page.SetValue(plugin,tab);
                 foreach(bool pose in new[]{false,true}){
                     gposing=pose;

@@ -116,7 +116,7 @@ public sealed partial class Plugin : IDalamudPlugin
             if(dlss?.HooksOk==true)ResumeNrRoute(nrHandoff);
             Refresh();
             mainCommand=commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
-                HelpMessage="打开设置。xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留常驻 Flip，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗，lw 光照兼容，report 导出诊断包。"
+                HelpMessage="打开设置。preset [名称] 打开预设或应用指定方案，filters 关闭补帧和 Flip 测试 NVIDIA 滤镜，filters off 恢复常驻 Flip，xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留当前输出窗口，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗，lw 光照兼容，report 导出诊断包。"
             });
             legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
             InitOutputRateFont();
@@ -170,7 +170,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 error="";
             }else error=done.Exception?.GetBaseException().Message??"刷新失败";
         }
-        if(scan!=null||busy||presentation.Busy||(!scanRequested&&(!visible||page<2)))return;
+        if(scan!=null||busy||presentation.Busy||(!scanRequested&&(!visible||page is not (2 or 3))))return;
         long now=Environment.TickCount64;
         if(!scanRequested&&now<nextScan)return;
         scanRequested=false;
@@ -244,7 +244,7 @@ public sealed partial class Plugin : IDalamudPlugin
         promptKey=wantFsr||wantIntel||wantXeFg?$"{fg.AdapterName}|{wantFsr}|{wantIntel}|{wantXeFg}":"";
         offerLight=lwSetup.BuiltIn&&lwStatus!=null&&!LightInstalled&&quality.LightPromptVersion!=BuildVersion;
         offerNr=fg.Rtx&&!quality.NrPromptSeen&&NrInstaller.Select(fg.AdapterName)!=NrInstaller.Variant.Unknown&&
-            !NrInstaller.Installed(NrRoot)&&!HasExternalNr;
+            CheckNrFiles().State==NrInstaller.State.Missing&&!NrLoaded;
         offerRuntimes=offerNr||offerLight||offerStreamline||offerDlss||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
         if(promptKey=="")quality.RuntimePromptKey="";
     }
@@ -267,22 +267,18 @@ public sealed partial class Plugin : IDalamudPlugin
             }
             if(state.Combined||state.Enabled){
                 Detail(state.ScheduleStats);
-                if(state.SeparateHud){Detail(state.HudReport);Detail(state.UiSampleText);}
+                if(state.SeparateHud){Detail(state.HudReport);Detail(state.UiStatusText);Detail(state.UiSampleText);}
             }
             if(state.LayerStatus is {Length:>0} layers)Detail(layers);
+            if(state.ColorReport is {Length:>0} color)Detail(color);
         }
         if(fg is {} gen){
-            bool keep=quality.PreferFlip;
+            bool keep=gen.PendingSettings?.Flip??quality.PreferFlip;
             if(Switch("常驻 Flip",ref keep)){
                 outputDraft=null;
-                quality.DisableFlipForDiagnostics=!keep;
-                quality.PreferFlip=keep;
-                quality.UseAutomaticOutput=false;
-                quality.PreferGeneration=false;
-                quality.Save();
-                gen.RequestMode(keep?OutputMode.Flip:OutputMode.Native);
+                RequestOutput(gen,OutputSettings.Read(quality,keep?OutputMode.Flip:OutputMode.Native));
             }
-            if(ImGui.IsItemHovered())ImGui.SetTooltip("默认开启。关闭会停止当前补帧并恢复游戏原生输出，重载后保留选择。");
+            if(ImGui.IsItemHovered())ImGui.SetTooltip("关闭会停止补帧并恢复游戏原窗口输出，重载后保留选择。NVIDIA 滤镜兼容也可在补帧页设置。");
             ImGui.SameLine();
             ImGui.TextColored(Subtle,gen.Changing?"正在切换":gen.ExclusiveOutput?"独占全屏暂停":
                 gen.Paused?"后台暂停":gen.Combined||gen.Flip?"已启用":keep?"等待启动":"已关闭");
@@ -404,6 +400,14 @@ public sealed partial class Plugin : IDalamudPlugin
     private void DrawLibrary()
     {
         Section("运行库");
+        if(fg is {AdapterReady:true} adapter){
+            ImGui.TextWrapped(DeviceForPreset(adapter).RecommendedGeneration switch{
+                OutputMode.CudaFlip=>"本机预设推荐 DLSS + CUDA XeFG。安装 XeFG 兼容包会一并补齐所需的 DLSSG 组件。",
+                OutputMode.DlssFlip=>"本机预设推荐 DLSS + DLSSG，选择 NVIDIA Streamline 官方包。",
+                OutputMode.IntelFlip=>"本机预设推荐 XeSS + XeFG。补帧需安装 XeFG 和 XeLL。",
+                _=>"本机预设推荐 DLSS 超分，保留原帧。"
+            });
+        }
         if(changed)ImGui.TextColored(Warn,"DLSS 已更换，请完全退出并重启游戏。");
         var manager=fg?.Runtimes;
         if(!busy&&!cache.Busy&&manager?.Fsr.Busy!=true&&manager?.Intel.Busy!=true&&manager?.XeSr.Busy!=true){
@@ -433,6 +437,8 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         if((fg?.Rtx==true||saved!="")&&ImGui.CollapsingHeader("DLSS 下载、安装与恢复"))DrawDlssLibrary();
         if(fg is {AdapterReady:true,Rtx:true} gen){
+            if(!nrInstalling&&CheckNrFiles().State==NrInstaller.State.Repair)
+                ImGui.TextColored(Warn,"DLSS NR 需要修复，请展开下方选项。");
             if(expandNr){ImGui.SetNextItemOpen(true);expandNr=false;}
             if(ImGui.CollapsingHeader("DLSS NR · 神经渲染"))DrawNrDownload(gen);
         }
@@ -448,7 +454,7 @@ public sealed partial class Plugin : IDalamudPlugin
         if(all||fg.Runtimes.Fsr.Installed)fg.Runtimes.Fsr.Check();
         if(all||fg.Runtimes.XeSr.Installed)fg.Runtimes.XeSr.Check();
         if(!fg.Rtx&&(all||fg.Runtimes.Intel.Installed))fg.Runtimes.Intel.Check();
-        if(all)fg.CheckStreamline();
+        if(all){fg.CheckStreamline();refreshNr=true;}
     }
     private static void DrawStreamline(StreamlineInstaller sl,bool cuda=false){
         ImGui.TextWrapped(cuda?sl.CudaDescription:sl.Description);
@@ -594,6 +600,7 @@ public sealed partial class Plugin : IDalamudPlugin
         var cleanup=new Teardown(log.Warn);
         cleanup.Run(()=>pi.ActivePluginsChanged -= OnActivePluginsChanged);
         cleanup.Run(()=>framework.Update -= UpdateTrial);
+        cleanup.Run(StopNameplates);
         cleanup.Run(()=>pi.UiBuilder.Draw -= Draw);
         cleanup.Run(()=>pi.UiBuilder.OpenMainUi -= Toggle);
         cleanup.Run(()=>pi.UiBuilder.OpenConfigUi -= Toggle);

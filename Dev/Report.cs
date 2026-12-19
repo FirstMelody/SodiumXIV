@@ -124,17 +124,26 @@ public sealed partial class Plugin
         float mean=0,p95=0,p99=0;
         if(pacing!=null)n=pacing.History.Read(times,out mean,out p95,out p99);
         Array.Resize(ref times,n);
+        var outputWindow=fg?.ActiveMode switch{
+            null=>"未知", OutputMode.Fsr or OutputMode.Native=>"游戏原窗口",_=>"独立 Flip 窗口"
+        };
+        var xe=SavedXe;
+        string xeScale=xe.Mode==0?"跟随游戏":$"{xe.Ratio:P1} · 锁定 {xe.Locked}";
+        string? xeInput=fg?.SpatialGameInput==true?"补帧输入为游戏 FSR":
+            fg?.WaitingForXeScene==true?FrameGeneration.XeSceneWaitLabel:fg?.XeDimensions;
         var report=new StringBuilder()
             .AppendLine($"SodiumXIV {BuildVersion} · {DateTimeOffset.Now:O}")
             .AppendLine($"{Environment.OSVersion} · {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} · Dalamud {typeof(Dalamud.Plugin.IDalamudPluginInterface).Assembly.GetName().Version}")
             .AppendLine($"DLSS Hook {dlss?.HooksOk} · Present Hook {pacing?.HookOk} · {pacing?.WaitStatus}")
             .AppendLine($"原始帧样本 {n} · 平均 {mean:F2} ms · P95 {p95:F2} ms · P99 {p99:F2} ms")
             .AppendLine($"保存 {OutputSettings.SavedMode(quality)} · 请求 {fg?.SelectedMode} · 当前引擎 {fg?.ActiveMode} · 角色已入场 {fg?.InWorld} · GPose {inGPose} · 正在切换 {fg?.Changing} · 后台暂停 {fg?.Paused} · 独占全屏 {fg?.ExclusiveOutput}")
+            .AppendLine($"滤镜排查 · 原窗口输出设置 {!quality.PreferFlip} · 当前输出模式 {outputWindow} · 模块加载不代表滤镜已启用")
+            .AppendLine(fg?.ColorReport)
             .AppendLine($"ChillFrame {fg?.ExternalPacing} · Acrylic {fg?.AcrylicLoaded} · CleanWindow {cleanWindow.LoadedVersion?.ToString()??"未加载"} · 需更新 {cleanWindow.NeedsUpdate}")
             .AppendLine($"过载保护 {quality.BalanceFsrQueue} · 档位 {fg?.Relief} · 光照显存保护 {fg?.LightingMemory} · 临时仅原帧 {fg?.OriginalOnly} · 允许降分辨率 NR {quality.AllowNrRelief} / 动态 DLSS {quality.AllowDynamicRelief}")
             .AppendLine($"NR {nrRouted} · 配置 {nrProfile} · 独立版 {standalone!=null} · {standaloneError} {standalone?.Failure}")
             .AppendLine($"DLSS SR · {standalone?.SrLabel??srWait}")
-            .AppendLine($"XeSS · 模式 {SavedXe.Mode} · 比例 {SavedXe.Ratio:P1} · 锁定 {SavedXe.Locked} · CAS {SavedXe.Sharpness:P0} · {fg?.XeDimensions}")
+            .AppendLine($"XeSS · 模式 {xe.Mode} · 比例 {xeScale} · CAS {xe.Sharpness:P0} · {xeInput}")
             .AppendLine($"NR 工作尺寸 {snapshot.WorkW}×{snapshot.WorkH} · 目标 {snapshot.TargetW}×{snapshot.TargetH} · 交付 {snapshot.Delivered} · 跳过 {snapshot.Skipped} · 模型 {snapshot.ModelUs} us")
             .AppendLine($"{qualityInfo} · {fg?.DlssError} · {fg?.LatencyStats} · {pacing?.ReflexState}")
             .AppendLine($"{fg?.ComboHud} · {fg?.Rate} · {fg?.UiStatusText}")

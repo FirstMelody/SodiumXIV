@@ -55,7 +55,7 @@ struct IntelFG{
     decltype(&::xellDestroyContext) xellDestroyContext{};
 
     int init(std::wstring file,ID3D12Device* device,ID3D12CommandQueue* queue,IDXGIFactory4* factory,
-        HWND win,UINT w,UINT h,Microsoft::WRL::ComPtr<IDXGISwapChain4>& chain){
+        HWND win,UINT w,UINT h,Microsoft::WRL::ComPtr<IDXGISwapChain4>& chain,DXGI_FORMAT format=DXGI_FORMAT_R8G8B8A8_UNORM){
         if(requested>2&&(GetModuleHandleW(L"libxess_fg.dll")||GetModuleHandleW(L"libxell.dll"))){
             // The private pair may already be pinned by a previous session.
             if(!GetModuleHandleW(file.c_str()))return -2110;
@@ -95,7 +95,7 @@ struct IntelFG{
         int create=xellD3D12CreateContext(device,&latency);
         if(create!=XELL_RESULT_SUCCESS){fail(create,0,-2);return -2000+create;}
         INTEL_OK(xefgSwapChainSetLatencyReduction(handle,latency));
-        DXGI_SWAP_CHAIN_DESC1 d{};d.Width=w;d.Height=h;d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        DXGI_SWAP_CHAIN_DESC1 d{};d.Width=w;d.Height=h;d.Format=format;
         d.SampleDesc.Count=1;d.BufferCount=3;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
         d.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;d.Flags=DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
         xefg_swapchain_d3d12_init_params_t p{};p.maxInterpolatedFrames=1;

@@ -106,6 +106,99 @@ foreach($folder in 'FSR','XeSS','Streamline'){
     $hash=(Get-Content "$($emptyRoot.FullName)/$folder/bridge.sha256" -Raw).Trim()
     if((Get-FileHash "$($emptyRoot.FullName)/$folder/$hash.dll").Hash -ne $hash){throw 'Missing bridge'}
 }
+$uiTest=$ctor.Invoke(@($emptyRoot.FullName,[Action[string]]{param($line)}))
+try{
+    $prefUi=$type.GetProperty('UiDetect',$flags)
+    $acrylic=$type.GetField('AcrylicLoaded',$flags)
+    $layers=$type.GetField('hasReShade',$flags)
+    $beginUi=$type.GetMethod('BeginUiDetection',$flags)
+    $sentUi=$type.GetField('appliedUiDetect',$flags)
+    $acrylic.SetValue($uiTest,$true)
+    $layers.SetValue($uiTest,$true)
+    if($beginUi.Invoke($uiTest,@()) -ne 0){throw 'Auto forced compatibility without a bridge'}
+    $type.GetMethod('Load',$flags).Invoke($uiTest,@())
+    # saved choice, AcrylicXIV loaded, ReShade attached, expected frame mode
+    foreach($case in @(@(0,$true,$true,1),@(0,$false,$true,0),@(0,$true,$false,0),
+                       @(0,$true,$true,1),@(2,$true,$true,2),@(2,$false,$true,2),
+                       @(1,$false,$true,1),@(0,$true,$true,1),@(0,$false,$false,0))){
+        $prefUi.SetValue($uiTest,$case[0])
+        $acrylic.SetValue($uiTest,$case[1])
+        $layers.SetValue($uiTest,$case[2])
+        if($beginUi.Invoke($uiTest,@()) -ne $case[3] -or $sentUi.GetValue($uiTest) -ne $case[3] -or
+           $prefUi.GetValue($uiTest) -ne $case[0]){throw "Wrong AcrylicXIV detection $case"}
+    }
+    'PASS: AcrylicXIV auto detection, reload, missing layers and manual overrides'
+}finally{$uiTest.Dispose()}
+# #4. When the spatial pass is missing, both generation and a pending
+# Anti-Lag 2 activation depend on that input. Do not blame XeSS on menus,
+# on the DLSS channel, during initialization or after successful handoff.
+$spatialProbe=$ctor.Invoke(@($emptyRoot.FullName,[Action[string]]{param($line)}))
+try{
+    $waitingScene=$type.GetProperty('WaitingForXeScene',$flags)
+    $latencyLabel=$type.GetProperty('LatencyLabel',$flags)
+    $reportXe=$type.GetMethod('ReportXe',$flags)
+    $type.GetProperty('Radeon',$flags).SetValue($spatialProbe,$true)
+    foreach($key in 'InWorld','Combined','UseXe'){$type.GetField($key,$flags).SetValue($spatialProbe,$true)}
+    $type.GetField('currentChannel',$flags).SetValue($spatialProbe,[byte]1)
+    foreach($code in 1,2,4,3,0){
+        [void]$reportXe.Invoke($spatialProbe,@($code,[uint32]972,[uint32]1728,$true))
+        if($waitingScene.GetValue($spatialProbe) -ne ($code -eq 3) -or
+            ($latencyLabel.GetValue($spatialProbe) -match 'Anti-Lag 2.*等待场景输入') -ne ($code -eq 3)){
+            throw "Wrong spatial wait status for result $code"
+        }
+    }
+    [void]$reportXe.Invoke($spatialProbe,@(3,[uint32]972,[uint32]1728,$true))
+    $lastGame=$type.GetField('lastGameInput',$flags)
+    $gameInput=$type.GetProperty('SpatialGameInput',$flags)
+    $lastGame.SetValue($spatialProbe,[Environment]::TickCount64)
+    if(!$gameInput.GetValue($spatialProbe) -or $waitingScene.GetValue($spatialProbe) -or
+        $type.GetProperty('XeActive',$flags).GetValue($spatialProbe) -or $type.GetProperty('XeFrames',$flags).GetValue($spatialProbe) -ne 1){
+        throw 'Verified game FSR input counted as XeSS or still waiting for generation'
+    }
+    $lastGame.SetValue($spatialProbe,[long]([Environment]::TickCount64-1000))
+    if($gameInput.GetValue($spatialProbe) -or !$waitingScene.GetValue($spatialProbe)){throw 'Stale game input survived'}
+    $type.GetField('IntelActive',$flags).SetValue($spatialProbe,$true)
+    if($latencyLabel.GetValue($spatialProbe) -notmatch 'XeLL.*等待场景输入'){throw 'Intel generation reported AMD latency'}
+    $type.GetField('IntelActive',$flags).SetValue($spatialProbe,$false)
+    foreach($key in 'InWorld','Combined','UseXe','showing','Paused'){
+        $field=$type.GetField($key,$flags)
+        $previous=$field.GetValue($spatialProbe)
+        $field.SetValue($spatialProbe,!$previous)
+        if($waitingScene.GetValue($spatialProbe)){throw "Stale spatial wait with $key changed"}
+        $field.SetValue($spatialProbe,$previous)
+    }
+    $type.GetField('Flip',$flags).SetValue($spatialProbe,$true)
+    if($waitingScene.GetValue($spatialProbe)){throw 'Plain Flip should not wait for XeSS'}
+    $type.GetField('Flip',$flags).SetValue($spatialProbe,$false)
+    $type.GetProperty('LatencyResult',$flags).SetValue($spatialProbe,-2)
+    if($latencyLabel.GetValue($spatialProbe) -notmatch '不可用'){throw 'Masked Anti-Lag failure'}
+    $type.GetField('currentChannel',$flags).SetValue($spatialProbe,[byte]2)
+    if($waitingScene.GetValue($spatialProbe)){throw 'Stale spatial wait after switching to DLSS'}
+    'PASS: XeSS spatial input wait, Anti-Lag 2 status, focus and recovery'
+}finally{$spatialProbe.Dispose()}
+$plates=$ctor.Invoke(@($emptyRoot.FullName,[Action[string]]{param($line)}))
+try{
+    $supports=$type.GetProperty('CanSmoothPlates',$flags)
+    $type.GetField('DlssActive',$flags).SetValue($plates,$true)
+    $type.GetField('DlssXefg',$flags).SetValue($plates,$true)
+    if($supports.GetValue($plates)){throw 'Nameplates enabled without a bridge'}
+    $type.GetMethod('Load',$flags).Invoke($plates,@())
+    foreach($case in @(@('',$false,$true),@('10 位 SDR',$true,$true),@('HDR10',$true,$true),@('scRGB',$false,$false))){
+        $type.GetField('ColorLabel',$flags).SetValue($plates,$case[0])
+        $type.GetField('SawRgb10',$flags).SetValue($plates,$case[1])
+        if($supports.GetValue($plates) -ne $case[2]){throw "Wrong nameplate format gate $case"}
+    }
+    $type.GetField('DlssXefg',$flags).SetValue($plates,$false)
+    $type.GetField('ColorLabel',$flags).SetValue($plates,'')
+    if($supports.GetValue($plates)){throw 'Nameplates enabled on DLSSG'}
+    $type.GetField('plateCount',$flags).SetValue($plates,7)
+    $type.GetField('plateAt',$flags).SetValue($plates,[long]123)
+    $type.GetMethod('ResetUiSession',$flags).Invoke($plates,@())
+    if($type.GetField('plateCount',$flags).GetValue($plates) -or $type.GetField('plateAt',$flags).GetValue($plates)){
+        throw 'Stale nameplates survived an output reset'
+    }
+}finally{$plates.Dispose()}
+'PASS: plate bridge, CUDA SDR / HDR10 gating and snapshot reset'
 $managerType=$asm.GetType('FramePerfect.RuntimeManager',$true)
 $empty=$managerType.GetConstructors($flags)[0].Invoke(@($emptyRoot.FullName))
 $complete=$managerType.GetConstructors($flags)[0].Invoke(@([string]$fixture))
@@ -222,6 +315,7 @@ $type.GetMethod('ApplyPending',$flags).Invoke($dlssProbe,@())
 if(!$check.IsFaulted -or $type.GetProperty('SelectedMode',$flags).GetValue($dlssProbe).ToString() -ne 'FsrFlip'){throw 'DLSS trial disturbed active output'}
 if($type.GetProperty('ReserveLatency',$flags).GetValue($dlssProbe)){throw 'DLSS trial retained Reflex'}
 'PASS: DLSS trial rejects missing SDK and preserves active FSR and Reflex'
+& "$PSScriptRoot/TestPresets.ps1" -Assembly $asm -Generation $dlssProbe
 'PASS: bridge-only install, dependency detection, existing runtime reuse'
 if(!('SodiumTestHandler' -as [type])){
     Add-Type -TypeDefinition @"
@@ -648,6 +742,52 @@ try{
     $type.GetField('recoveryAttempts',$flags).SetValue($retryProbe,3)
     if($recovery.Invoke($retryProbe,@($pin,[long]71000))){throw 'Recovery retry storm'}
     if(!$recovery.Invoke($retryProbe,@($pin,[long]130000))){throw 'Recovery did not resume after cooldown'}
+    $colorName=$type.GetMethod('ColorName',$static)
+    foreach($case in @(@(28,0,'8 位 SDR'),@(24,0,'10 位 SDR'),@(24,12,'HDR10'),@(10,1,'scRGB'))){
+        if(!$colorName.Invoke($null,@([uint32]$case[0],[uint32]$case[1])).StartsWith($case[2])){throw "Invalid color label $case"}
+    }
+    # #5. Lightwarden reports the original RGBA8 descriptor to the game
+    # while presenting a 10-bit SDR buffer. Preserve both in the report.
+    $colorType=$type.GetNestedType('ColorInfo',[Reflection.BindingFlags]::NonPublic)
+    $info=[Activator]::CreateInstance($colorType)
+    $info.Reported=28;$info.Actual=24;$info.Width=1920;$info.Height=1080;$info.Samples=1
+    $recordColor=$type.GetMethod('RecordColor',$flags)
+    $recordColor.Invoke($retryProbe,@($info,0,0))
+    if($type.GetField('ColorReport',$flags).GetValue($retryProbe) -notmatch 'RGBA8.*RGB10A2.*1920×1080.*10 位 SDR' -or
+        !$type.GetField('SawRgb10',$flags).GetValue($retryProbe)){throw 'Lost actual RGB10 SDR format'}
+    $info.Actual=28
+    $recordColor.Invoke($retryProbe,@($info,0,0))
+    if($type.GetProperty('WideColor',$flags).GetValue($retryProbe) -or
+        $type.GetField('SawRgb10',$flags).GetValue($retryProbe)){throw 'Stale RGB10 state after returning to SDR8'}
+    $legacy=$type.GetMethod('LegacyColorError',$static)
+    foreach($case in @(@(28,1,0),@(24,1,-4107),@(10,1,-4107),@(28,4,-4101))){
+        if($legacy.Invoke($null,@([uint32]$case[0],[uint32]$case[1])) -ne $case[2]){throw "Legacy color gate $case"}
+    }
+    $type.GetField('Flip',$flags).SetValue($retryProbe,$true)
+    $type.GetMethod('StopColorOutput',$flags).Invoke($retryProbe,@(-4107))
+    if($recovery.Invoke($retryProbe,@($pin,[long]200000)) -or
+        $type.GetField('FlipStatus',$flags).GetValue($retryProbe) -notmatch '更新'){throw 'Legacy bridge retry or missing update instructions'}
+    $type.GetMethod('RequestMode',$flags).Invoke($retryProbe,@([Enum]::Parse($modes,'Flip'),$false))
+    if($type.GetField('flipBlocked',$flags).GetValue($retryProbe)){throw 'Manual retry blocked with legacy bridge'}
+    $type.GetField('pendingMode',$flags).SetValue($retryProbe,$null)
+    'PASS: Lightwarden RGB10 SDR, legacy bridge rejection and manual retry'
+    $type.GetField('Flip',$flags).SetValue($retryProbe,$true)
+    $type.GetMethod('StopColorOutput',$flags).Invoke($retryProbe,@(-4101))
+    if($recovery.Invoke($retryProbe,@($pin,[long]200000)) -or $type.GetField('Flip',$flags).GetValue($retryProbe) -or
+        $type.GetField('FlipStatus',$flags).GetValue($retryProbe) -notmatch '单采样'){
+        throw 'Unsupported color retried after cooldown or lost the reason'
+    }
+    $type.GetMethod('RequestMode',$flags).Invoke($retryProbe,@([Enum]::Parse($modes,'Flip'),$false))
+    if($type.GetField('flipBlocked',$flags).GetValue($retryProbe)){throw 'Explicit retry did not clear color failure'}
+    $type.GetField('pendingMode',$flags).SetValue($retryProbe,$null)
+    $pin.Rgb10=1
+    $draft=$panel.Invoke($null,@($pin,[Enum]::Parse($modes,'Flip')))
+    if($draft.Rgb10 -ne 1){throw 'SDR override not restored'}
+    $draft.Rgb10=2
+    $options.GetMethod('Write',$flags).Invoke($draft,@($pin))
+    if($pin.Rgb10 -ne 2){throw 'HDR10 override not saved'}
+    $pin.Rgb10=0
+    'PASS: HDR / SDR labels, persistent rejection and explicit output retry'
     $type.GetField('flipBlocked',$flags).SetValue($retryProbe,$true)
     if($recovery.Invoke($retryProbe,@($pin,[long]140000))){throw 'Crash guard ignored'}
 }finally{$retryProbe.Dispose()}
@@ -890,7 +1030,7 @@ try{
     $settings.LimitOriginal=$false
     Assert-FrameCap $true 0
     'PASS: adaptive target, raw cap, overlap, stall and startup'
-    foreach($fps in 60,120){
+    foreach($fps in 15,20,24,60,120){
         $pace.Invoke($limiter,@([float]0))
         $pace.Invoke($limiter,@([float]$fps))
         $watch=[Diagnostics.Stopwatch]::StartNew()

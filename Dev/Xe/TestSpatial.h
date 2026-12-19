@@ -1,0 +1,90 @@
+#pragma once
+// #4: the game reports a portrait 1080 x 1920 output, 90% depth and motion.
+// Feed deliberately different colours through the scene, upscale and final
+// passes. Only the red, low-resolution source may reach the XeSS history.
+static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx){
+    constexpr UINT W=1080,H=1920,w=972,h=1728;
+    wchar_t path[MAX_PATH];GetFullPathNameW(L"bin\\libxess.dll",MAX_PATH,path,nullptr);
+    D3D11_TEXTURE2D_DESC d{};d.Width=W;d.Height=H;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> output,mid,other,scene,z,v,read;
+    ComPtr<ID3D11RenderTargetView> outRtv,midRtv,sceneRtv,mv;
+    ComPtr<ID3D11ShaderResourceView> first,second,unrelated;
+    for(auto t:{&output,&mid,&other})HR(device->CreateTexture2D(&d,nullptr,t));
+    HR(device->CreateRenderTargetView(output.Get(),nullptr,&outRtv));
+    HR(device->CreateRenderTargetView(mid.Get(),nullptr,&midRtv));
+    HR(device->CreateShaderResourceView(mid.Get(),nullptr,&second));
+    HR(device->CreateShaderResourceView(other.Get(),nullptr,&unrelated));
+    auto sample=d;sample.Width=sample.Height=1;sample.Usage=D3D11_USAGE_STAGING;
+    sample.BindFlags=0;sample.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    HR(device->CreateTexture2D(&sample,nullptr,&read));
+    d.Width=w;d.Height=h;d.Format=DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    HR(device->CreateTexture2D(&d,nullptr,&scene));
+    D3D11_RENDER_TARGET_VIEW_DESC rd{};rd.Format=sample.Format;rd.ViewDimension=D3D11_RTV_DIMENSION_TEXTURE2D;
+    HR(device->CreateRenderTargetView(scene.Get(),&rd,&sceneRtv));
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};sd.Format=sample.Format;sd.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MipLevels=1;HR(device->CreateShaderResourceView(scene.Get(),&sd,&first));
+    d.Format=DXGI_FORMAT_R16G16_FLOAT;HR(device->CreateTexture2D(&d,nullptr,&v));
+    HR(device->CreateRenderTargetView(v.Get(),nullptr,&mv));
+    d.Format=DXGI_FORMAT_R24G8_TYPELESS;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+    HR(device->CreateTexture2D(&d,nullptr,&z));
+    const float red[]={.85f,.1f,.2f,1},green[]={0,1,0,1},zero[4]{};
+    ctx->ClearRenderTargetView(sceneRtv.Get(),red);ctx->ClearRenderTargetView(mv.Get(),zero);
+    ctx->ClearRenderTargetView(midRtv.Get(),green);ctx->ClearRenderTargetView(outRtv.Get(),green);
+    D3D11_VIEWPORT vp{0,0,float(W),float(H),0,1};ctx->RSSetViewports(1,&vp);
+    auto pixel=[&]()->UINT{
+        D3D11_BOX rect{W/2,H/2,0,W/2+1,H/2+1,1};
+        ctx->CopySubresourceRegion(read.Get(),0,0,0,0,output.Get(),0,&rect);
+        D3D11_MAPPED_SUBRESOURCE data{};
+        if(FAILED(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&data)))return 0;
+        auto value=*static_cast<UINT*>(data.pData);ctx->Unmap(read.Get(),0);return value;
+    };
+    auto bind=[&](ID3D11RenderTargetView* target,ID3D11ShaderResourceView* view,UINT slot=0){
+        ID3D11ShaderResourceView* empty[8]{};ctx->PSSetShaderResources(0,8,empty);
+        ctx->OMSetRenderTargets(1,&target,nullptr);ctx->PSSetShaderResources(slot,1,&view);
+    };
+    Session* s=nullptr;SpatialPass pass{};
+    auto apply=[&](){return replaceSpatialV3(&s,path,z.Get(),v.Get(),output.Get(),w,h,1,0,.24f,&pass);};
+    bind(midRtv.Get(),first.Get());observeSpatial(&pass,output.Get());
+    if(pass.target!=mid.Get()||pass.input!=first.Get())return 41;
+    if(apply()!=3)return 42; // wrong output target
+    bind(outRtv.Get(),unrelated.Get());
+    if(apply()!=5||s||pixel()!=0xff00ff00)return 43; // verified game image only
+    vp.Width--;ctx->RSSetViewports(1,&vp);
+    if(apply()!=3||s)return 44;
+    vp.Width++;ctx->RSSetViewports(1,&vp);
+    if(replaceSpatialV3(&s,path,z.Get(),v.Get(),output.Get(),w-1,h,1,0,0,&pass)!=3||s)return 45;
+    ComPtr<ID3D11Texture2D> multiDepth,multiMotion;
+    d.MipLevels=2;
+    HR(device->CreateTexture2D(&d,nullptr,&multiDepth));
+    d.Format=DXGI_FORMAT_R16G16_FLOAT;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+    HR(device->CreateTexture2D(&d,nullptr,&multiMotion));
+    if(replaceSpatialV3(&s,path,multiDepth.Get(),v.Get(),output.Get(),w,h,1,0,0,&pass)!=3||
+       replaceSpatialV3(&s,path,z.Get(),multiMotion.Get(),output.Get(),w,h,1,0,0,&pass)!=3||s)return 50;
+    bind(outRtv.Get(),first.Get(),2); // plausible size but not the preceding target
+    if(apply()!=5||s||pixel()!=0xff00ff00)return 51;
+    observeSpatial(&pass,nullptr);bind(outRtv.Get(),second.Get());
+    if(pass.target||pass.input||apply()!=5||s||pixel()!=0xff00ff00)return 46;
+    if(replaceSpatialV2(&s,path,z.Get(),v.Get(),output.Get(),w,h,1,0,0)!=3||s)return 47;
+    puts("PASS #4 unmatched source, output, viewport, frame reset and V2 fallback");
+    for(int mode=0;mode<4;mode++){
+        if(mode==0){bind(midRtv.Get(),first.Get());observeSpatial(&pass,output.Get());bind(outRtv.Get(),second.Get());}
+        if(mode==1){bind(sceneRtv.Get(),nullptr);observeSpatial(&pass,output.Get());bind(outRtv.Get(),first.Get(),5);}
+        if(mode==2)bind(outRtv.Get(),first.Get());
+        if(mode==3){bind(midRtv.Get(),first.Get());observeSpatial(&pass,output.Get());bind(outRtv.Get(),second.Get(),4);}
+        ctx->ClearRenderTargetView(outRtv.Get(),green);
+        auto start=GetTickCount64();
+        for(;;){
+            int rc=apply();if(!rc)break;
+            if(rc<0||rc>2||GetTickCount64()-start>20000){printf("spatial mode=%d rc=%d\n",mode,rc);return 48;}
+            Sleep(5);
+        }
+        auto color=pixel();
+        if((color&255)<150||((color>>8)&255)>80||s->prevW!=w||s->prevH!=h)return 49;
+        observeSpatial(&pass,nullptr);
+        printf("PASS #4 mode=%d %ux%u -> %ux%u scene readback=%08x\n",mode,w,h,W,H,color);
+    }
+    closeXe(s);Sleep(150);
+    return 0;
+}

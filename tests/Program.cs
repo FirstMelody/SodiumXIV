@@ -30,6 +30,17 @@ static void Check(bool ok,string reason)
     uint w=1920,h=1080;
     Check(!XeScale.SceneSize(1920,1080,1080,.5f,ref w,ref h),"no scaled backbuffer");
     Check(XeScale.SceneSize(1920,1080,720,.66f,ref w,ref h)&&w==1280&&h==720,"applied subrect");
+    w=1080;h=1920;
+    Check(XeScale.SceneSize(1080,1920,1920,.9f,ref w,ref h,972,1728,972,1728)&&w==972&&h==1728,
+        "XeSS #4 uses the matched depth and motion pair when RTM still reports the display");
+    w=2560;h=1440;
+    Check(XeScale.SceneSize(2560,1440,1108,1/1.3f,ref w,ref h,1969,1108,1969,1108)&&w==1969&&h==1108,
+        "XeSS prefers the actual width over independent aspect rounding");
+    w=1920;h=1080;
+    Check(!XeScale.SceneSize(1920,1080,1080,.9f,ref w,ref h,1728,972,1920,1080)&&
+          !XeScale.SceneSize(1920,1080,1080,.9f,ref w,ref h,960,972,960,972),"XeSS rejects mismatched scene metadata");
+    Check(XeScale.SceneSize(1920,1080,720,.9f,ref w,ref h,1728,972,1728,972)&&w==1280&&h==720,
+        "XeSS keeps the active dynamic subrect within a larger allocation");
     Console.WriteLine("PASS XeSS spatial presets, dynamic bounds, CAS, restore, ownership and scene dimensions");
 }
 {
@@ -489,7 +500,10 @@ try{
     Check(ModuleInventory.Identify("dxgi.dll","游戏目录","ReShade64.dll")=="ReShade"&&
         ModuleInventory.Identify("DXGI.dll","Windows","")=="系统组件"&&
         ModuleInventory.Identify("dxgi.dll","游戏目录","")=="可能的代理"&&
-        ModuleInventory.Identify("graphics-hook64.dll","其他","")=="叠加层/录制候选","module classification");
+        ModuleInventory.Identify("graphics-hook64.dll","其他","")=="叠加层/录制候选"&&
+        ModuleInventory.Identify("NvCamera.dll","其他","NVIDIA App")=="NVIDIA 摄影/滤镜候选"&&
+        ModuleInventory.Identify("nvspcap64.dll","Windows","NVIDIA App")=="NVIDIA 叠加层/录制候选"&&
+        ModuleInventory.Identify("nvapi64.dll","Windows","")=="图形运行库/驱动","module classification");
     var bridge=Directory.CreateDirectory(Path.Combine(root,"FSR")).FullName;
     string manifest=Path.Combine(bridge,"bridge.sha256");
     File.WriteAllText(manifest,"../other");

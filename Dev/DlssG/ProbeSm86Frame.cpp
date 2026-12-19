@@ -55,19 +55,7 @@ static LONG CALLBACK VectoredHandler(PEXCEPTION_POINTERS info) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-static void ForceForeground(HWND window) {
-    HWND foreground = GetForegroundWindow();
-    DWORD foregroundThread = foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
-    DWORD currentThread = GetCurrentThreadId();
-    if (foregroundThread && foregroundThread != currentThread)
-        AttachThreadInput(currentThread, foregroundThread, TRUE);
-    ShowWindow(window, SW_RESTORE);
-    BringWindowToTop(window);
-    SetForegroundWindow(window);
-    SetFocus(window);
-    if (foregroundThread && foregroundThread != currentThread)
-        AttachThreadInput(currentThread, foregroundThread, FALSE);
-}
+#include "ProbeFocus.h"
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) {

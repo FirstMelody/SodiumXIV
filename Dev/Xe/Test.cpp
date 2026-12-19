@@ -1,5 +1,6 @@
 #define XE_TEST
 #include "Xe.cpp"
+#include "TestSpatial.h"
 int main(int argc,char** argv){
     bool spatial=argc>1;
     bool presets=spatial&&!strcmp(argv[1],"presets");
@@ -16,6 +17,7 @@ int main(int argc,char** argv){
     }
     ComPtr<ID3D11Device> dev;ComPtr<ID3D11DeviceContext> ctx;
     HR(D3D11CreateDevice(adapter.Get(),adapter?D3D_DRIVER_TYPE_UNKNOWN:D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&dev,nullptr,&ctx));
+    if(spatial&&!strcmp(argv[1],"issue4"))return testSpatialInputs(dev.Get(),ctx.Get());
     D3D11_TEXTURE2D_DESC d{};d.Width=1920;d.Height=1080;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
     ComPtr<ID3D11Texture2D> c,z,v,o,read;
     d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;

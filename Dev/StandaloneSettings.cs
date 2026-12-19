@@ -37,7 +37,7 @@ public sealed partial class Plugin
         }
         if(standalone!=null || nrInstalling || dlss?.HooksOk!=true || fg is not {Rtx:true})return;
         var directory=Path.Combine(qualityDir,"SodiumNR");
-        if(!NrInstaller.Installed(directory))return;
+        if(!CheckNrFiles().Loadable)return;
         try
         {
             if(StandaloneBridge.StopState is {Length:>0} state){

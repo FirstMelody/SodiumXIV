@@ -8,7 +8,8 @@ struct Frame {
     ComPtr<ID3D11Texture2D> back,finalImage,before,after;
     void* runtime{};
     void* commands{};
-    bool pair{},captured{},overlay{},partial{};
+    bool began{},pair{},captured{},overlay{},partial{};
+    bool overlayOnly()const{return overlay&&!began&&!pair&&!partial&&runtime;}
     void copy(){
         if(back){context->CopyResource(finalImage.Get(),back.Get());captured=true;}
     }
@@ -19,7 +20,7 @@ inline void beginEffects(void* runtime,void* cmd,UINT64,UINT64){
     auto& s=current;
     if(!s.back){if(earlyEffects)earlyEffects(runtime);return;}
     if(s.runtime)return;
-    s.runtime=runtime;s.commands=cmd;
+    s.began=true;s.runtime=runtime;s.commands=cmd;
     if(s.before)s.context->CopyResource(s.before.Get(),s.back.Get());
 }
 // Effects rendered mid-frame (Shader Toggler "before UI" groups) arrive outside
@@ -28,7 +29,7 @@ inline void (*lateEffects)(void* runtime,UINT64 rtv)=nullptr;
 inline void finishEffects(void* runtime,void*,UINT64 rtv,UINT64){
     auto& s=current;
     if(!s.back){if(lateEffects)lateEffects(runtime,rtv);return;}
-    if(!s.after||s.runtime!=runtime)return;
+    if(!s.began||!s.after||s.runtime!=runtime)return;
     s.context->CopyResource(s.after.Get(),s.back.Get());
     s.pair=true;
 }
