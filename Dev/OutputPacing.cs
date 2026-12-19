@@ -11,6 +11,28 @@ internal sealed class VideoBudget
     internal int Level {get;private set;}
     internal bool Blocked {get;private set;}
     internal bool AvoidRebuild=>Blocked||hot>0||warm>=3;
+    // Lighting can run alone. Its earlier thresholds must never trip
+    // Streamline retirement or change the NR resolution.
+    internal int LightLevel {get;private set;}
+    private int lightWarm,lightCool;
+    private long lightSample;
+    internal void ObserveLighting(long now,ulong usage,ulong budget){
+        if(now-lightSample>2500)lightWarm=lightCool=0;
+        if(budget==0||usage==0){
+            lightWarm=lightCool=0;
+            if(now-lightSample>15000)LightLevel=0;
+            return;
+        }
+        lightSample=now;
+        double ratio=(double)usage/budget;
+        lightWarm=ratio>=.88&&budget-Math.Min(usage,budget)<=(1024UL<<20)?lightWarm+1:0;
+        if(ratio>=.97)LightLevel=2;
+        else if(lightWarm>=2)LightLevel=Math.Max(LightLevel,1);
+        // Freeing maps does not immediately prove that they will fit again.
+        lightCool=LightLevel>0&&ratio<.80?lightCool+1:0;
+        if(lightCool>=20){LightLevel--;lightCool=0;}
+    }
+
     internal uint Width(uint target)=>target<640?0:Level switch{1=>target*2/3,2=>target/2,_=>0};
     internal void Exhausted(long now){
         Level=2;
@@ -217,7 +239,8 @@ internal sealed class GpuReserve
 // only read published ceilings. No waits, GPU queries or allocations per frame.
 internal sealed class FrameBudget
 {
-    private int attempts,rejected,hot,cool,backoff;
+    private int attempts,rejected,hot,cool,backoff,slowSource,criticalSource;
+    internal bool SourceStarved=>slowSource>=2;
     private long start,until,probeAt,resumedAt,nextScale;
     private volatile float burst;
     internal volatile int Level;
@@ -245,7 +268,7 @@ internal sealed class FrameBudget
     }
 
     internal void Hold(){
-        hot=cool=attempts=rejected=0;
+        hot=cool=attempts=rejected=slowSource=criticalSource=0;
         start=0;
         sampling=false;
         ScaleRequested=false;
@@ -285,7 +308,8 @@ internal sealed class FrameBudget
     }
 
     internal void Observe(long now,long ms,bool eligible,long inputs,long real,long outputs,
-        int busy,int missed,int gpu,double reuseMs,bool canBypass=true,bool adaptiveAboveFloor=false){
+        int busy,int missed,int gpu,double reuseMs,bool canBypass=true,bool adaptiveAboveFloor=false,
+        double? producerWaitMs=null){
         if(Bypass)return;
         if(!eligible||ms is <800 or >1600||inputs<=0||real<=0||outputs<=real){
             Hold();
@@ -301,18 +325,28 @@ internal sealed class FrameBudget
             busy*5L>=inputs&&busy*5L>=missed*4L&&real*5<=inputs*4&&real*1000<ms*40&&
             outputs*2<=inputs*3&&reuseMs*inputs>=ms*.9;
         hot=deficit?Math.Min(7,hot+1):0;
-        if(hot==2)Level=Math.Max(Level,1);
-        if(hot==4)Level=2;
-        ScaleRequested=hot==5&&now>=nextScale;
+        // The producer can starve the worker without filling its queue.
+        // Other bridges only report reuse latency, so require higher load.
+        bool waiting=producerWaitMs is double wait
+            ? wait>=ms*.45&&gpu>=(SourceStarved?85:90)&&gpu<=100
+            : reuseMs*real>=ms*.8&&gpu is >=96 and <=100;
+        bool slow=waiting&&inputs*1000<ms*24&&real*1000<ms*24&&
+            missed==busy&&busy*3<=inputs&&reuseMs*real>=ms*.6;
+        slowSource=slow?Math.Min(7,slowSource+1):0;
+        criticalSource=slow&&inputs*1000<ms*15&&real*1000<ms*15?Math.Min(7,criticalSource+1):0;
+        int stress=Math.Max(hot,slowSource);
+        if(stress>=2)Level=Math.Max(Level,1);
+        if(stress>=4)Level=2;
+        ScaleRequested=stress==5&&now>=nextScale;
         if(ScaleRequested)nextScale=now+30000;
-        if(hot>=7&&canBypass){
+        if((hot>=7||criticalSource>=7)&&canBypass){
             backoff=resumedAt!=0&&now-resumedAt<30000?Math.Min(4,backoff+1):0;
             probeAt=now+(5000L<<backoff);
             Bypass=true;
             Hold();
             return;
         }
-        bool spare=missed<=inputs/50&&outputs*10>=inputs*17&&
+        bool spare=!slow&&missed<=inputs/50&&outputs*10>=inputs*17&&
             (gpu is >=0 and <88||real*1000>=ms*55&&gpu<95||real*1000>=ms*75);
         cool=spare&&Level>0?cool+1:0;
         if(cool>=10){Level--;cool=0;}

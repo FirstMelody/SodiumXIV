@@ -10,8 +10,12 @@ internal sealed class LightBudget
     internal int Target { get; private set; }=50;
     private int baseLevel,relief;
     internal int Level=>Math.Max(baseLevel,relief);
-    internal void Protect(int pressure,bool allowNative){
-        relief=Mode==Original&&!allowNative?0:pressure switch{1=>2,2=>4,_=>0};
+    internal bool MemoryLimited {get;private set;}
+    internal bool Relieved=>relief>baseLevel;
+    internal void Protect(int pressure,bool allowNative,int memory=0){
+        bool allowed=Mode!=Original||allowNative;
+        MemoryLimited=allowed&&memory>0;
+        relief=allowed?Math.Max(pressure,memory) switch{1=>2,2=>4,_=>0}:0;
     }
     internal float FrameMs { get; private set; }
     internal int Load { get; private set; }=-1;
@@ -50,6 +54,7 @@ internal sealed class LightBudget
         Target=Math.Clamp(target,30,90);
         baseLevel=Mode switch{Fast=>3,Original=>0,_=>1};
         relief=0;
+        MemoryLimited=false;
         Array.Clear(retryAt);
         Reset(now);
     }
@@ -69,7 +74,7 @@ internal sealed class LightBudget
         if(now<nextSample)return;
         nextSample=now+500;
         var (ms,load)=read();
-        if(!float.IsFinite(ms)||ms is <=0 or >150||load is <0 or >100){
+        if(!float.IsFinite(ms)||ms is <=0 or >500||load is <0 or >100){
             Reset(now);
             return;
         }
@@ -96,8 +101,9 @@ internal sealed class LightBudget
         settleUntil=now+(change>0?3000:2000);
     }
 
-    // Keep shadow texture allocation stable between all automated levels.
-    internal int Shadow(int v)=>baseLevel==0?v:Math.Min(v,2048);
+    // Only memory pressure may resize native maps. Transient GPU or queue
+    // relief must not rebuild shadow textures.
+    internal int Shadow(int v)=>baseLevel==0&&!MemoryLimited?v:Math.Min(v,2048);
     // Upstream orders 8 / 16 / 24 / 32 / 48 taps as 4 / 0 / 1 / 2 / 3.
     internal int ShadowSamples(int v)=>v==4||Level==4?4:Limit(v,2,2,1,0);
     internal int Characters(int v)=>Level==0?v:Math.Min(v<=0?int.MaxValue:v,Level switch{1=>6,2=>5,3=>3,_=>2});

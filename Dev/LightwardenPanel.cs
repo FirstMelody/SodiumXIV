@@ -33,7 +33,8 @@ public sealed partial class Plugin
         lastLightSequence=sequence;
         Span<float> samples=stackalloc float[256];
         int count=history.Read(samples,out var mean,out _);
-        return count>=6?(mean,load.Percent):(0,-1);
+        // A 1 s history at 4–5 FPS is still a useful sample.
+        return count>=3&&count*mean>=500?(mean,load.Percent):(0,-1);
     }
     private bool LightInstalled=>lwSetup.BuiltIn&&lwStatus is {Installed:true};
     private const string PanelResource="SodiumLightPanel.dll";
@@ -104,7 +105,7 @@ public sealed partial class Plugin
             }
             var create=panelAssembly.GetType("Lightwarden.Plugin",true)!.GetMethod("CreatePanel",BindingFlags.Static|BindingFlags.Public)!;
             object?[] args=[pi,(Action)OpenLighting,null,null,(Func<(float,int)>)LightPerformanceSample,shared,null,
-                (Action<string>)ReportLightBudget,(Func<int>)(()=>fg?.Relief??0)];
+                (Action<string>)ReportLightBudget,(Func<(int,int)>)(()=>fg is {} gen?(gen.Relief,gen.LightingMemory):default)];
             fullPanel=(IDisposable)create.Invoke(null,args)!;
             panelDraw=(Action<bool>)args[2]!;
             panelEnabled=(Func<bool>)args[3]!;

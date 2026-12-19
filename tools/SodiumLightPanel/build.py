@@ -144,7 +144,7 @@ for p in src.glob('*.cs'):
             if s.count(part)!=1: raise RuntimeError('Lightwarden shadow integration changed: '+part)
         s=s.replace(pose+'\n        '+reading,reading+'\n        ask = ask with { Lamps = sodiumBudget.PoseLamps(ask.Lamps, config.ShadowMapGposeLamps, vram ? vr.BudgetMb : 0, vram ? vr.UsageMb : 0) };')
         if pose in s: raise RuntimeError('GPose shadow cap not installed')
-        s=s.replace(fit,'ask, config.ShadowMapFit || sodiumBudget.InPose, vram ? vr.BudgetMb')
+        s=s.replace(fit,'ask, config.ShadowMapFit || sodiumBudget.InPose || sodiumBudget.MemoryLimited, vram ? vr.BudgetMb')
         s=s.replace(update,'try { UpdateShadowMaps(); ReportShadows(Environment.TickCount64); }')
         s=s.replace('profFlags: (config.GpuMeter ?', 'profFlags: ((config.GpuMeter || PanelTiming) ?')
         s=s.replace('PluginInterface.GetPluginConfig() as Configuration ?? MigrateFromDofBridge()','PanelRead()')

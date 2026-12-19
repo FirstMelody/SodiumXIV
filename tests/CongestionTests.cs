@@ -2,7 +2,52 @@ namespace FramePerfect;
 
 internal static class CongestionTests
 {
+    private static void CheckSlowSource(){
+        var budget=new FrameBudget();
+        long now=10000;
+        // 09:52:14–32, CUDA XeFG x2 + Lightwarden + OBS. The log stores
+        // rounded output rates and mean waits. Approximate totals using
+        // window length and completed originals respectively.
+        (int ms,int input,int real,int output,int busy,int gpu,double reuse,double wait)[] capture=[
+            (1002,9,9,18,0,97,97.34,828.3),(1384,8,8,17,0,10,72.86,522.8),
+            (1011,14,13,26,0,94,72.9,882.8),(1009,11,11,22,0,93,88.48,914.2),
+            (1004,12,13,26,0,96,83.85,1008.7),(1024,12,12,24,0,95,70.46,782),
+            (1092,11,10,21,0,22,86.44,843.7),(1229,8,7,14,1,80,158.12,764.9),
+            (1154,9,9,18,0,84,155.7,912.1),(1069,8,8,15,1,96,153.66,919.7),
+            (1128,11,8,12,2,97,119.88,338.1),(1061,7,7,14,0,97,152.87,909.3),
+            (1017,7,8,16,0,93,165.13,1020.6),(1190,6,5,10,0,94,188.75,853.1),
+            (1246,13,11,19,3,94,135.59,679.4),(1005,7,7,14,0,95,145.89,783.7),
+            (997,7,6,12,0,89,160.42,774),(1139,6,6,13,0,97,158.77,1015.3)];
+        for(int i=0;i<capture.Length;i++){
+            var w=capture[i];
+            budget.Observe(now+=w.ms,w.ms,true,w.input,w.real,w.output,w.busy,w.busy,w.gpu,w.reuse,producerWaitMs:w.wait);
+            int expected=i<3?0:i<5?1:2;
+            if(budget.Level!=expected||budget.Bypass!=(i==capture.Length-1))
+                throw new Exception($"lighting before bypass, sample {i}");
+        }
+        for(int i=0;i<15;i++)budget.ObservePlain(now+=1000,1000,true,18,0,96);
+        if(!budget.Bypass)throw new Exception("premature probe while GPU remains saturated");
+        for(int i=0;i<3;i++)budget.ObservePlain(now+=1000,1000,true,58,0,80);
+        if(budget.Bypass||budget.Level!=2)throw new Exception("restore output before lighting");
+        budget.Reset();
+        void Feed(int fps=8,int gpu=96,bool active=true,double? wait=850,int missed=0,bool aboveFloor=false,bool safe=true)=>
+            budget.Observe(now+=1000,1000,active,fps,fps,fps*2,0,missed,gpu,900.0/fps,safe,aboveFloor,wait);
+        for(int i=0;i<9;i++){
+            Feed();Feed(active:false);Feed(gpu:60);Feed(wait:12);Feed(missed:1);Feed(aboveFloor:true);Feed(30);
+        }
+        if(budget.Bypass||budget.Level!=0)throw new Exception("inactive, UI, CPU, brief or capped source");
+        for(int i=0;i<10;i++)Feed(15);
+        if(budget.Bypass||budget.Level!=2)throw new Exception("15 fps: lighting only");
+        for(int i=0;i<10;i++)Feed(safe:false);
+        if(budget.Bypass)throw new Exception("unsafe proxy transition");
+        budget.Reset();
+        for(int i=0;i<7;i++)Feed(wait:null);
+        if(!budget.Bypass)throw new Exception("reuse timing fallback without NV fences");
+        Console.WriteLine("PASS: slow producer replay, x2 bypass, probe, exclusions and non-NV timing");
+    }
+
     private static void CheckFrameBudget(){
+        CheckSlowSource();
         var budget=new FrameBudget();
         if(FrameBudget.ScaleHint(1440,864,864,864,720,1440)!=792||
             FrameBudget.ScaleHint(1440,864,864,864,844,1440)!=846||
@@ -190,6 +235,27 @@ internal static class CongestionTests
     }
 
     static void CheckVideoBudget(){
+        var lights=new VideoBudget();
+        long time=10000;
+        void Light(int used,int total=6500)=>lights.ObserveLighting(time+=1000,(ulong)used<<20,(ulong)total<<20);
+        Light(5800);
+        if(lights.LightLevel!=0)throw new Exception("brief memory rise");
+        Light(5900);
+        if(lights.LightLevel!=1)throw new Exception("missing early light budget");
+        Light(7200);
+        if(lights.LightLevel!=2||lights.Blocked||lights.Level!=0)throw new Exception("lighting-only 4K budget");
+        for(int i=0;i<30;i++)Light(5400);
+        if(lights.LightLevel!=2)throw new Exception("no memory headroom");
+        for(int i=0;i<20;i++)Light(4800);
+        if(lights.LightLevel!=1)throw new Exception("staged light recovery");
+        for(int i=0;i<20;i++)Light(4700);
+        if(lights.LightLevel!=0)throw new Exception("stale light ceiling");
+        Light(6400,6300);
+        Light(0,0);
+        if(lights.LightLevel!=2)throw new Exception("single missing memory sample");
+        for(int i=0;i<16;i++)Light(0,0);
+        if(lights.LightLevel!=0)throw new Exception("permanent limit after lost adapter");
+        Console.WriteLine("PASS: lighting VRAM guard without generation, hysteresis and lost adapter");
         var b=new VideoBudget();
         long now=100000;
         void Sample(int used,int budget=10000)=>b.Observe(now+=1000,(ulong)used,(ulong)budget);

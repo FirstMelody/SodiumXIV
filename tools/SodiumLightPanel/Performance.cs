@@ -9,7 +9,7 @@ public sealed partial class Plugin
 {
     private readonly LightBudget sodiumBudget=new();
     private Func<(float Ms,int Load)>? readPerformance;
-    private Func<int>? readRelief;
+    private Func<(int Load,int Memory)>? readRelief;
     private bool protectOriginal=true;
     private bool PanelTiming=>PanelRequest!=null&&window.IsOpen&&LwOn&&!SweepRunning;
     private string performanceError="";
@@ -78,7 +78,8 @@ public sealed partial class Plugin
         bool scene=sodiumBudget.Scene(state,now);
         if(readPerformance==null)return;
         bool active=LwOn&&scene&&!fadeHeld&&!SweepRunning;
-        sodiumBudget.Protect(active?readRelief?.Invoke()??0:0,protectOriginal);
+        var pressure=readRelief?.Invoke()??default;
+        sodiumBudget.Protect(active?pressure.Load:0,protectOriginal,pressure.Memory);
         sodiumBudget.Update(now,active,window.IsOpen,readPerformance);
         if(pose!=sodiumBudget.InPose){
             nextShadowRead=0;
@@ -113,6 +114,8 @@ public sealed partial class Plugin
                 ImGui.TextDisabled("当前 · "+BudgetNames[b.Level]);
             }
         }finally{ImGui.EndDisabled();}
+        if(b.MemoryLimited)ImGui.TextDisabled("显存保护 · "+BudgetNames[b.Level]);
+        else if(b.Mode!=LightBudget.Adaptive&&b.Relieved)ImGui.TextDisabled("过载保护 · "+BudgetNames[b.Level]);
         if(b.Sampling)ImGui.TextUnformatted($"原始帧率 {1000f/b.FrameMs:F0} FPS   {b.FrameMs:F1} ms   GPU {b.Load}%");
         else if(b.Mode==LightBudget.Adaptive)ImGui.TextDisabled("等待前台采样");
         if(performanceError.Length>0)ImGui.TextWrapped(performanceError);

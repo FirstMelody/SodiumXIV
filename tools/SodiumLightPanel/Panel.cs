@@ -13,7 +13,7 @@ public sealed partial class Plugin
     private volatile bool userOnly;
     private bool previousGpose,previousCutscene,previousHidden;
     public static IDisposable CreatePanel(IDalamudPluginInterface pi, Action request, out Action<bool> draw, out Func<bool> enabled,
-        Func<(float Ms,int Load)> sample, bool shared, out Action<bool> setUserOnly, Action<string> report, Func<int> relief)
+        Func<(float Ms,int Load)> sample, bool shared, out Action<bool> setUserOnly, Action<string> report, Func<(int Load,int Memory)> relief)
     {
         ExternalReShade=shared;
         bool existing=File.Exists(Path.Combine(pi.GetPluginConfigDirectory(),"Lightwarden","settings.json"));

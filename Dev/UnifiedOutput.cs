@@ -466,7 +466,8 @@ internal sealed unsafe partial class FrameGeneration
     internal GpuLoad? GpuMonitor;
     internal float QueueCap=>pressure.Cap;
     internal float GpuCap=>pressure.Gpu.Cap;
-    private float UpdateScheduleStats(int missed,int locked,out double? presentMs,out double workerMs){
+    private float UpdateScheduleStats(int missed,int locked,out double? presentMs,out double workerMs,out double? producerWaitMs){
+        producerWaitMs=DlssActive?0:null;
         presentMs=null;
         uint peak;
         ulong packed=readCadence(engine,&peak);
@@ -488,6 +489,8 @@ internal sealed unsafe partial class FrameGeneration
                     static string Mean(ulong packed)=>(packed&0xfffff)==0?"--":$"{(packed>>20)/(1000.0*(packed&0xfffff)):F3}";
                     ulong* waits=stackalloc ulong[2];
                     nvReadyTiming(engine,waits);
+                    // Total wall time spent on the producer fence in this window.
+                    producerWaitMs=(waits[0]>>20)/1000.0;
                     ready=$" · 输入等待 {Mean(waits[0])} ms · 复制等待 {Mean(waits[1])} ms";
                 }
                 ScheduleStats=$"{ScheduleLabel} · 入队至输入可复用 {latency} · Present {data[1]*scale:F2} ms · 等待 {data[2]*scale:F2} ms · SDK 围栏 {data[3]}/{data[0]}{ready}\n跳过 {missed} 帧 · 队列忙 {busySkips} · 锁竞争 {locked} · 缺少输入 {missing}";
@@ -986,7 +989,7 @@ internal sealed unsafe partial class FrameGeneration
                 bool guarded=SeparateHud&&ReportUiStatus();
                 int busy=busySkips;
                 int offered=submittedInputs+missed;
-                float service=UpdateScheduleStats(missed,locked,out double? presentMs,out double workerMs);
+                float service=UpdateScheduleStats(missed,locked,out double? presentMs,out double workerMs,out double? producerWaitMs);
                 if(frameCount!=0)ScheduleStats+=$" · Reflex 帧首 {earlyCount}/{frameCount}";
                 earlyCount=frameCount=0;
                 bool protect=balanceFsrQueue&&lastDisplay!=0&&InWorld&&!Paused&&submissions>completed;
@@ -1063,9 +1066,9 @@ internal sealed unsafe partial class FrameGeneration
                 }
                 int before=frameBudget.Level;
                 frameBudget.Observe(now,now-combinedSample,eligible&&protect&&!guarded&&slowSamples==0&&
-                    combinedSample>=requestedAt+1500,offered,completed,submissions,busy,missed,gpu,workerMs,CanBypass,adaptive&&factor>2);
+                    combinedSample>=requestedAt+1500,offered,completed,submissions,busy,missed,gpu,workerMs,CanBypass,adaptive&&factor>2,producerWaitMs);
                 RequestScaleStep=frameBudget.ScaleRequested;
-                if(before!=frameBudget.Level)log($"过载保护 · {before} → {frameBudget.Level} · GPU {gpu}% · 原帧 {completed}/{offered} · 忙 {busy} · 队列 {workerMs:F2} ms");
+                if(before!=frameBudget.Level||frameBudget.Bypass)log($"过载保护 · {(frameBudget.SourceStarved?"输入受限":frameBudget.Bypass?"仅原帧":"队列或恢复")} · {before} → {frameBudget.Level} · GPU {gpu}% · 原帧 {completed}/{offered} · 忙 {busy} · 队列 {workerMs:F2} ms");
                 if(frameBudget.Bypass){BudgetTransition(now);return;}
                 combinedSample=now;lastReal=info[0];lastGenerated=info[1];lastDisplay=info[2];
             }

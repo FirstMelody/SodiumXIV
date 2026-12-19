@@ -418,6 +418,7 @@ foreach($backend in 'FsrFlip','IntelFlip','DlssFlip','CudaFlip'){
 $world=$type.GetMethod("UpdateGameplay",$flags)
 $configure=$type.GetMethod('ConfigureGeneration',$flags)
 $step=$type.GetMethod('BudgetTransition',$flags)
+foreach($producerBound in $false,$true){
 foreach($backend in 'FsrFlip','IntelFlip','CudaFlip','DlssFlip'){
     $probe=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
     $active.SetValue($probe,$true)
@@ -432,7 +433,12 @@ foreach($backend in 'FsrFlip','IntelFlip','CudaFlip','DlssFlip'){
     $control=$type.GetField('frameBudget',$flags).GetValue($probe)
     $observe=$control.GetType().GetMethod('Observe',$flags)
     for($i=1;$i -le 7;$i++){
-        $observe.Invoke($control,@([long]($i*1000),[long]1000,$true,[long]20,[long]13,[long]26,7,7,99,[double]96,$canBypass.GetValue($probe),$false))
+        if($producerBound){
+            $wait=if($backend -in 'CudaFlip','DlssFlip'){[double]840}else{$null}
+            $observe.Invoke($control,@([long]($i*1000),[long]1000,$true,[long]8,[long]8,[long]16,0,0,98,[double]118,$canBypass.GetValue($probe),$false,$wait))
+        }else{
+            $observe.Invoke($control,@([long]($i*1000),[long]1000,$true,[long]20,[long]13,[long]26,7,7,99,[double]96,$canBypass.GetValue($probe),$false,$null))
+        }
     }
     $plainMode=$type.GetProperty('PlainFrames',$flags)
     $type.GetField('afterEval',$flags).SetValue($probe,$true)
@@ -452,7 +458,8 @@ foreach($backend in 'FsrFlip','IntelFlip','CudaFlip','DlssFlip'){
        $actualMode.GetValue($probe).ToString() -ne $backend){throw "Protection opt-out: $backend"}
     $probe.Dispose()
 }
-'PASS: adaptive bypass, fresh inputs, focus, manual opt-out and proxy restrictions'
+}
+'PASS: queue and producer bypass, fresh inputs, focus, manual opt-out and proxy restrictions'
 $track=$type.GetMethod('TrackDeficit',$flags)
 $behind=$type.GetProperty('GenerationBehind',$flags)
 $clock=[Environment]::TickCount64

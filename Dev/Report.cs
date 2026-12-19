@@ -16,7 +16,8 @@ public sealed partial class Plugin
 
     private readonly record struct Sample(long Time,int Count,float Mean,float P95,float P99,float Max,
         OutputMode Active,OutputMode Requested,bool InWorld,bool Paused,bool Behind,bool Nr,
-        float Limit,float QueueCap,float GpuCap,float Ratio,int Gpu,bool Board,bool GPose,int Relief,bool OriginalOnly);
+        float Limit,float QueueCap,float GpuCap,float Ratio,int Gpu,bool Board,bool GPose,int Relief,bool OriginalOnly,
+        int UsedMiB,int BudgetMiB,int LightMemory);
     private readonly Sample[] timeline=new Sample[30];
     private long nextSample,lastSequence;
     private int cursor;
@@ -34,9 +35,10 @@ public sealed partial class Plugin
         lastSequence=sequence;
         foreach(float ms in times[..count])max=Math.Max(max,ms);
         var gpu=gpuLoad.Peek(gen.AdapterLuid);
+        var memory=gen.RecentMemory(now);
         var sample=new Sample(now,count,mean,p95,p99,max,gen.ActiveMode,gen.SelectedMode,gen.InWorld,gen.Paused,
             gen.GenerationBehind,nrRouted,gen.Limiter.Current,gen.QueueCap,gen.GpuCap,gen.Limiter.SubmissionRatio,
-            gpu?.Percent??-1,gpu?.Board??false,inGPose,gen.Relief,gen.OriginalOnly);
+            gpu?.Percent??-1,gpu?.Board??false,inGPose,gen.Relief,gen.OriginalOnly,memory.Used,memory.Budget,gen.LightingMemory);
         lock(timeline){
             timeline[cursor]=sample;
             cursor=(cursor+1)%timeline.Length;
@@ -45,14 +47,14 @@ public sealed partial class Plugin
 
     private string RecentPerformance()
     {
-        var csv=new StringBuilder("age_ms,samples,original_fps,mean_ms,p95_ms,p99_ms,max_ms,active,requested,in_world,paused,behind,nr,limit_fps,queue_cap_fps,gpu_cap_fps,submission_ratio,gpu_percent,gpu_source,gpose,relief_level,fg_bypass\n");
+        var csv=new StringBuilder("age_ms,samples,original_fps,mean_ms,p95_ms,p99_ms,max_ms,active,requested,in_world,paused,behind,nr,limit_fps,queue_cap_fps,gpu_cap_fps,submission_ratio,gpu_percent,gpu_source,gpose,relief_level,fg_bypass,vram_used_mib,vram_budget_mib,lw_memory_level\n");
         lock(timeline){
             long now=Environment.TickCount64;
             for(int i=0;i<timeline.Length;i++){
                 var s=timeline[(cursor+i)%timeline.Length];
                 if(s.Time==0||now-s.Time>30000)continue;
                 string source=s.Gpu<0?"NA":s.Board?"NVML":"PDH";
-                csv.AppendLine(FormattableString.Invariant($"{now-s.Time},{s.Count},{(s.Mean>0?1000/s.Mean:0):F2},{s.Mean:F3},{s.P95:F3},{s.P99:F3},{s.Max:F3},{s.Active},{s.Requested},{s.InWorld},{s.Paused},{s.Behind},{s.Nr},{s.Limit:F2},{s.QueueCap:F2},{s.GpuCap:F2},{s.Ratio:F2},{s.Gpu},{source},{s.GPose},{s.Relief},{s.OriginalOnly}"));
+                csv.AppendLine(FormattableString.Invariant($"{now-s.Time},{s.Count},{(s.Mean>0?1000/s.Mean:0):F2},{s.Mean:F3},{s.P95:F3},{s.P99:F3},{s.Max:F3},{s.Active},{s.Requested},{s.InWorld},{s.Paused},{s.Behind},{s.Nr},{s.Limit:F2},{s.QueueCap:F2},{s.GpuCap:F2},{s.Ratio:F2},{s.Gpu},{source},{s.GPose},{s.Relief},{s.OriginalOnly},{s.UsedMiB},{s.BudgetMiB},{s.LightMemory}"));
             }
         }
         return csv.ToString();
@@ -129,7 +131,7 @@ public sealed partial class Plugin
             .AppendLine($"原始帧样本 {n} · 平均 {mean:F2} ms · P95 {p95:F2} ms · P99 {p99:F2} ms")
             .AppendLine($"保存 {OutputSettings.SavedMode(quality)} · 请求 {fg?.SelectedMode} · 当前引擎 {fg?.ActiveMode} · 角色已入场 {fg?.InWorld} · GPose {inGPose} · 正在切换 {fg?.Changing} · 后台暂停 {fg?.Paused} · 独占全屏 {fg?.ExclusiveOutput}")
             .AppendLine($"ChillFrame {fg?.ExternalPacing} · Acrylic {fg?.AcrylicLoaded} · CleanWindow {cleanWindow.LoadedVersion?.ToString()??"未加载"} · 需更新 {cleanWindow.NeedsUpdate}")
-            .AppendLine($"过载保护 {quality.BalanceFsrQueue} · 档位 {fg?.Relief} · 临时仅原帧 {fg?.OriginalOnly} · 允许降分辨率 NR {quality.AllowNrRelief} / 动态 DLSS {quality.AllowDynamicRelief}")
+            .AppendLine($"过载保护 {quality.BalanceFsrQueue} · 档位 {fg?.Relief} · 光照显存保护 {fg?.LightingMemory} · 临时仅原帧 {fg?.OriginalOnly} · 允许降分辨率 NR {quality.AllowNrRelief} / 动态 DLSS {quality.AllowDynamicRelief}")
             .AppendLine($"NR {nrRouted} · 配置 {nrProfile} · 独立版 {standalone!=null} · {standaloneError} {standalone?.Failure}")
             .AppendLine($"DLSS SR · {standalone?.SrLabel??srWait}")
             .AppendLine($"XeSS · 模式 {SavedXe.Mode} · 比例 {SavedXe.Ratio:P1} · 锁定 {SavedXe.Locked} · CAS {SavedXe.Sharpness:P0} · {fg?.XeDimensions}")
@@ -137,7 +139,7 @@ public sealed partial class Plugin
             .AppendLine($"{qualityInfo} · {fg?.DlssError} · {fg?.LatencyStats} · {pacing?.ReflexState}")
             .AppendLine($"{fg?.ComboHud} · {fg?.Rate} · {fg?.UiStatusText}")
             .AppendLine($"原帧上限 {fg?.Limiter.Current:F1} · 队列保护 {fg?.QueueCap:F1} · GPU 保护 {fg?.GpuCap:F1} · 提交倍率估计 {fg?.Limiter.SubmissionRatio:F2}")
-            .AppendLine("timeline.csv · age_ms 为导出前毫秒数，GPU -1 表示无近期读数，NVML 为整卡，PDH 为进程。上限 0 表示未限制。原帧与提交倍率不能代表实际显示帧率。")
+            .AppendLine("timeline.csv · age_ms 为导出前毫秒数，GPU 或显存 -1 表示无近期读数，NVML 为整卡，PDH 为进程。上限 0 表示未限制。原帧与提交倍率不能代表实际显示帧率。")
             .AppendLine(DiagnosticSummary());
         if(log.Failure is {} failure)report.AppendLine("日志写入失败 · "+failure);
         using(var process=Process.GetCurrentProcess())

@@ -14,6 +14,11 @@ internal sealed unsafe partial class FrameGeneration
     private StandaloneBridge? limitedBridge;
     internal uint BudgetWidth=>budgetWidth;
     internal bool BudgetHostMissing {get;private set;}
+    internal int LightingMemory=>budget.LightLevel;
+    internal (int Used,int Budget) RecentMemory(long now)=>
+        now-lastMemoryRead<=2000?memorySample:(-1,-1);
+    private (int Used,int Budget) memorySample=(-1,-1);
+    private long lastMemoryRead;
     internal bool BudgetBlocked=>budget.Blocked;
     internal bool MemoryPressure=>budget.Level>0||budget.AvoidRebuild;
     internal string BudgetStatus {get;private set;}="";
@@ -56,22 +61,30 @@ internal sealed unsafe partial class FrameGeneration
     }
 
     // Run at framework boundaries, never inside a DLSS callback or GPU wait.
-    internal void CheckBudget(StandaloneBridge? bridge,uint target,bool allowNrRelief,uint modelUs){
+    internal void CheckBudget(StandaloneBridge? bridge,uint target,bool allowNrRelief,uint modelUs,bool lighting){
         long now=Environment.TickCount64;
         if(now<nextBudget&&Volatile.Read(ref budgetFault)==0)return;
         if(!Monitor.TryEnter(gate))return;
         try{
-            if(!disposed)UpdateBudget(now,bridge,target,allowNrRelief,modelUs);
+            if(!disposed)UpdateBudget(now,bridge,target,allowNrRelief,modelUs,lighting);
         }finally{Monitor.Exit(gate);}
     }
-    private void UpdateBudget(long now,StandaloneBridge? bridge,uint target,bool allowNrRelief,uint modelUs){
+    private void UpdateBudget(long now,StandaloneBridge? bridge,uint target,bool allowNrRelief,uint modelUs,bool lighting){
         bool fault=Interlocked.Exchange(ref budgetFault,0)!=0;
         nextBudget=now+1000;
-        if(!fault&&bridge==null&&NrPresent==null&&limitedBridge==null&&!Combined&&!Enabled&&!Changing&&
-           !budget.Blocked&&budget.Level==0&&!DlssActive&&!IntelActive)return;
+        bool idle=!fault&&bridge==null&&NrPresent==null&&limitedBridge==null&&!Combined&&!Enabled&&!Changing&&
+           !budget.Blocked&&budget.Level==0&&!DlssActive&&!IntelActive;
+        if(idle&&!lighting&&budget.LightLevel==0)return;
         int before=budget.Level;
         bool blocked=budget.Blocked;
         var info=ReadBudget();
+        lastMemoryRead=now;
+        memorySample=info.Budget>0?((int)(info.CurrentUsage>>20),(int)(info.Budget>>20)):(-1,-1);
+        int previousLight=budget.LightLevel;
+        budget.ObserveLighting(now,info.CurrentUsage,info.Budget);
+        if(lighting&&previousLight!=budget.LightLevel)
+            log($"光照显存保护 · {previousLight} → {budget.LightLevel} · {info.CurrentUsage>>20}/{info.Budget>>20} MiB");
+        if(idle)return;
         budget.Observe(now,info.CurrentUsage,info.Budget,DlssActive);
         if(fault)budget.Exhausted(now);
         uint width=frameBudget.InferenceWidth(bridge==null?0:budget.Width(target),target,
