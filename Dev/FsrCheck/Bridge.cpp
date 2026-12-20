@@ -330,13 +330,15 @@ struct Engine {
     bool beginLayers(IDXGISwapChain* sc,bool plain,bool protect){
         auto& maskFx=compositor.maskFx;
         const bool maskReady=compositor.maskReady;
-        if(!hasLayers||!initialized||busy||(!plain&&!ready)||!sc||layers::current.back)return false;
+        if(!hasLayers||!initialized||busy||(!plain&&!ready)||!sc||layers::current.source)return false;
         ComPtr<ID3D11Texture2D> back;
         if(FAILED(sc->GetBuffer(0,IID_PPV_ARGS(&back))))return false;
         D3D11_TEXTURE2D_DESC d{};back->GetDesc(&d);
         if(d.Width!=W||d.Height!=H||!color.matches(d))return false;
         auto& s=layers::current;
-        s.context=ctx;s.back=back;s.finalImage=input[0].image;
+        s.id=layers::bufferId(back.Get(),true);
+        if(!s.id)return false;
+        s.context=ctx;s.source=sc;s.finalImage=input[0].image;
         if(!plain&&protect&&!gotScene&&maskReady){
             // The game HUD is already visible. XeFG needs only the final image
             // in this case. Skip all three full-size layer copies for this frame.
@@ -1182,6 +1184,10 @@ struct Engine {
         if(color.followSource&&color.sourceChanged(sc,GetTickCount64()))return fgcolor::changed;
         auto& s=layers::current;
         const bool staged=s.captured&&s.finalImage.Get()==input[0].image.Get();
+        ComPtr<ID3D11Texture2D> image;
+        if(s.source){
+            if(!staged||sc!=s.source.Get()||!s.acquire(image)){skipped=true;return 0;}
+        }else CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&image)));
         const bool sameRuntime=runtime&&runtime==s.runtime;
         // A muted SodiumLight still emits overlay and draw events, but never
         // starts a Present effect pass. A half-finished pass is NOT equivalent.
@@ -1191,10 +1197,6 @@ struct Engine {
             runtime=s.runtime;
             if(s.commands)commands=s.commands;
         }
-        if(s.back&&!staged){skipped=true;return 0;}
-        ComPtr<ID3D11Texture2D> image;
-        if(staged)image=s.back;
-        else CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&image)));
         D3D11_TEXTURE2D_DESC desc{};image->GetDesc(&desc);
         // ResizeBuffers can precede the owner thread's next geometry poll.
         if(desc.Width!=W||desc.Height!=H){skipped=true;return 0;}
@@ -1864,8 +1866,15 @@ API int beginLayers(Engine* e,IDXGISwapChain* sc,int flags){
 API int stageLayers(int operation){
     auto& s=layers::current;
     if(operation==2){s={};return 0;}
-    if(!s.back)return 0;
+    if(!s.source)return 0;
     if(operation==0)s.copy();
+    // A nonzero status routes through enqueue, which consumes the pending
+    // input and resets FG history on a skipped frame. It revalidates captured
+    // buffers itself; no second GetBuffer on the normal path.
+    else if(!s.captured){
+        ComPtr<ID3D11Texture2D> back;
+        if(!s.acquire(back))return -1;
+    }
     return s.overlay?(s.partial?4:s.pair?3:2):s.captured?1:0;
 }
 API int latencyError(Engine* e,UINT* id,int* stage){

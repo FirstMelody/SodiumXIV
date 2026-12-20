@@ -621,6 +621,7 @@ internal sealed unsafe partial class FrameGeneration
         try{
             int status=stageLayers(1);
             LayerStatus=status switch{
+                -1=>"ReShade · 后缓冲已更换或不可用，跳过本帧",
                 4 when ProtectInput&&protectCapture!=null=>"ReShade · 底图缺失，仅提交原始帧",
                 4 when DlssActive=>$"ReShade · {NvLabel} 缺少底图，仅提交原始帧",
                 4 when !IntelActive&&FsrUi==1=>"ReShade · 缺少底图，FSR FG 使用完整画面",

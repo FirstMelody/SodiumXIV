@@ -3,35 +3,62 @@
 // ReShade add-on ABI. Learn runtime and command list inside the scoped game Present.
 // The DX12 output, other threads and Present calls outside this scope are ignored.
 namespace layers {
+// Kernel::SwapChain::Present can call ResizeBuffers inside our layer scope.
+// Keep the chain, never a buffer or view. A texture-local tag also catches
+// same-size replacements even if the allocator reuses the old COM address.
+inline constexpr GUID bufferTag={0x5c77239d,0xe378,0x4cd1,{0x8c,0xa3,0x42,0x99,0xb6,0xfa,0xb1,0xd1}};
+inline UINT64 bufferId(ID3D11Texture2D* image,bool create=false){
+    UINT64 id=0;
+    UINT size=sizeof(id);
+    if(SUCCEEDED(image->GetPrivateData(bufferTag,&size,&id))&&size==sizeof(id)&&id)return id;
+    if(!create)return 0;
+    static std::atomic<UINT64> next{1};
+    id=next.fetch_add(1,std::memory_order_relaxed);
+    return SUCCEEDED(image->SetPrivateData(bufferTag,sizeof(id),&id))?id:0;
+}
 struct Frame {
     ComPtr<ID3D11DeviceContext> context;
-    ComPtr<ID3D11Texture2D> back,finalImage,before,after;
+    ComPtr<IDXGISwapChain> source;
+    UINT64 id{};
+    ComPtr<ID3D11Texture2D> finalImage,before,after;
     void* runtime{};
     void* commands{};
     bool began{},pair{},captured{},overlay{},partial{};
     bool overlayOnly()const{return overlay&&!began&&!pair&&!partial&&runtime;}
-    void copy(){
-        if(back){context->CopyResource(finalImage.Get(),back.Get());captured=true;}
+    bool acquire(ComPtr<ID3D11Texture2D>& back){
+        if(id&&SUCCEEDED(source->GetBuffer(0,IID_PPV_ARGS(&back)))&&bufferId(back.Get())==id)return true;
+        id=0;
+        captured=pair=overlay=false;
+        return false;
+    }
+    bool copyTo(ID3D11Texture2D* target){
+        ComPtr<ID3D11Texture2D> back;
+        if(!acquire(back))return false;
+        context->CopyResource(target,back.Get());
+        return true;
+    }
+    bool copy(){
+        captured=copyTo(finalImage.Get());
+        return captured;
     }
 };
 inline thread_local Frame current;
 inline void (*earlyEffects)(void* runtime)=nullptr;
 inline void beginEffects(void* runtime,void* cmd,UINT64,UINT64){
     auto& s=current;
-    if(!s.back){if(earlyEffects)earlyEffects(runtime);return;}
+    if(!s.source){if(earlyEffects)earlyEffects(runtime);return;}
     if(s.runtime)return;
     s.began=true;s.runtime=runtime;s.commands=cmd;
-    if(s.before)s.context->CopyResource(s.before.Get(),s.back.Get());
+    if(s.before)s.copyTo(s.before.Get());
 }
 // Effects rendered mid-frame (Shader Toggler "before UI" groups) arrive outside
 // the Present scope. The bridge refreshes its pre-HUD snapshot from that target.
 inline void (*lateEffects)(void* runtime,UINT64 rtv)=nullptr;
 inline void finishEffects(void* runtime,void*,UINT64 rtv,UINT64){
     auto& s=current;
-    if(!s.back){if(lateEffects)lateEffects(runtime,rtv);return;}
+    if(!s.source){if(lateEffects)lateEffects(runtime,rtv);return;}
     if(!s.began||!s.after||s.runtime!=runtime)return;
-    s.context->CopyResource(s.after.Get(),s.back.Get());
-    s.pair=true;
+    s.pair=s.copyTo(s.after.Get());
 }
 // Every draw on the game's context, for the native UI mask. cmd is reshade::api::command_list*.
 inline bool (*drawHook)(void* cmd,int indexed,UINT count,UINT instances,UINT first,INT offset,UINT firstInstance)=nullptr;
@@ -43,8 +70,8 @@ inline bool onDrawIndexedEvent(void* cmd,UINT count,UINT instances,UINT first,IN
 }
 inline void afterOverlay(void* runtime){
     auto& s=current;
-    if(!s.back||(s.runtime&&s.runtime!=runtime))return;
-    s.copy();
+    if(!s.source||(s.runtime&&s.runtime!=runtime))return;
+    if(!s.copy())return;
     s.runtime=runtime;
     s.overlay=true;
 }

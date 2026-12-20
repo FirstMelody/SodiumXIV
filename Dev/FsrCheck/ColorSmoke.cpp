@@ -1,5 +1,5 @@
 // Offline DX11 -> DX12 test. Run from the native build directory.
-// ColorSmoke [rgb10|pq|scrgb|sdr] [fsr|xe|cuda|dlss] [--foreground] [--plates|--plates-low|--issue3|--issue4|--issue4-padded|--issue5].
+// ColorSmoke [rgb10|pq|scrgb|sdr] [fsr|xe|cuda|dlss] [--foreground] [--plates|--plates-low|--issue3|--issue4|--issue4-padded|--issue5|--issue10].
 // Resolution scenarios: --uw1440, --uw2160, --5k, --8k, --8k-direct.
 // The desktop HDR setting is never changed.
 #include "Bridge.cpp"
@@ -56,6 +56,8 @@ int main(int argc,char** argv){
     if(issue3){w=2560;h=1600;}
     if(issue4){w=1080;h=1920;}
     if(issue5){w=1920;h=1080;}
+    const bool issue10=scenario=="--issue10";
+    if(issue10){w=3840;h=2160;}
     if(padded){w=2560;h=1440;}
     if(scenario=="--uw1440"){w=5120;h=1440;}
     if(scenario=="--uw2160"){w=5120;h=2160;}
@@ -68,7 +70,7 @@ int main(int argc,char** argv){
     d.BufferDesc.Width=w;d.BufferDesc.Height=h;d.SampleDesc.Count=1;d.BufferCount=2;
     d.BufferDesc.Format=fp16?DXGI_FORMAT_R16G16B16A16_FLOAT:ten?DXGI_FORMAT_R10G10B10A2_UNORM:DXGI_FORMAT_R8G8B8A8_UNORM;
     d.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;d.Windowed=TRUE;
-    if(issue5)d.Flags=DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+    if(issue5||issue10)d.Flags=DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
     const int cw=foreground?240:int(w),ch=foreground?135:int(h);
     d.OutputWindow=CreateWindowExW(foreground?0:WS_EX_NOACTIVATE,L"STATIC",L"Sodium color test",WS_POPUP,0,0,cw,ch,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     ComPtr<ID3D11Device> device;
@@ -199,6 +201,36 @@ int main(int argc,char** argv){
             return 12;
         }
         e.initialized=true;
+        if(issue10){
+            // Kernel::SwapChain::Present can resize between beginLayers and
+            // stageLayers(2), including when only the render scale changed.
+            target.Reset();
+            back.Reset();
+            for(int pass=0;pass<4;++pass){
+                const bool plain=pass<2;
+                e.ready=!plain;e.skipped=false;
+                if(!e.beginLayers(sc.Get(),plain,true))return 61;
+                if((pass&1)&&stageLayers(0)!=1)return 64;
+                const UINT nextW=pass==3?w/2:w;
+                auto hr=sc->ResizeBuffers(2,nextW,h,d.BufferDesc.Format,d.Flags);
+                printf("#10 pass=%d ResizeBuffers %ux%u hr=0x%08X\n",pass,nextW,h,unsigned(hr));
+                if(FAILED(hr)){stageLayers(2);return 62;}
+                // Include a silent resize after the last callback, a resize
+                // before any callback and a callback on the replacement.
+                if(pass>=2){
+                    layers::beginEffects(&e,nullptr,0,0);
+                    layers::finishEffects(&e,nullptr,0,0);
+                    layers::afterOverlay(&e);
+                }
+                int status=stageLayers(1);
+                if(status!=(pass==1?1:-1)||e.enqueue(sc.Get(),plain)!=0||e.busy||e.ready||!e.skipped)return 63;
+                stageLayers(2);
+                if(nextW!=w)CHECK(sc->ResizeBuffers(2,w,h,d.BufferDesc.Format,d.Flags));
+            }
+            CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&back)));
+            CHECK(device->CreateRenderTargetView(back.Get(),nullptr,&target));
+            puts("PASS: #10 in-scope resize discards stale Flip and FG layers");
+        }
 #ifdef SODIUM_DLSSG
         if(slow)nvOptions(&e,multiplier,0);
 #endif

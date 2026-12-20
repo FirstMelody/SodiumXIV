@@ -22,6 +22,7 @@ ColorSmoke.exe rgb10 fsr || exit /b 1
 ColorSmoke.exe sdr fsr --issue4 || exit /b 1
 .\ColorSmoke.exe sdr fsr --issue4-padded || exit /b 1
 ColorSmoke.exe rgb10 fsr --issue5 || exit /b 1
+ColorSmoke.exe sdr fsr --issue10 || exit /b 1
 ColorSmoke.exe scrgb fsr || exit /b 1
 :bridge
 cl %opts% /LD ..\..\FsrCheck\Bridge.cpp %mfg% /Fe:FpFg.dll %libs%
