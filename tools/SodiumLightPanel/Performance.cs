@@ -126,7 +126,7 @@ public sealed partial class Plugin
     private void DrawPerformanceTimes(){
         var source=bridge;
         if(!LwOn||SweepRunning){ImGui.TextDisabled("光照已暂停或正在运行开销测试");return;}
-        if(source==null||source.AddonStatus!=3||source.AddonMinor<61){ImGui.TextDisabled("等待兼容的光照渲染组件");return;}
+        if(source==null||source.AddonStatus==0||source.AddonMinor<61){ImGui.TextDisabled("等待兼容的光照渲染组件");return;}
         var flags=source.ProfStatus;
         if((flags&8)!=0){ImGui.TextDisabled("GPU 计时查询不可用");return;}
         float total=source.ProfTotal;
