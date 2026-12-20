@@ -19,6 +19,9 @@ internal sealed unsafe partial class FrameGeneration
     internal volatile bool SawRgb10,ScRgb;
     private bool ColorNeedsRestart=>engine!=0&&SawRgb10&&sessionRgb10!=rgb10Mode;
     private const int ColorChanged=-4102;
+    private const int OutputSizeMismatch=-4109;
+    private int resizeRetries;
+    private long resizeWindow;
     private const int LegacyBridgeMismatch=-4107;
     private bool pendingColorChange;
     private long colorWindow;
@@ -79,6 +82,9 @@ internal sealed unsafe partial class FrameGeneration
         -4104=>"XeFG 和兼容版 DLSSG 暂不支持 FP16 scRGB，请改用 HDR10 或 FSR FG",
         -4105=>"输出交换链的真实格式或尺寸不匹配，请检查其他画面插件",
         -4106=>"无法判断 10 位后缓冲的显示模式，请检查当前显示器后重试",
+        -4108=>"输出尺寸超出 Direct3D 纹理范围或原窗口尺寸小于 640×360",
+        OutputSizeMismatch=>"游戏输出分辨率与窗口客户区或深度纹理尺寸不匹配，请检查窗口设置",
+        -4110=>"当前显卡不支持补帧所需的 Direct3D 功能或输出纹理格式",
         LegacyBridgeMismatch=>"当前补帧桥仅支持 8 位 RGBA8，请更新 SodiumXIV 及其原生桥并重启游戏",
         _=>""
     };
@@ -95,6 +101,21 @@ internal sealed unsafe partial class FrameGeneration
         return true;
     }
     private void StopColorOutput(int code){
+        if(code==OutputSizeMismatch){
+            // During a resize the HWND and the swap chain can update in
+            // different frames. Preserve the requested mode, with a limit.
+            long now=Environment.TickCount64;
+            if(now-resizeWindow>=60000){resizeWindow=now;resizeRetries=0;}
+            if(!trialRequested&&pendingMode==null&&WantsFlip(ActiveMode)&&resizeRetries<3){
+                ++resizeRetries;
+                RestartWindowOutput(now);
+                Flip=false; // No session exists yet on the open failure path.
+            }else{
+                ComboFail(ColorError(code));
+                CloseCombined();
+            }
+            return;
+        }
         // Never re-open the same unsupported surface once per auto-recovery
         // window. An explicit request re-arms Flip without changing preferences.
         flipBlocked=true;

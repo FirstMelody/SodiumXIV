@@ -301,8 +301,14 @@ static bool singleOutput(ID3D11DeviceContext* ctx,ComPtr<ID3D11RenderTargetView>
         if(targets[i]){targets[i]->Release();single=false;}
     return single;
 }
+// Optional diagnostics. Store values only, never retain a view or expose a GPU address.
+struct SpatialStep {
+    const char* reason=nullptr;
+    UINT width=0,height=0,format=0;
+};
+static_assert(sizeof(SpatialStep)==24);
 static void observe(SpatialPass* pass,ID3D11Texture2D* back,SpatialPassV2* detail,
-                    ID3D11Texture2D* sceneDepth=nullptr){
+                    ID3D11Texture2D* sceneDepth=nullptr,SpatialStep* step=nullptr){
     if(detail){detail->viewport={};detail->format=DXGI_FORMAT_UNKNOWN;}
     if(!pass)return;
     if(pass->input)pass->input->Release();
@@ -313,25 +319,35 @@ static void observe(SpatialPass* pass,ID3D11Texture2D* back,SpatialPassV2* detai
     ComPtr<ID3D11DeviceContext> ctx;dev->GetImmediateContext(&ctx);
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11DepthStencilView> depth;
-    if(!singleOutput(ctx.Get(),rtv,depth)||!rtv)return;
+    auto reject=[&](const char* reason){if(step)step->reason=reason;};
+    if(!singleOutput(ctx.Get(),rtv,depth))return reject("multiple RTVs");
+    if(!rtv)return reject(depth?"depth only":"empty OM");
     if(depth){
         // A colour pass can leave the game's DSV bound. Never accept an
         // arbitrary depth attachment (e.g. a shadow or character preview).
-        if(!sceneDepth)return;
+        if(!sceneDepth)return reject("unexpected DSV");
         ComPtr<ID3D11Resource> bound;
         depth->GetResource(&bound);
-        if(bound.Get()!=sceneDepth)return;
+        if(bound.Get()!=sceneDepth)return reject("foreign DSV");
     }
     ComPtr<ID3D11Resource> resource;rtv->GetResource(&resource);
     ComPtr<ID3D11Texture2D> target;
-    if(resource.Get()==back||FAILED(resource.As(&target)))return;
+    if(resource.Get()==back)return reject("backbuffer");
+    if(FAILED(resource.As(&target)))return reject("not Texture2D");
     D3D11_TEXTURE2D_DESC d{},o{};target->GetDesc(&d);back->GetDesc(&o);
-    if(d.SampleDesc.Count!=1||d.ArraySize!=1||d.MipLevels!=1||!(d.BindFlags&D3D11_BIND_SHADER_RESOURCE))return;
+    if(step){step->width=d.Width;step->height=d.Height;step->format=d.Format;}
+    if(d.SampleDesc.Count!=1||d.ArraySize!=1||d.MipLevels!=1)return reject("samples/array/mips");
+    if(!(d.BindFlags&D3D11_BIND_SHADER_RESOURCE))return reject("no SRV flag");
     if(detail){
         D3D11_RENDER_TARGET_VIEW_DESC rd{};rtv->GetDesc(&rd);
         UINT count=1;ctx->RSGetViewports(&count,&detail->viewport);
         if(count==1&&rd.ViewDimension==D3D11_RTV_DIMENSION_TEXTURE2D&&!rd.Texture2D.MipSlice&&inputFormat(rd.Format))
             detail->format=rd.Format;
+        if(step){
+            step->format=rd.Format;
+            if(count!=1)step->reason="viewport count";
+            else if(detail->format==DXGI_FORMAT_UNKNOWN)step->reason="RTV format/view";
+        }
     }
     pass->target=target.Detach();
     if(d.Width!=o.Width||d.Height!=o.Height)return;
@@ -369,8 +385,9 @@ static bool smallView(const SpatialPassV2& pass,UINT w,UINT h){
 }
 // The optional unbind is allowed only AFTER the last auxiliary RTV was
 // verified. A subsequent output bind must still find an empty OM stage.
-API void observeSpatialV4(SpatialTrail* t,ID3D11Texture2D* back,ID3D11Texture2D* next,UINT w,UINT h,
-                          ID3D11Texture2D* sceneDepth,int resume){
+API void observeSpatialV5(SpatialTrail* t,ID3D11Texture2D* back,ID3D11Texture2D* next,UINT w,UINT h,
+                          ID3D11Texture2D* sceneDepth,int resume,SpatialStep* step){
+    if(step)*step={};
     if(!t)return;
     if(resume&&back&&!next&&!t->pending&&t->output==back&&t->scene.target&&
        t->hops&&sceneView(t->scene.viewport,w,h)&&smallView(t->prior,w,h)){
@@ -378,13 +395,24 @@ API void observeSpatialV4(SpatialTrail* t,ID3D11Texture2D* back,ID3D11Texture2D*
         ComPtr<ID3D11DeviceContext> ctx;dev->GetImmediateContext(&ctx);
         ComPtr<ID3D11RenderTargetView> rtv;
         ComPtr<ID3D11DepthStencilView> depth;
-        if(singleOutput(ctx.Get(),rtv,depth)&&!rtv&&!depth)return;
+        if(singleOutput(ctx.Get(),rtv,depth)&&!rtv&&!depth){
+            if(step)step->reason="resume";
+            return;
+        }
     }
-    observe(&t->prior,back,&t->prior,next&&!t->pending?sceneDepth:nullptr);
+    observe(&t->prior,back,&t->prior,next&&!t->pending?sceneDepth:nullptr,step);
     // Before the output bind, surface the observed viewport for diagnostics.
     t->current=t->prior.viewport;t->count=0;
     const bool linked=back&&t->output==back&&t->pending&&t->pending==t->prior.target&&smallView(t->prior,w,h)&&
         sceneView(t->scene.viewport,w,h);
+    if(step&&!step->reason){
+        if(resume)step->reason="resume rejected";
+        else if(t->pending){
+            step->reason=t->output!=back?"output changed":t->pending!=t->prior.target?"RTV mismatch":
+                !smallView(t->prior,w,h)?"aux viewport":!linked?"scene viewport changed":
+                next&&t->hops>=6?"hop limit":"linked";
+        }else step->reason=!next?"direct":sceneView(t->prior.viewport,w,h)?"scene":"not scene viewport";
+    }
     t->output=back;
     if(t->pending){t->pending->Release();t->pending=nullptr;}
     if(!linked||(next&&t->hops>=6)){
@@ -400,9 +428,14 @@ API void observeSpatialV4(SpatialTrail* t,ID3D11Texture2D* back,ID3D11Texture2D*
     observeSpatialV2(&t->prior,nullptr);
     if(!t->scene.target)return;
     if(next==back||next==t->scene.target){
+        if(step)step->reason="aliases scene/output";
         observeSpatialV2(&t->scene,nullptr);t->hops=0;return;
     }
     next->AddRef();t->pending=next;++t->hops;
+}
+API void observeSpatialV4(SpatialTrail* t,ID3D11Texture2D* back,ID3D11Texture2D* next,UINT w,UINT h,
+                          ID3D11Texture2D* sceneDepth,int resume){
+    observeSpatialV5(t,back,next,w,h,sceneDepth,resume,nullptr);
 }
 API void observeSpatialV3(SpatialTrail* t,ID3D11Texture2D* back,ID3D11Texture2D* next,UINT w,UINT h){
     observeSpatialV4(t,back,next,w,h,nullptr,0);
@@ -433,6 +466,8 @@ static const char* spatialRejection(ID3D11Device* dev,ID3D11Texture2D* depth,
     for(auto t:{depth,velocity}){ComPtr<ID3D11Device> gpu;t->GetDevice(&gpu);if(gpu.Get()!=dev)return "device";}
     return nullptr;
 }
+#include "Easu.h"
+
 // Called before the UI target bind. Only consume a render-sized scene,
 // never pass a game-upscaled backbuffer to XeSS as low-resolution colour.
 static int replaceScene(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,

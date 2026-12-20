@@ -31,6 +31,42 @@ internal sealed unsafe partial class FrameGeneration
         public uint Count;
     }
     private SpatialTrail spatialTrail;
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SpatialStep {
+        public nint Reason; // static ASCII in the loaded Xe bridge
+        public uint Width,Height,Format;
+    }
+    private delegate* unmanaged<SpatialTrail*,void*,void*,uint,uint,void*,int,SpatialStep*,void> observeSpatialV5;
+    // OnTarget runs BEFORE the bind. Retain only metadata for the tail of
+    // this frame and the last lost scene, never D3D references or addresses.
+    private readonly record struct SpatialEvent(int Index,string Bind,uint Width,uint Height,
+        SpatialStep Step,D3D11_VIEWPORT View,uint Before,uint After){
+        public override string ToString(){
+            string reason=Step.Reason==0?"":Marshal.PtrToStringAnsi(Step.Reason)??"";
+            string source=Step.Width==0?"":$"{Step.Width}×{Step.Height}/f{Step.Format} ";
+            string view=View.Width==0?"":$" vp={View.TopLeftX},{View.TopLeftY} {View.Width}×{View.Height}";
+            string dest=Width==0?Bind:$"{Bind} {Width}×{Height}";
+            return $"#{Index} {source}{reason}{view} → {dest} [{Before}→{After}]";
+        }
+    }
+    private readonly SpatialEvent[] spatialEvents=new SpatialEvent[12];
+    private int spatialEventCount;
+    private SpatialEvent lastLostScene;
+    private bool traceSpatial;
+    private void TraceSpatial(string bind,uint width,uint height,uint before,SpatialStep step,D3D11_VIEWPORT view,uint after){
+        int i=spatialEventCount++;
+        var item=new SpatialEvent(i+1,bind,width,height,step,view,before,after);
+        spatialEvents[i%spatialEvents.Length]=item;
+        if(before!=0&&after==0)lastLostScene=item;
+    }
+    private void LogSpatialEvents(){
+        if(spatialEventCount==0)return;
+        int start=Math.Max(0,spatialEventCount-spatialEvents.Length);
+        if(lastLostScene.Index>0&&lastLostScene.Index<=start)log($"XeSS 场景中断 · {lastLostScene}");
+        var lines=new List<string>(spatialEvents.Length);
+        for(int i=start;i<spatialEventCount;i++)lines.Add(spatialEvents[i%spatialEvents.Length].ToString());
+        log("XeSS 绑定顺序 · 绑定前目标 → 即将绑定 [追踪步数] · "+string.Join(" | ",lines));
+    }
     private delegate* unmanaged<SpatialTrail*,void*,void*,uint,uint,void*,int,void> observeSpatialV4;
     private bool spatialUnbound;
     private nint trailDepth,trailMotion; // identity only, never dereference
@@ -126,10 +162,11 @@ internal sealed unsafe partial class FrameGeneration
         catch{NativeLibrary.Free(xeModule);xeModule=0;throw;}
     }
     private void BindXe(){
+        BindEasu();
         adapterInfo=(delegate* unmanaged<void*,DXGI_ADAPTER_DESC*,int>)NativeLibrary.GetExport(xeModule,"adapterInfo");
         applyXe=(delegate* unmanaged<nint*,char*,void*,void*,void*,void*,uint,uint,float,float,float,float,int,int>)NativeLibrary.GetExport(xeModule,"applyXe");
         spatial=(delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,int>)NativeLibrary.GetExport(xeModule,"replaceSpatialV2");
-        spatialV6=null;observeSpatialV3=null;observeSpatialV4=null;
+        spatialV6=null;observeSpatialV3=null;observeSpatialV4=null;observeSpatialV5=null;
         spatialV5=null;
         if(NativeLibrary.TryGetExport(xeModule,"observeSpatial",out var observe)&&
            NativeLibrary.TryGetExport(xeModule,"replaceSpatialV3",out var replace)){
@@ -140,6 +177,8 @@ internal sealed unsafe partial class FrameGeneration
                    NativeLibrary.TryGetExport(xeModule,"replaceSpatialV6",out var tracked)){
                     if(NativeLibrary.TryGetExport(xeModule,"observeSpatialV4",out var withDepth))
                         observeSpatialV4=(delegate* unmanaged<SpatialTrail*,void*,void*,uint,uint,void*,int,void>)withDepth;
+                    if(observeSpatialV4!=null&&NativeLibrary.TryGetExport(xeModule,"observeSpatialV5",out var trace))
+                        observeSpatialV5=(delegate* unmanaged<SpatialTrail*,void*,void*,uint,uint,void*,int,SpatialStep*,void>)trace;
                     observeSpatialV3=(delegate* unmanaged<SpatialTrail*,void*,void*,uint,uint,void>)advance;
                     spatialV6=(delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,SpatialTrail*,SpatialProbe*,int,int>)tracked;
                 }
@@ -153,6 +192,7 @@ internal sealed unsafe partial class FrameGeneration
         closeXe=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(xeModule,"closeXe");
     }
     private void ReleaseXe(){
+        ReleaseEasu();
         if(xeSession!=0){closeXe(xeSession);xeSession=0;}
         xeCode=int.MinValue;lastXe=0;lastLoggedXe=0;seenSpatial=false;nextSpatialLog=0;
         Interlocked.Exchange(ref lastGameInput,0);
@@ -205,22 +245,23 @@ internal sealed unsafe partial class FrameGeneration
         if(disposed)return;
         if(Interlocked.Exchange(ref retryPending,0)!=0){
             // A UI request must not clear the path underneath an in-flight render callback.
-            xeUnavailable=false;
+            xeUnavailable=easuDisabled=false;
             nextAdapterProbe=0;nextRoute=0;
             hasAdapter=false;
             verifiedRuntime=null;
         }
-        // Unified output owns the foreground watchdog. A stale XeSS timestamp
-        // while the game is minimized must not cancel a running session.
-        if(xeUnavailable){
-            RestoreSpatialScale();
-            if(xeSession!=0)lock(gate)ReleaseXe();
-            return;
-        }
-        var dev=Device.Instance();
-        if(dev==null||dev->SwapChain==null||dev->SwapChain->DXGISwapChain==null)return;
-        var sc=dev->SwapChain->DXGISwapChain;
+        Device* easuDevice=null;
         try{
+            // Unified output owns the foreground watchdog. A stale XeSS timestamp
+            // while the game is minimized must not cancel a running session.
+            if(xeUnavailable){
+                RestoreSpatialScale();
+                if(xeSession!=0)lock(gate)ReleaseXe();
+                return;
+            }
+            var dev=Device.Instance();
+            if(dev==null||dev->SwapChain==null||dev->SwapChain->DXGISwapChain==null)return;
+            var sc=dev->SwapChain->DXGISwapChain;
             if(!hasAdapter||adapterSource!=(nint)sc){
                 if(Environment.TickCount64<nextAdapterProbe)return;
                 lock(gate){
@@ -313,14 +354,18 @@ internal sealed unsafe partial class FrameGeneration
             if(!UseXe){
                 XeStatus=currentChannel==2?"DLSS · RTX":RouteReason;
             }
+            // An RTX machine can still be using FSR if the DLSS hook is unavailable.
+            if(WantsEasu(want,currentChannel))easuDevice=dev;
         }catch(Exception e){XeError(e.Message);}
+        finally{UpdateEasu(easuDevice,Environment.TickCount64);}
     }
     internal void CancelAutomaticFg(){
         Interlocked.Exchange(ref autoConsumed,1);
     }
     internal void RetryXe()=>Interlocked.Exchange(ref retryPending,1);
-    private void ClearSpatialPass(string reason="中断"){
+    private void ClearSpatialPass(string reason="中断",uint width=0,uint height=0){
         if(!consecutiveSpatial)return;
+        if(traceSpatial)TraceSpatial(reason,width,height,spatialTrail.Hops,default,default,0);
         if(spatialTrail.Scene.Target!=0)trailBreak=reason;
         spatialUnbound=false;
         trailDepth=trailMotion=0;
@@ -331,19 +376,24 @@ internal sealed unsafe partial class FrameGeneration
         }
     }
     private void ResetScene(){
+        ResetEasu(false);
         ClearSpatialPass();
         if(!processed&&lastGameInput!=0){
             Interlocked.Exchange(ref lastGameInput,0);
             resetInput=true;
         }
         targetCount=0;scenePass=processed=false;
+        spatialEventCount=0;lastLostScene=default;
+        traceSpatial=UseXe&&observeSpatialV5!=null&&Environment.TickCount64>=nextSpatialLog;
         trailCandidates=trailMatches=trailWidth=trailHeight=0;
         candidateView=default;
         trailBreak="-";
     }
     private void LogSpatialMiss(uint w,uint h,int? rc,SpatialProbe probe,string route){
         long now=Environment.TickCount64;
-        if(now<nextSpatialLog)return;
+        // The cooldown may expire between ResetScene and the UI bind.
+        // Keep the log slot for the next complete frame in that case.
+        if(now<nextSpatialLog||(rc.HasValue&&observeSpatialV5!=null&&!traceSpatial))return;
         nextSpatialLog=now+10000;
         string reason=probe.Reason==0?"-":Marshal.PtrToStringAnsi(probe.Reason)!;
         static string Describe(void* resource){
@@ -365,10 +415,11 @@ internal sealed unsafe partial class FrameGeneration
                 details+=$" · 当前视口({spatialTrail.Count}) {cur.TopLeftX},{cur.TopLeftY} {cur.Width}×{cur.Height}"+
                     $" · 跨过 {spatialTrail.Hops} 次 · 场景 {Describe((void*)scene.Target)} · 视口 {scene.Viewport.TopLeftX},{scene.Viewport.TopLeftY} {scene.Viewport.Width}×{scene.Viewport.Height}"+
                     $" · 有效深度 {rt->DepthStencil->ActualWidth}×{rt->DepthStencil->ActualHeight} · 有效运动 {rt->Velocity->ActualWidth}×{rt->Velocity->ActualHeight}"+
-                    $" · 候选 {trailCandidates} 命中 {trailMatches} 尺寸 {trailWidth}×{trailHeight} · 候选前视口 {candidateView.TopLeftX},{candidateView.TopLeftY} {candidateView.Width}×{candidateView.Height} · 追踪 {trailBreak}";
+                    $" · 候选 {trailCandidates} 保留场景 {trailMatches} 次 尺寸 {trailWidth}×{trailHeight} · 候选前视口 {candidateView.TopLeftX},{candidateView.TopLeftY} {candidateView.Width}×{candidateView.Height} · 追踪 {trailBreak}";
             }
         }
-        log($"XeSS 空间通道 · {w}×{h} → {outWidth}×{outHeight} · rc={rc?.ToString()??"未调用"} · {reason} · PS={probe.Slot} · 连续={consecutiveSpatial} · {route}{details}");
+        log($"XeSS 空间通道 · {w}×{h} → {outWidth}×{outHeight} · rc={rc?.ToString()??"未调用"} · {reason} · PS={probe.Slot} · 连续={consecutiveSpatial} · EASU={easuResult} 调度 {easuDispatches} 尺寸命中 {easuGrids} · {route}{details}");
+        LogSpatialEvents();
     }
     private uint lastInputWidth,lastInputHeight,lastOutputWidth,lastOutputHeight;
     private bool ReportXe(int code,uint w,uint h,bool fromSpatial){
@@ -463,7 +514,8 @@ internal sealed unsafe partial class FrameGeneration
                 SpatialSize(manager,dev,cfg->GraphicsRezoScale,out width,out height,out var matched)&&matched;
             bool small=!output&&!unbind;
             if(!output&&(!active||small&&!XeScale.SmallPass(dev->Width,dev->Height,width,height,target->ActualWidth,target->ActualHeight))){
-                if(consecutiveSpatial)lock(gate)ClearSpatialPass(active?"非小目标":"尺寸或深度不符");
+                if(consecutiveSpatial)lock(gate)ClearSpatialPass(active?"非小目标":cmd->DepthBuffer!=null?"携带深度":"输入尺寸不符",
+                    unbind?0:target->ActualWidth,unbind?0:target->ActualHeight);
                 return;
             }
             lock(gate){
@@ -476,13 +528,19 @@ internal sealed unsafe partial class FrameGeneration
                     ClearSpatialPass("未配对解绑");return;
                 }
                 bool hadScene=spatialTrail.Scene.Target!=0;
+                uint before=spatialTrail.Hops;
+                SpatialStep step=default;
                 fixed(SpatialTrail* t=&spatialTrail){
                     var next=small?target->D3D11Texture2D:null;
-                    if(observeSpatialV4!=null)
+                    if(traceSpatial&&observeSpatialV5!=null)
+                        observeSpatialV5(t,back,next,width,height,active?manager->DepthStencil->D3D11Texture2D:null,spatialUnbound?1:0,&step);
+                    else if(observeSpatialV4!=null)
                         observeSpatialV4(t,back,next,width,height,active?manager->DepthStencil->D3D11Texture2D:null,spatialUnbound?1:0);
                     else if(observeSpatialV3!=null)observeSpatialV3(t,back,next,width,height);
                     else if(output)observeSpatial(&t->Prior,back);
                 }
+                if(traceSpatial)TraceSpatial(unbind?"解绑":output?"输出":"小目标",unbind?0:target->ActualWidth,
+                    unbind?0:target->ActualHeight,before,step,spatialTrail.Current,spatialTrail.Hops);
                 consecutiveSpatial=true;
                 spatialUnbound=unbind&&spatialTrail.Scene.Target!=0;
                 if(hadScene&&spatialTrail.Scene.Target==0)trailBreak="纹理或视口不符";
@@ -502,7 +560,7 @@ internal sealed unsafe partial class FrameGeneration
         }
         // An announced auxiliary target without a following colour bind
         // never proved a link to this backbuffer.
-        if(spatialTrail.Pending!=0)lock(gate)ClearSpatialPass();
+        if(spatialTrail.Pending!=0)lock(gate)ClearSpatialPass("提交前仍有待验证目标");
         if(!scenePass)return;
         lock(gate)try{
             if(disposed||!UseXe)return;
@@ -520,7 +578,8 @@ internal sealed unsafe partial class FrameGeneration
                 ReportXe(4,w,h,true);return;
             }
             if(spatialTrail.Scene.Target!=0&&(!paired||!SameSpatialInputs(rt,w,h)))ClearSpatialPass("提交时输入变化");
-            processed=true;
+            // Finish any in-flight snapshot before consuming it under gate.
+            lock(easuGate)processed=true;
             var reset=xeCode==3||lastGameInput!=0||Environment.TickCount64-lastXe>100?1:0;
             fixed(nint* sessionPtr=&xeSession)fixed(char* file=xePath)fixed(SpatialTrail* t=&spatialTrail){
                 var pass=&t->Prior;
@@ -533,7 +592,25 @@ internal sealed unsafe partial class FrameGeneration
                 SpatialProbe probe=new(){Slot=-1};
                 // Only the new bridge supports the display-sized metadata path.
                 if(observeSpatialV4==null)paired&=rt->DepthStencil->ActualWidth==w&&rt->DepthStencil->ActualHeight==h;
-                int rc=spatialV6!=null
+                int rc=3;
+                if(easuResult==1&&paired&&dev->RequestResolutionChange==0){
+                    rc=applyEasu(easuFrame,sessionPtr,file,depth,motion,target->D3D11Texture2D,
+                        w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness);
+                    if(rc<0){
+                        // A failed Xe session is sticky. Retire it before trying
+                        // the legacy source, and never retry EASU in a loop.
+                        easuDisabled=true;
+                        Volatile.Write(ref easuContext,0);
+                        if(xeSession!=0){closeXe(xeSession);xeSession=0;}
+                        log($"XeSS · EASU 提交失败 {rc}，继续空间追踪");
+                        rc=3;
+                    }
+                    if(rc==0&&!easuReported){
+                        log($"XeSS · EASU 放大前输入 {w}×{h} → {dev->Width}×{dev->Height}");
+                        easuReported=true;
+                    }
+                }
+                if(rc==3)rc=spatialV6!=null
                     ?spatialV6(sessionPtr,file,depth,motion,target->D3D11Texture2D,w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness,t,&probe,paired?1:0)
                     :spatialV5!=null
                     ?spatialV5(sessionPtr,file,depth,motion,target->D3D11Texture2D,w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness,pass,&probe,paired?1:0)

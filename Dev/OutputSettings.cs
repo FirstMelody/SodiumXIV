@@ -274,7 +274,7 @@ internal sealed unsafe partial class FrameGeneration
                 ?OutputMode.Fsr:OutputMode.Native;
         }
         verifyManualFlip=WantsFlip(mode);
-        if(verifyManualFlip){flipBlocked=false;colorRestarts=0;}
+        if(verifyManualFlip){flipBlocked=false;colorRestarts=resizeRetries=0;}
         DlssError="";
         LastRequest=mode;
         resizeAfter=0;

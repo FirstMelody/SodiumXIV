@@ -101,6 +101,7 @@ internal sealed unsafe partial class FrameGeneration
     }
 
     private void StopForMemory(){
+        bool plainFlip=ActiveMode==OutputMode.Flip;
         CancelAutomaticFg();
         if(pendingMode is {} wanted&&Generates(wanted)){
             pendingMode=null;
@@ -112,6 +113,11 @@ internal sealed unsafe partial class FrameGeneration
         if(session!=0||Combined)CloseCombined();
         if(Enabled)Set(false);
         LastRequest=OutputMode.Native;
-        ComboNote("显存余量不足，已暂停补帧");
+        if(plainFlip){
+            // Even the fallback chain failed. Don't retry it every minute.
+            Flip=false;
+            flipBlocked=true;
+            FlipNote("显存余量不足，已暂停 Flip，释放显存后可手动重试");
+        }else ComboNote("显存余量不足，已暂停补帧");
     }
 }

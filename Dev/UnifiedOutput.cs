@@ -901,7 +901,7 @@ internal sealed unsafe partial class FrameGeneration
                     ComboFail(hr switch{
                         unchecked((int)0x80070005)=>"请切回游戏窗口",
                         unchecked((int)0x887A0004)=>"当前交换链不支持联合输出，请检查显示模式",
-                        unchecked((int)0x80070057)=>"游戏分辨率需匹配窗口客户区，最高 3840×2160",
+                        unchecked((int)0x80070057)=>"输出参数无效，请检查游戏分辨率与窗口客户区是否一致",
                         _=>$"启动失败 0x{hr:X8}"
                     });
                     return;

@@ -1,7 +1,9 @@
 #pragma once
 #include "../obj/XeSS/inc/xess_fg/xefg_swapchain_d3d12.h"
 #include "../obj/XeSS/inc/xell/xell_d3d12.h"
-#define INTEL_OK(expr) do{int status_=(expr);if(status_<0)return -2000+status_;}while(0)
+#define INTEL_OK(expr) do{int status_=(expr); \
+    if(status_==XEFG_SWAPCHAIN_RESULT_ERROR_DEVICE_OUT_OF_MEMORY)return fgsize::outOfMemory; \
+    if(status_<0)return -2000+status_;}while(0)
 #ifdef SODIUM_XEMFG
 bool openXeMfg(HMODULE,HMODULE,const std::wstring&) noexcept;
 void closeXeMfg();
@@ -55,7 +57,7 @@ struct IntelFG{
     decltype(&::xellDestroyContext) xellDestroyContext{};
 
     int init(std::wstring file,ID3D12Device* device,ID3D12CommandQueue* queue,IDXGIFactory4* factory,
-        HWND win,UINT w,UINT h,Microsoft::WRL::ComPtr<IDXGISwapChain4>& chain,DXGI_FORMAT format=DXGI_FORMAT_R8G8B8A8_UNORM){
+        HWND win,UINT w,UINT h,Microsoft::WRL::ComPtr<IDXGISwapChain4>& chain,DXGI_FORMAT format,UINT64 remaining){
         if(requested>2&&(GetModuleHandleW(L"libxess_fg.dll")||GetModuleHandleW(L"libxell.dll"))){
             // The private pair may already be pinned by a previous session.
             if(!GetModuleHandleW(file.c_str()))return -2110;
@@ -108,6 +110,21 @@ struct IntelFG{
         }
         p.initFlags=XEFG_SWAPCHAIN_INIT_FLAG_INVERTED_DEPTH;
         p.uiMode=XEFG_SWAPCHAIN_UI_MODE_AUTO;
+        // Use the pre-allocation snapshot: input textures may already be
+        // allocated on the parallel worker by the time the SDK answers.
+        decltype(&::xefgSwapChainD3D12GetProperties) query{};
+        query=reinterpret_cast<decltype(query)>(GetProcAddress(fg,"xefgSwapChainD3D12GetProperties"));
+        if(query&&remaining!=UINT64_MAX){
+            xefg_swapchain_properties_t sizes{};
+            auto rc=query(handle,&p,w,h,format,&sizes);
+#ifdef SODIUM_SIZE_TEST
+            printf("XeFG properties=%d spare=%llu buffers=%llu textures=%llu constants=%llu\n",
+                int(rc),remaining,sizes.tempBufferHeapSize,sizes.tempTextureHeapSize,sizes.constantBufferSize);
+#endif
+            if(rc==XEFG_SWAPCHAIN_RESULT_ERROR_DEVICE_OUT_OF_MEMORY||
+               (rc==XEFG_SWAPCHAIN_RESULT_SUCCESS&&!fgsize::tempFits(remaining,sizes.tempBufferHeapSize,
+                   sizes.tempTextureHeapSize,sizes.constantBufferSize)))return fgsize::outOfMemory;
+        }
         INTEL_OK(xefgSwapChainD3D12InitFromSwapChainDesc(handle,win,&d,nullptr,queue,factory,&p));
         INTEL_OK(xefgSwapChainD3D12GetSwapChainPtr(handle,IID_PPV_ARGS(&chain)));
         if(port){

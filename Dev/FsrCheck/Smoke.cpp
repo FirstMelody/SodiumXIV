@@ -1,7 +1,9 @@
 #include "Bridge.cpp"
 int main(int argc,char** argv){
     const bool rgb10=argc>1&&std::string_view(argv[1])=="rgb10";
-    const UINT W=1920,H=1080;
+    const bool ultrawide=argc>1&&std::string_view(argv[1])=="--uw2160";
+    const UINT W=ultrawide?5120:1920,H=ultrawide?2160:1080;
+    printf("Testing standalone %ux%u\n",W,H);
     HWND window=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"Test",WS_POPUP,0,0,W,H,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     DXGI_SWAP_CHAIN_DESC d{};d.BufferDesc.Width=W;d.BufferDesc.Height=H;d.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.SampleDesc.Count=1;d.BufferCount=2;d.OutputWindow=window;d.Windowed=TRUE;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
     if(rgb10){d.BufferDesc.Format=DXGI_FORMAT_R10G10B10A2_UNORM;d.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;}

@@ -124,6 +124,33 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
         auto fallback=[&](){
             return !t.scene.target&&!t.pending&&replace()==5&&!s&&pixel()==0xff00ff00;
         };
+        // #4, 0.17.5. Three different breaks give identical final probes.
+        // Replay a second small bind after losing the first, just before output.
+        for(int mode=0;mode<3;mode++){
+            begin(.5f);intermediate();
+            if(!t.scene.target||t.pending!=fx[0].Get())return 91;
+            if(mode==0)ctx->OMSetRenderTargets(0,nullptr,nullptr);
+            if(mode==1)bind(outRtv.Get(),nullptr);
+            if(mode==2){
+                ID3D11RenderTargetView* two[]={rtv[0].Get(),rtv[1].Get()};
+                ctx->OMSetRenderTargets(2,two,nullptr);
+            }
+            SpatialStep step{};
+            observeSpatialV5(&t,output.Get(),fx[1].Get(),w,h,z.Get(),0,&step);
+            const char* reasons[]={"empty OM","backbuffer","multiple RTVs"};
+            if(!step.reason||strcmp(step.reason,reasons[mode])||t.current.Width||t.current.Height||
+               t.scene.target||t.pending||t.hops)return 92;
+            D3D11_VIEWPORT sub{.5f,.5f,float(w/4),float(h/4),0,1};
+            bind(rtv[1].Get(),nullptr);ctx->RSSetViewports(1,&sub);
+            SpatialStep last{};
+            observeSpatialV5(&t,output.Get(),nullptr,w,h,z.Get(),0,&last);
+            bind(outRtv.Get(),nullptr);ctx->RSSetViewports(1,&half);
+            if(!fallback()||probe.slot!=-1||!probe.reason||strcmp(probe.reason,"verified game frame")||
+               t.prior.target!=fx[1].Get()||t.prior.viewport.Width!=sub.Width||t.prior.viewport.Height!=sub.Height||
+               last.width!=W/4||last.height!=H/4||last.format!=10||!last.reason||strcmp(last.reason,"direct"))return 93;
+            printf("PASS #4 %ux%u: %s -> 0x0 -> %ux%u fmt=%u vp=%.0fx%.0f PS=-1 rc=5\n",
+                   w,h,step.reason,last.width,last.height,last.format,sub.Width,sub.Height);
+        }
         depthScene();intermediate();finish(half,w);
         if(!fallback())return 83; // legacy observer cannot verify the DSV
         depthScene();intermediate(0,false,other.Get());finish(half,w);
@@ -148,7 +175,13 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
                 if(mode==5)intermediate(1);
             }
             auto current=mode==1?render:(mode==2||mode==4)?vp:half;
-            if(mode>=8){unbind();resume(w);}else finish(current,w);
+            if(mode>=8){unbind();resume(w);}
+            else if(mode==5){
+                SpatialStep step{};
+                observeSpatialV5(&t,output.Get(),nullptr,w,h,z.Get(),0,&step);
+                if(!step.reason||strcmp(step.reason,"linked")||step.width!=W/4||step.height!=H/4)return 94;
+                bind(outRtv.Get(),nullptr);ctx->RSSetViewports(1,&current);
+            }else finish(current,w);
             if(mode==6)bind(outRtv.Get(),first.Get(),5);
             if(t.hops!=(mode==5?2:mode==3||mode==4?0:1))return 78;
             auto start=GetTickCount64();
@@ -166,6 +199,93 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
         }
         clear();
         if(t.scene.target||t.pending||t.prior.target||t.hops||t.output)return 81;
+        // Simulate late installation. The scene is a typeless display-sized
+        // allocation with a typed render subrect. No pre-UI PS input survives.
+        {
+            const char sourceText[]="RWTexture2D<float4> o:register(u0); [numthreads(64,1,1)] "
+                "void main(uint3 p:SV_DispatchThreadID){o[p.xy]=float4(0,1,0,1);}";
+            ComPtr<ID3DBlob> blob;
+            HR(D3DCompile(sourceText,sizeof(sourceText)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&blob,nullptr));
+            ComPtr<ID3D11ComputeShader> shader;
+            HR(device->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&shader));
+            auto uDesc=d;uDesc.Format=sample.Format;uDesc.Width=W;uDesc.Height=H;
+            uDesc.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
+            ComPtr<ID3D11Texture2D> dest;
+            ComPtr<ID3D11UnorderedAccessView> image;
+            HR(device->CreateTexture2D(&uDesc,nullptr,&dest));
+            HR(device->CreateUnorderedAccessView(dest.Get(),nullptr,&image));
+            EasuFrame* frame=nullptr;
+            auto prepare=[&]{
+                ctx->ClearState();
+                ctx->CSSetShader(shader.Get(),nullptr,0);
+                ctx->CSSetShaderResources(0,1,first.GetAddressOf());
+                ctx->CSSetUnorderedAccessViews(0,1,image.GetAddressOf(),nullptr);
+            };
+            auto take=[&](UINT width,UINT height){
+                return captureEasuV1(&frame,ctx,shader.Get(),(W+15)/16,(H+15)/16,1,output.Get(),z.Get(),v.Get(),width,height);
+            };
+            auto use=[&](UINT width){
+                return applyEasuV1(frame,&s,path,z.Get(),v.Get(),output.Get(),width,h,0,102,0);
+            };
+            prepare();
+            ctx->CSSetShader(nullptr,nullptr,0);
+            if(take(w,h)!=0||frame)return 95;
+            prepare();
+            if(take(W,H)>=0||frame)return 96;
+            ID3D11UnorderedAccessView* empty=nullptr;
+            ctx->CSSetUnorderedAccessViews(0,1,&empty,nullptr);
+            if(take(w,h)!=-4||frame)return 97;
+            prepare();
+            if(take(w,h)!=1||frame->format!=sample.Format)return 98;
+            if(captureEasuV1(&frame,ctx,shader.Get(),1,1,1,output.Get(),z.Get(),v.Get(),w,h)!=-2||use(w)!=3)return 99;
+            if(take(w,h)!=1||use(w-1)!=3||use(w)!=3)return 100;
+            if(take(w,h)!=1||applyEasuV1(frame,&s,path,z.Get(),other.Get(),output.Get(),w,h,0,102,0)!=3)return 101;
+            if(take(w,h)!=1||applyEasuV1(frame,&s,path,z.Get(),v.Get(),other.Get(),w,h,0,102,0)!=3)return 102;
+            if(take(w,h)!=1)return 103;
+            resetEasuV1(&frame,0);
+            if(!frame||use(w)!=3)return 104;
+            if(take(w,h)!=1||use(w)!=3)return 105; // no final RTV
+            if(take(W/2,H/2)!=1||frame->w!=W/2||frame->h!=H/2)return 106;
+            if(take(w,h)!=1||frame->w!=w||frame->h!=h)return 107;
+            // sRGB views must keep encoded LDR bytes across a typed copy.
+            for(auto pair:{std::pair{DXGI_FORMAT_R8G8B8A8_TYPELESS,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB},
+                           std::pair{DXGI_FORMAT_B8G8R8A8_TYPELESS,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB},
+                           std::pair{DXGI_FORMAT_B8G8R8X8_TYPELESS,DXGI_FORMAT_B8G8R8X8_UNORM_SRGB}}){
+                auto desc=uDesc;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;desc.Format=pair.first;
+                ComPtr<ID3D11Texture2D> tex,stage;
+                ComPtr<ID3D11ShaderResourceView> view;
+                HR(device->CreateTexture2D(&desc,nullptr,&tex));
+                auto srgb=sd;srgb.Format=pair.second;
+                HR(device->CreateShaderResourceView(tex.Get(),&srgb,&view));
+                D3D11_BOX single{0,0,0,1,1,1};UINT encoded=0xff4281ad;
+                ctx->UpdateSubresource(tex.Get(),0,&single,&encoded,4,0);
+                ctx->CSSetShaderResources(0,1,view.GetAddressOf());
+                if(take(w,h)!=1||frame->format!=easuFormat(pair.second)||!inputFormat(frame->format))return 111;
+                auto staging=sample;staging.Format=frame->format;
+                HR(device->CreateTexture2D(&staging,nullptr,&stage));
+                ctx->CopySubresourceRegion(stage.Get(),0,0,0,0,frame->image.Get(),0,&single);
+                D3D11_MAPPED_SUBRESOURCE data{};
+                HR(ctx->Map(stage.Get(),0,D3D11_MAP_READ,0,&data));
+                UINT value=*static_cast<UINT*>(data.pData);ctx->Unmap(stage.Get(),0);
+                if((value&0xffffff)!=(encoded&0xffffff))return 112;
+            }
+            puts("PASS #4 EASU sRGB RGBA/BGRA/BGRX encoded byte readback");
+            auto srgb=sd;srgb.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+            ComPtr<ID3D11ShaderResourceView> srgbScene;
+            HR(device->CreateShaderResourceView(scene.Get(),&srgb,&srgbScene));
+            ctx->CSSetShaderResources(0,1,srgbScene.GetAddressOf());
+            if(take(w,h)!=1||frame->format!=sample.Format)return 113;
+            ctx->ClearState();
+            ctx->ClearRenderTargetView(sceneRtv.Get(),blue);
+            ctx->ClearRenderTargetView(outRtv.Get(),green);
+            bind(outRtv.Get(),nullptr);
+            if(use(w)!=0||use(w)!=3)return 108;
+            auto result=pixel();
+            if((result&255)<150||((result>>8)&255)>80||((result>>16)&255)>100)return 109;
+            resetEasuV1(&frame,1);
+            if(frame)return 110;
+            printf("PASS #4 EASU %ux%u -> %ux%u identity, resize, stale input, single use, pixel=%08x\n",w,h,W,H,result);
+        }
         closeXe(s);Sleep(150);
         return 0;
     }

@@ -69,12 +69,13 @@ API HRESULT standaloneOpenColor(UnifiedRef** out,Engine** engine,ID3D11Texture2D
     if(!out||!engine||!depth||!path||*out||*engine)return E_INVALIDARG;
     try{
         D3D11_TEXTURE2D_DESC desc{};depth->GetDesc(&desc);
-        if(desc.Width<640||desc.Width>3840||desc.Height<360||desc.Height>2160)return E_INVALIDARG;
+        if(int rc=fgsize::validate(desc.Width,desc.Height,false))return rc;
         ComPtr<ID3D11Device> device;depth->GetDevice(&device);
         auto handle=std::make_unique<UnifiedRef>(std::make_shared<UnifiedSession>());
         if(source){
             DXGI_SWAP_CHAIN_DESC d{};
-            if(FAILED(source->GetDesc(&d))||d.BufferDesc.Width!=desc.Width||d.BufferDesc.Height!=desc.Height)return E_INVALIDARG;
+            if(FAILED(source->GetDesc(&d)))return E_INVALIDARG;
+            if(d.BufferDesc.Width!=desc.Width||d.BufferDesc.Height!=desc.Height)return fgsize::sizeMismatch;
             auto& s=**handle;
             auto hr=fgcolor::probe(source,d,s.e->color,s.e->display,info,rgb10);
             if(FAILED(hr))return hr;
@@ -112,7 +113,7 @@ API HRESULT unifiedOpenColor(UnifiedRef** out,Engine** engine,IDXGISwapChain* so
         if(!Borderless::active(s.owner,s.bounds)||GetWindowThreadProcessId(s.owner,nullptr)!=GetCurrentThreadId())return E_ACCESSDENIED;
         s.focus.stable(GetTickCount64());
         UINT w=s.bounds.right-s.bounds.left,h=s.bounds.bottom-s.bounds.top;
-        if(d.BufferDesc.Width!=w||d.BufferDesc.Height!=h||w>3840||h>2160)return E_INVALIDARG;
+        if(int rc=fgsize::window(w,h,d.BufferDesc.Width,d.BufferDesc.Height))return rc;
         ComPtr<ID3D11Device> dev;
         if(FAILED(source->GetDevice(IID_PPV_ARGS(&dev))))return E_NOINTERFACE;
         HRESULT hr=fgcolor::probe(source,d,s.e->color,s.e->display,info,rgb10);

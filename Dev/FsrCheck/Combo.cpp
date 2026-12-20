@@ -63,6 +63,25 @@ int main(int argc,char** argv){
         }
     }).detach();
     if(argc>1 && std::string_view(argv[1])=="focus"){
+        for(auto [w,h]:{std::pair{3840u,2160u},std::pair{5120u,1440u},std::pair{5120u,2160u},
+                        std::pair{5120u,2880u},std::pair{7680u,4320u}}){
+            if(fgsize::window(w,h,w,h)||fgsize::validate(w,h,false)||
+               fgsize::window(w,h,w-1,h)!=fgsize::sizeMismatch||
+               fgsize::window(w,h,w,h-1)!=fgsize::sizeMismatch)return 91;
+        }
+        static_assert(fgsize::validate(0,2160,true)==fgsize::invalidSize);
+        static_assert(fgsize::validate(640,360,false)==0&&fgsize::validate(639,360,false)==fgsize::invalidSize);
+        static_assert(fgsize::validate(16385,2160,true)&&fgsize::validate(5120,16385,false));
+        constexpr auto need=fgsize::minimumBytes(5120,2160,DXGI_FORMAT_R8G8B8A8_UNORM,2);
+        static_assert(need==5120ull*2160*56);
+        static_assert(fgsize::minimumBytes(5120,2160,DXGI_FORMAT_R10G10B10A2_UNORM,1)==5120ull*2160*40);
+        static_assert(fgsize::minimumBytes(16384,16384,DXGI_FORMAT_R16G16B16A16_FLOAT,3)==16384ull*16384*124);
+        static_assert(fgsize::fits(need,5,need+5)&&!fgsize::fits(need,6,need+5));
+        static_assert(fgsize::fits(need,5,0)&&!fgsize::fits(need,UINT64_MAX,need));
+        static_assert(fgsize::tempFits(100,40,50,10)&&!fgsize::tempFits(99,40,50,10));
+        static_assert(!fgsize::tempFits(1024,1,UINT64_MAX,0));
+        static_assert(fgsize::minimumBytes(5120,2160,DXGI_FORMAT_R8G8B8A8_UNORM,2,true)==5120ull*2160*68);
+        puts("PASS: ultrawide, 5K/8K, size mismatch, texture limits and memory budget");
         if(int rc=testPopupFocus(true))return rc;
         if(int rc=testPopupFocus(false))return rc;
         {

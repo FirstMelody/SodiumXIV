@@ -1,4 +1,5 @@
 #include "AdaptiveMultiplier.h"
+#include "OutputSize.h"
 #include <windows.h>
 #include "../FlipTest/Borderless.h"
 #include <d3d11_1.h>
@@ -408,6 +409,7 @@ struct Engine {
 #ifdef FPCN_COMBO_TEST
         auto startTime=steady_clock::now();
 #endif
+        if(int rc=fgsize::validate(width,height,unified))return rc;
         W=width;H=height;a=dev;
         ComPtr<ID3D11DeviceContext> immediate;
         a->GetImmediateContext(&immediate);
@@ -422,6 +424,9 @@ struct Engine {
         CHECK(a->CreateDeferredContext(0,&deferred));
         ComPtr<IDXGIDevice> dxDevice;CHECK(a.As(&dxDevice));
         ComPtr<IDXGIAdapter> adapter;CHECK(dxDevice->GetAdapter(&adapter));
+        const int slotCount=unified?(retainHistory()?3:2):1;
+        UINT64 remaining;
+        if(int rc=fgsize::preflight(a.Get(),adapter.Get(),W,H,color.format,slotCount,hasLayers,remaining))return rc;
         ComPtr<IDXGIFactory4> fac;CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&fac)));
         DXGI_ADAPTER_DESC gpu{};
         amdAdapter=SUCCEEDED(adapter->GetDesc(&gpu))&&gpu.VendorId==0x1002;
@@ -445,7 +450,6 @@ struct Engine {
         CHECK(b->CreateCommandQueue(&qd,IID_PPV_ARGS(&queue)));
         const DXGI_FORMAT formats[]={color.format,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R16G16_FLOAT,color.format,color.format,color.format};
         auto prepareInputs=[&]() -> int {
-            const int slotCount=unified?(retainHistory()?3:2):1;
             Surface* sets[]={input,work,historySlot};
             CHECK(b->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&fence)));
             ComPtr<ID3D11Device5> device5;CHECK(a.As(&device5));
@@ -525,7 +529,7 @@ struct Engine {
 #ifndef FPCN_COMBO_TEST
             if(!amdAdapter&&intel.requested>2){if(inputs.joinable())inputs.join();return -2112;}
 #endif
-            int rc=intel.init(path,b.Get(),queue.Get(),fac.Get(),window,W,H,chain,color.format);
+            int rc=intel.init(path,b.Get(),queue.Get(),fac.Get(),window,W,H,chain,color.format,remaining);
             if(inputs.joinable())inputs.join();
             return rc?rc:inputResult?inputResult:color.configure(chain.Get(),W,H,error);
         }
@@ -1518,6 +1522,8 @@ struct Engine {
             if(plainOutput){++displayCount;++realCount;phase=2;return 0;}
             xefg_swapchain_present_status_t s{};
             int result=intel.xefgSwapChainGetLastPresentStatus(intel.handle,&s);
+            if(result==XEFG_SWAPCHAIN_RESULT_ERROR_DEVICE_OUT_OF_MEMORY||
+                (result==0&&s.frameGenResult==XEFG_SWAPCHAIN_RESULT_ERROR_DEVICE_OUT_OF_MEMORY))return fgsize::outOfMemory;
             if(result<0)return -2000+result;
             previousPresents=result==0?s.framesPresented:0;
             if(result==0){
@@ -1751,7 +1757,10 @@ struct Engine {
             lease.api=nv;
         }
 #endif
-        try{rc=init(dev,path,width,height);}catch(...){rc=-__LINE__;}
+        try{rc=init(dev,path,width,height);}
+        catch(const std::bad_alloc&){rc=fgsize::outOfMemory;}
+        catch(...){rc=-__LINE__;}
+        if(rc&&error.load()==unsigned(E_OUTOFMEMORY))rc=fgsize::outOfMemory;
         if(rc){
             fault=rc;
             if(useNv){cleanup();phase=6;return;}
@@ -1881,7 +1890,7 @@ API int capture(Engine** ptr,const wchar_t* path,ID3D11Texture2D* z,ID3D11Textur
     try {
         if(!*ptr){
             D3D11_TEXTURE2D_DESC d{};z->GetDesc(&d);
-            if(d.Width<640||d.Width>3840||d.Height<360||d.Height>2160)return -__LINE__;
+            if(int rc=fgsize::validate(d.Width,d.Height,false))return rc;
             ComPtr<ID3D11Device> dev;z->GetDevice(&dev);
             *ptr=new Engine();
             auto e=*ptr;

@@ -1,5 +1,6 @@
 // Offline DX11 -> DX12 test. Run from the native build directory.
 // ColorSmoke [rgb10|pq|scrgb|sdr] [fsr|xe|cuda|dlss] [--foreground] [--plates|--plates-low|--issue3|--issue4|--issue4-padded|--issue5].
+// Resolution scenarios: --uw1440, --uw2160, --5k, --8k, --8k-direct.
 // The desktop HDR setting is never changed.
 #include "Bridge.cpp"
 #include <DirectXMath.h>
@@ -56,13 +57,20 @@ int main(int argc,char** argv){
     if(issue4){w=1080;h=1920;}
     if(issue5){w=1920;h=1080;}
     if(padded){w=2560;h=1440;}
+    if(scenario=="--uw1440"){w=5120;h=1440;}
+    if(scenario=="--uw2160"){w=5120;h=2160;}
+    if(scenario=="--5k"){w=5120;h=2880;}
+    const bool direct8k=scenario=="--8k-direct";
+    if(scenario=="--8k"||direct8k){w=7680;h=4320;}
+    printf("Testing %ux%u ",w,h);
     const UINT rw=padded?1969:issue4?972:slow?1522:w,rh=padded?1108:issue4?1728:slow?800:h;
     DXGI_SWAP_CHAIN_DESC d{};
     d.BufferDesc.Width=w;d.BufferDesc.Height=h;d.SampleDesc.Count=1;d.BufferCount=2;
     d.BufferDesc.Format=fp16?DXGI_FORMAT_R16G16B16A16_FLOAT:ten?DXGI_FORMAT_R10G10B10A2_UNORM:DXGI_FORMAT_R8G8B8A8_UNORM;
     d.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;d.Windowed=TRUE;
     if(issue5)d.Flags=DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
-    d.OutputWindow=CreateWindowExW(foreground?0:WS_EX_NOACTIVATE,L"STATIC",L"Sodium color test",WS_POPUP,0,0,240,135,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    const int cw=foreground?240:int(w),ch=foreground?135:int(h);
+    d.OutputWindow=CreateWindowExW(foreground?0:WS_EX_NOACTIVATE,L"STATIC",L"Sodium color test",WS_POPUP,0,0,cw,ch,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<IDXGISwapChain> sc;
@@ -106,6 +114,11 @@ int main(int argc,char** argv){
     ComPtr<ID3D11Texture2D> back,z,v,read,readMotion;
     CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&back)));
     D3D11_TEXTURE2D_DESC td{};back->GetDesc(&td);
+    if(!foreground){
+        RECT r{};
+        if(!GetClientRect(d.OutputWindow,&r))return 58;
+        if(int rc=fgsize::window(r.right,r.bottom,td.Width,td.Height))return rc;
+    }
     DXGI_OUTPUT_DESC1 testDisplay{};testDisplay.ColorSpace=mode=="pq"?fgcolor::pq:fgcolor::sdr;
     if(mode=="pq"){
         auto source=fgcolor::pq;
@@ -115,9 +128,9 @@ int main(int argc,char** argv){
     }else CHECK(e.color.select(td,&testDisplay));
     if(issue5&&(!e.color.wide()||e.color.hdr()||e.color.space!=fgcolor::sdr))return 43;
     td.MiscFlags=td.BindFlags=0;td.Usage=D3D11_USAGE_STAGING;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-    CHECK(device->CreateTexture2D(&td,nullptr,&read));
     auto motionSample=td;
     motionSample.Width=motionSample.Height=1;
+    CHECK(device->CreateTexture2D(&motionSample,nullptr,&read));
     motionSample.Format=DXGI_FORMAT_R16G16_FLOAT;
     CHECK(device->CreateTexture2D(&motionSample,nullptr,&readMotion));
     td.Usage=D3D11_USAGE_DEFAULT;td.CPUAccessFlags=0;
@@ -138,8 +151,8 @@ int main(int argc,char** argv){
     D3D11_DEPTH_STENCIL_VIEW_DESC ds{};ds.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;ds.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;
     CHECK(device->CreateDepthStencilView(z.Get(),&ds,&depth));
     ctx->ClearDepthStencilView(depth.Get(),D3D11_CLEAR_DEPTH,.5f,0);
-    e.unified=e.hasLayers=true;e.useIntel=backend=="xe";
-    e.window=makeComboWindow(d.OutputWindow,{0,0,240,135});
+    e.unified=true;e.hasLayers=!direct8k;e.useIntel=backend=="xe";
+    e.window=makeComboWindow(d.OutputWindow,{0,0,cw,ch});
     wchar_t path[MAX_PATH]{};
     GetFullPathNameW(e.useIntel?L"libxess_fg.dll":L"amd_fidelityfx_framegeneration_dx12.dll",MAX_PATH,path,nullptr);
 #ifdef SODIUM_DLSSG
@@ -258,7 +271,7 @@ int main(int argc,char** argv){
             }
             // Exercise both ways of reaching enqueue: a scoped ReShade image
             // and a direct GetBuffer, with and without frame generation.
-            bool direct=issue5&&(i==1||i==8||i==frames-1);
+            bool direct=direct8k||(issue5&&(i==1||i==8||i==frames-1));
             if(!direct&&!e.beginLayers(sc.Get(),plain,true))return 15;
             // Simulate a ReShade pass, then a late overlay. Values include
             // 10-bit low bits, a negative scRGB channel and a 320-nit highlight.
@@ -284,6 +297,7 @@ int main(int argc,char** argv){
             if(e.enqueue(sc.Get(),plain)!=1)return 16;
             stageLayers(2);
             if(!checkPixel(e.input[0].image.Get(),expected))return 17;
+            if(w>3840&&!moving&&!checkPixel(e.input[0].image.Get(),expected,w-1,h-1))return 58;
             if(!plain&&(!e.isolated||e.queuedPlain||!checkPixel(e.input[3].image.Get(),expected)))return 18;
             if(direct&&!plain&&!checkPixel(e.input[5].image.Get(),0))return 44;
             if(mixed&&!checkPixel(e.input[5].image.Get(),expected))return 30;
@@ -307,6 +321,11 @@ int main(int argc,char** argv){
                          !checkPixel(e.input[2].image.Get(),0,vx,vy,true))return 36;
             }
             if(int rc=e.generate()){printf("generate %d detail=%08x\n",rc,e.error.load());return 19;}
+            if(e.useIntel&&!plain&&w>3840){
+                xefg_swapchain_present_status_t status{};
+                if(e.intel.xefgSwapChainGetLastPresentStatus(e.intel.handle,&status)==0)
+                    printf("XeFG %d dt=%.1f reset=%d result=%d presents=%u\n",i,e.dt,e.reset,int(status.frameGenResult),status.framesPresented);
+            }
             e.rendering=false;
             CHECK(sc->Present(0,0));
             if(moving){elapsed+=e.dt;atTarget+=e.previousPresents==multiplier;}

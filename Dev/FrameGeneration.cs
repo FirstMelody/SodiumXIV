@@ -213,7 +213,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(rc==-3122)Interlocked.Exchange(ref budgetFault,1);
             else if(DlssActive&&(rc is -3104 or -3105))Fail(RecordSupportFailure(rc));
             else if(rc<0&&ColorError(rc) is {Length:>0} issue){
-                if(session!=0)flipBlocked=true;
+                if(session!=0&&rc!=OutputSizeMismatch)flipBlocked=true;
                 Fail($"{issue} · {ColorReport} · 0x{detail(engine):X8}");
             }
             else if(rc<0)Fail($"输入 {rc} / 0x{detail(engine):X8}");
@@ -316,6 +316,9 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         var cleanup=new Teardown(log);
         cleanup.Release(uiTail);
         cleanup.Release(Limiter);
+        Volatile.Write(ref easuContext,0);
+        if(easuHook!=null)cleanup.Run(easuHook.Disable);
+        easuCallbacks.Close(()=>cleanup.Release(easuHook));
         if(targetHook!=null)cleanup.Run(targetHook.Disable);
         targetCallbacks.Close(()=>cleanup.Release(targetHook));
         lock(gate){

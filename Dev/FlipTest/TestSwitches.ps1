@@ -1,7 +1,7 @@
 param([string]$Csv,[int]$GamePid,[UInt64]$Address,[string]$PackagePath="$PSScriptRoot/../bin/Release/SodiumXIV")
 $ErrorActionPreference='Stop'
 $lib=if($env:DALAMUD_LIB_PATH){$env:DALAMUD_LIB_PATH}else{Join-Path $env:APPDATA 'XIVLauncherCN\addon\Hooks\dev'}
-foreach($name in 'TerraFX.Interop.Windows','Dalamud.Bindings.ImGui','FFXIVClientStructs','Dalamud'){
+foreach($name in 'TerraFX.Interop.Windows','Dalamud.Bindings.ImGui','InteropGenerator.Runtime','FFXIVClientStructs','Dalamud'){
     [void][Reflection.Assembly]::LoadFrom("$lib\$name.dll")
 }
 $package=(Resolve-Path -LiteralPath $PackagePath).Path
@@ -110,16 +110,60 @@ $passType=$type.GetNestedType('SpatialPass',[Reflection.BindingFlags]::NonPublic
 if([Runtime.InteropServices.Marshal]::SizeOf([type]$passType) -ne 48){throw 'XeSS V5 pass layout mismatch'}
 $trailType=$type.GetNestedType('SpatialTrail',[Reflection.BindingFlags]::NonPublic)
 if([Runtime.InteropServices.Marshal]::SizeOf([type]$trailType) -ne 144){throw 'XeSS V6 trail layout mismatch'}
+$stepType=$type.GetNestedType('SpatialStep',[Reflection.BindingFlags]::NonPublic)
+if([Runtime.InteropServices.Marshal]::SizeOf([type]$stepType) -ne 24){throw 'XeSS step layout mismatch'}
 $xeHash=(Get-Content "$($emptyRoot.FullName)/XeSS/bridge.sha256" -Raw).Trim()
 $xeBridge=[Runtime.InteropServices.NativeLibrary]::Load("$($emptyRoot.FullName)/XeSS/$xeHash.dll")
 try{
-    foreach($symbol in 'observeSpatial','observeSpatialV2','replaceSpatialV2','replaceSpatialV3','replaceSpatialV4','replaceSpatialV5','observeSpatialV3','observeSpatialV4','replaceSpatialV6'){
+    foreach($symbol in 'observeSpatial','observeSpatialV2','replaceSpatialV2','replaceSpatialV3','replaceSpatialV4','replaceSpatialV5','observeSpatialV3','observeSpatialV4','observeSpatialV5','replaceSpatialV6','captureEasuV1','applyEasuV1','resetEasuV1'){
         [void][Runtime.InteropServices.NativeLibrary]::GetExport($xeBridge,$symbol)
     }
-    'PASS: XeSS V6 trail ABI and legacy bridge exports'
+    'PASS: XeSS EASU, V6 trail ABI and legacy bridge exports'
 }finally{[Runtime.InteropServices.NativeLibrary]::Free($xeBridge)}
-$uiTest=$ctor.Invoke(@($emptyRoot.FullName,[Action[string]]{param($line)}))
+$traceLines=[Collections.Generic.List[string]]::new()
+$uiTest=$ctor.Invoke(@($emptyRoot.FullName,[Action[string]]{param($line) $traceLines.Add($line)}))
 try{
+    # Include a lost scene older than the ring and verify that the next frame forgets it.
+    $trace=$type.GetMethod('TraceSpatial',$flags)
+    $dump=$type.GetMethod('LogSpatialEvents',$flags)
+    $step=[Activator]::CreateInstance($stepType)
+    $view=[Activator]::CreateInstance($trace.GetParameters()[5].ParameterType)
+    $reason=[Runtime.InteropServices.Marshal]::StringToHGlobalAnsi('empty OM')
+    try{
+        $step.Reason=$reason
+        $trace.Invoke($uiTest,@('aux',[uint32]960,[uint32]540,[uint32]3,$step,$view,[uint32]0))
+        $step.Reason=[IntPtr]::Zero
+        for($i=0;$i -lt 14;$i++){
+            $trace.Invoke($uiTest,@('aux',[uint32]960,[uint32]540,[uint32]0,$step,$view,[uint32]0))
+        }
+        $dump.Invoke($uiTest,@())
+        if($traceLines.Count -lt 2 -or $traceLines[-2] -notmatch '#1 empty OM' -or
+           $traceLines[-1] -notmatch '#15 ' -or $traceLines[-1] -match '#3 '){throw 'XeSS trace lost or unordered'}
+        $type.GetMethod('ResetScene',$flags).Invoke($uiTest,@())
+        $traceLines.Clear()
+        $dump.Invoke($uiTest,@())
+        if($traceLines.Count){throw 'XeSS stale trace after frame boundary'}
+        'PASS: XeSS spatial break, bounded history and frame reset'
+    }finally{[Runtime.InteropServices.Marshal]::FreeHGlobal($reason)}
+    $wantEasu=$type.GetMethod('WantsEasu',$static)
+    foreach($manual in $true,$false){foreach($rtx in $true,$false){foreach($channel in 1,2){
+        $want=$choose.Invoke($null,@($manual,$rtx))
+        if($wantEasu.Invoke($null,@($want,[byte]$channel)) -ne (($manual -or !$rtx) -and $channel -eq 1)){throw 'Wrong EASU channel'}
+    }}}
+    $grid=$type.GetMethod('EasuGrid',$static)
+    foreach($n in 239,240,241){
+        if($grid.Invoke($null,@([uint32]$n,[uint32]135,[uint32]1,[uint32]3839,[uint32]2160)) -ne ($n -eq 240)){throw 'EASU dispatch grid mismatch'}
+    }
+    $delay=$type.GetMethod('EasuRetryDelay',$static)
+    if(((1..6|ForEach-Object {$delay.Invoke($null,@([int]$_))}) -join ',') -ne '500,1000,2000,4000,0,0'){throw 'EASU retry not bounded'}
+    $misses=$type.GetField('easuMisses',$flags)
+    $misses.SetValue($uiTest,2)
+    $type.GetField('xeUnavailable',$flags).SetValue($uiTest,$true)
+    $xeTick=$type.GetMethod('UpdateXe',$flags)
+    $xeTick.Invoke($uiTest,@($false,$false,$type.GetField('spatialOptions',$flags).GetValue($uiTest)))
+    if($misses.GetValue($uiTest) -ne 0){throw 'XeSS early return retained EASU state'}
+    $type.GetField('xeUnavailable',$flags).SetValue($uiTest,$false)
+    'PASS: EASU RTX route, dispatch filter, bounded retries and early exit'
     $prefUi=$type.GetProperty('UiDetect',$flags)
     $acrylic=$type.GetField('AcrylicLoaded',$flags)
     $layers=$type.GetField('hasReShade',$flags)
@@ -791,6 +835,59 @@ try{
         }
         'PASS: scRGB fallback to FSR Flip, trial and duplicate suppression'
     }finally{$hdr.Dispose()}
+    $resize=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+    try{
+        $stopColor=$type.GetMethod('StopColorOutput',$flags)
+        $blocked=$type.GetField('flipBlocked',$flags)
+        $pending=$type.GetField('pendingMode',$flags)
+        foreach($attempt in 1..4){
+            $type.GetField('Combined',$flags).SetValue($resize,$true)
+            $type.GetField('IntelActive',$flags).SetValue($resize,$true)
+            $stopColor.Invoke($resize,@(-4109))
+            if($blocked.GetValue($resize)){throw 'Resize mismatch latched Flip'}
+            if($attempt -le 3){
+                if($pending.GetValue($resize).ToString() -ne 'IntelFlip' -or $type.GetField('resizeAfter',$flags).GetValue($resize) -eq 0){throw 'Resize lost output mode'}
+            }elseif($null -ne $pending.GetValue($resize)){throw 'Unbounded resize retry'}
+            $pending.SetValue($resize,$null)
+        }
+        $stopColor.Invoke($resize,@(-4110))
+        if(!$blocked.GetValue($resize)){throw 'Unsupported device kept retrying'}
+        'PASS: transient window mismatch, retained mode, retry limit and hard failure'
+    }finally{$resize.Dispose()}
+    $memory=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+    try{
+        $flipField=$type.GetField('Flip',$flags)
+        $flipField.SetValue($memory,$true)
+        $stopColor.Invoke($memory,@(-4109))
+        if($flipField.GetValue($memory) -or $blocked.GetValue($memory) -or
+           $pending.GetValue($memory).ToString() -ne 'Flip' -or $type.GetField('resizeAfter',$flags).GetValue($memory) -eq 0){
+            throw 'Plain Flip mismatch did not clear Flip and queue a retry'
+        }
+        'PASS: plain Flip resize before session creation'
+        $pending.SetValue($memory,$null)
+        $type.GetField('resizeAfter',$flags).SetValue($memory,[long]0)
+        $type.GetField('autoFlipDone',$flags).SetValue($memory,$true)
+        $fault=$type.GetField('budgetFault',$flags)
+        $checkBudget=$type.GetMethod('CheckBudget',$flags)
+        $type.GetField('Combined',$flags).SetValue($memory,$true)
+        $fault.SetValue($memory,1)
+        $checkBudget.Invoke($memory,@($null,[uint32]0,$false,[uint32]0,$false))
+        if($blocked.GetValue($memory) -or !$recovery.Invoke($memory,@($pin,[long]70000))){throw 'FG VRAM fault blocked fallback'}
+        $flipField.SetValue($memory,$true)
+        $fault.SetValue($memory,1)
+        $checkBudget.Invoke($memory,@($null,[uint32]0,$false,[uint32]0,$false))
+        if($flipField.GetValue($memory) -or !$blocked.GetValue($memory) -or $recovery.Invoke($memory,@($pin,[long]140000)) -or
+           $type.GetField('FlipStatus',$flags).GetValue($memory) -notmatch '显存.*Flip'){throw 'Plain Flip VRAM fault retried or lost reason'}
+        $type.GetMethod('RequestMode',$flags).Invoke($memory,@([Enum]::Parse($modes,'Flip'),$false))
+        if($blocked.GetValue($memory) -or $pending.GetValue($memory).ToString() -ne 'Flip'){throw 'Manual Flip retry blocked after VRAM fault'}
+        'PASS: VRAM fault allows FG fallback, blocks repeated plain Flip and allows manual retry'
+    }finally{$memory.Dispose()}
+    $outputError=$type.GetMethod('ColorError',$static)
+    foreach($code in -4108,-4109,-4110){
+        $reason=$outputError.Invoke($null,@($code))
+        if(!$reason -or $reason -match '3840'){throw "Bad output limit message $code"}
+    }
+    'PASS: output size, window mismatch and unsupported device messages'
     $legacy=$type.GetMethod('LegacyColorError',$static)
     foreach($case in @(@(28,1,0),@(24,1,-4107),@(10,1,-4107),@(28,4,-4101))){
         if($legacy.Invoke($null,@([uint32]$case[0],[uint32]$case[1])) -ne $case[2]){throw "Legacy color gate $case"}
