@@ -18,7 +18,7 @@ with zipfile.ZipFile(dest/'upstream.zip') as z:
 src=src/'plugin'
 # Only translate presentation arguments. Never translate filenames, identifiers,
 # commands, cached preset values or strings used in protocol comparisons.
-api=re.compile(r'\bImGui\.(Checkbox|SliderFloat|SliderInt|DragFloat|DragInt|RadioButton|Button|SmallButton|TabItemButton|BeginTabItem|Selectable|TreeNode|TreeNodeEx|CollapsingHeader|TextUnformatted|TextWrapped|TextDisabled|TextColored|SetTooltip|Combo|BeginCombo|ColorEdit3|ColorEdit4|InputInt|InputFloat|InputText|InputTextWithHint|ProgressBar)\(')
+api=re.compile(r'\bImGui\.(Checkbox|SliderFloat[234]?|SliderInt[234]?|DragFloat[234]?|DragInt[234]?|RadioButton|Button|SmallButton|TabItemButton|BeginTabItem|Selectable|TreeNode|TreeNodeEx|CollapsingHeader|TextUnformatted|TextWrapped|TextDisabled|TextColored|SetTooltip|Combo|BeginCombo|ColorEdit3|ColorEdit4|InputInt|InputFloat[234]?|InputText|InputTextWithHint|ProgressBar|Begin|BeginPopupModal)\(')
 def translate(s):
     edits=[]
     for m in api.finditer(s):
@@ -196,14 +196,25 @@ for p in src.glob('*.cs'):
     if p.name=='SearchPlugin.cs':
         s=s.replace('var where = h.Top + (h.Sub.Length > 0 ? " > " + h.Sub', 'var where = Zh.Text(h.Top) + (h.Sub.Length > 0 ? " > " + Zh.Text(h.Sub)')
         s=s.replace('var name = h.Shown.ToLowerInvariant();','var name = (h.Shown + " " + h.Label + " " + Zh.Text(h.Top) + " " + Zh.Text(h.Sub)).ToLowerInvariant();')
+    if p.name=='SimplePage.cs':
+        for old, new in [
+            ('Ui.Tip(l == Quality.Ultra ? "The full look, with nothing left out." : "Puts every row below at " + Quality.LevelNames[l]\n                            + ". A row that has no such level takes the next one up.");',
+             'Ui.Tip(l == Quality.Ultra ? "完整画质，不省略任何细节。" : $"将下方所有选项设为“{Zh.Text(Quality.LevelNames[l])}”；若某项没有该档位，则自动选用高一档。");'),
+            ('Ui.Tip(r.Tip + (shown == Quality.Custom\n                        ? "\\nCustom: its settings no longer match the level (changed by hand in the other tabs, or the level itself changed "\n                          + "in an update). Pick a level to apply it again."\n                        : shown == Quality.Ultra ? "" : "\\nNow: " + r.What[shown]));',
+             'Ui.Tip(Zh.Text(r.Tip) + (shown == Quality.Custom\n                        ? "\\n自定义：当前参数已与该档位不一致（可能在其他标签页手动修改过，或更新调整了档位定义）。重新选择档位即可再次应用。"\n                        : shown == Quality.Ultra ? "" : "\\n当前：" + Zh.Text(r.What[shown])));'),
+            ('Ui.Tip(tip + (have ? "" : "\\nNot available now: ReShade isn\'t answering, or this effect isn\'t loaded in ReShade."));',
+             'Ui.Tip(Zh.Text(tip) + (have ? "" : "\\n当前不可用：ReShade 未响应，或此效果未在 ReShade 中加载。"));'),
+        ]:
+            if s.count(old)!=1: raise RuntimeError(f'SimplePage.cs: expected one {old[:60]!r}')
+            s=s.replace(old,new)
     if 'ImGui.' in s:s=translate(s)
     p.write_text(s,encoding='utf8')
 if rules.keys()-matched:raise RuntimeError(f'Missing render controls: {rules.keys()-matched}')
-for name in integration+['zh.tsv','manual.tsv']:
+for name in integration+['zh.tsv','manual.tsv','tips.tsv']:
     shutil.copyfile(here/name,src/name)
 project=src/'Lightwarden.csproj'
 s=project.read_text().replace('<AssemblyName>Lightwarden','<AssemblyName>SodiumLightPanel')
-s=s.replace('</Project>','<ItemGroup><EmbeddedResource Include="zh.tsv;manual.tsv" /></ItemGroup></Project>')
+s=s.replace('</Project>','<ItemGroup><EmbeddedResource Include="zh.tsv;manual.tsv;tips.tsv" /></ItemGroup></Project>')
 project.write_text(s)
 lib=os.environ.get('DALAMUD_LIB_PATH') or os.environ.get('DALAMUD_HOME') or os.path.join(os.environ['APPDATA'],'XIVLauncherCN/addon/Hooks/dev')
 run('dotnet','build',project,'-c','Release','-p:DalamudLibPath='+str(P(lib)),'-o',dest/'panel')
