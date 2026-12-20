@@ -63,15 +63,14 @@ CUDA XeFG 和兼容版 DLSS FG 使用第三方兼容包，仅建议离线使用�
 
 FP16 scRGB 建议用常驻 Flip 或 FSR FG。XeFG、CUDA XeFG 和兼容版 DLSSG 请使用 HDR10。选择这些引擎时，若检测到 FP16 scRGB 且已安装 FSR 运行库，正常启动会临时改用 FSR FG + Flip，保留已保存的引擎设置。限时测试不会自动切换。高精度输出使用不透明 UI 遮罩。更新前若已使用过 Streamline 补帧，请完整重启一次游戏以加载新宿主。
 
-### NVIDIA 游戏滤镜
+### FSR FG 兼容模式
 
-若 Alt+F3 能打开但画面没变化或闪烁，可在「补帧」页开启「原窗口输出（NVIDIA 滤镜兼容）」并应用。常驻 Flip 会在独立窗口显示画面，附着在游戏原窗口的滤镜可能无法作用于它。单独关闭补帧仍会保留当前输出窗口。
+需要在游戏原窗口使用滤镜或捕获画面时，打开「补帧 → FSR FG 兼容模式」并点击「应用」，或输入 `/sodium compat`。插件会关闭独立 Flip 窗口，在游戏原窗口使用 FSR FG ×2。超分设置保持不变，需安装 AMD 补帧运行库。
 
-1. 输入 `/sodium filters` 暂停补帧并切回游戏原窗口，保留现有超分设置。测试一次明显的颜色变化。
-2. 滤镜生效后，若需要补帧，输入 `/sodium on` 尝试原窗口的 FSR FG ×2。可用 `/sodium off` 再次关闭补帧。
-3. 输入 `/sodium filters off` 恢复常驻 Flip，再按需开启 XeFG 或 DLSSG。输出窗口的选择在重载后保留。
+- `/sodium off` 暂停补帧，保留原窗口。`/sodium on` 重新开启 FSR FG ×2。
+- `/sodium compat off` 恢复常驻 Flip。若补帧仍开启，会切回之前选择的引擎和倍率。要用 XeFG 或 DLSSG，请先退出兼容模式。
 
-若提示游戏不受支持或滤镜列表为空，先检查 [NVIDIA App 的游戏滤镜和照片模式开关](https://www.nvidia.com/en-us/software/nvidia-app/release-highlights/)。原窗口输出无法更改 NVIDIA 对游戏的识别。若仍有问题，请记录具体症状、滤镜名称和两种输出的测试结果，用 `/sodium report` 导出本地诊断包。
+应用成功后会保存输出方式。旧命令 `/sodium filters` 和 `/sodium filters off` 仍可用于切换窗口并关闭补帧。
 
 ### 运行库与铭牌
 

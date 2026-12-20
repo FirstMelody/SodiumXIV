@@ -115,7 +115,7 @@ if([Runtime.InteropServices.Marshal]::SizeOf([type]$stepType) -ne 24){throw 'XeS
 $xeHash=(Get-Content "$($emptyRoot.FullName)/XeSS/bridge.sha256" -Raw).Trim()
 $xeBridge=[Runtime.InteropServices.NativeLibrary]::Load("$($emptyRoot.FullName)/XeSS/$xeHash.dll")
 try{
-    foreach($symbol in 'observeSpatial','observeSpatialV2','replaceSpatialV2','replaceSpatialV3','replaceSpatialV4','replaceSpatialV5','observeSpatialV3','observeSpatialV4','observeSpatialV5','replaceSpatialV6','captureEasuV1','applyEasuV1','resetEasuV1'){
+    foreach($symbol in 'observeSpatial','observeSpatialV2','replaceSpatialV2','replaceSpatialV3','replaceSpatialV4','replaceSpatialV5','observeSpatialV3','observeSpatialV4','observeSpatialV5','replaceSpatialV6','captureEasuV1','captureSpatialChainV1','applyEasuV1','resetEasuV1'){
         [void][Runtime.InteropServices.NativeLibrary]::GetExport($xeBridge,$symbol)
     }
     'PASS: XeSS EASU, V6 trail ABI and legacy bridge exports'
@@ -154,6 +154,31 @@ try{
     foreach($n in 239,240,241){
         if($grid.Invoke($null,@([uint32]$n,[uint32]135,[uint32]1,[uint32]3839,[uint32]2160)) -ne ($n -eq 240)){throw 'EASU dispatch grid mismatch'}
     }
+    $chainGrid=$type.GetMethod('ChainGrid',$static)
+    foreach($v in @(@(960,505,120,64),@(1130,594,142,75),@(1920,1080,240,135),@(2259,1271,283,159))){
+        foreach($delta in -1,0,1){
+            if($chainGrid.Invoke($null,@([uint32]($v[2]+$delta),[uint32]$v[3],[uint32]1,[uint32]$v[0],[uint32]$v[1])) -ne ($delta -eq 0)){throw 'Wrong pre-upscale grid'}
+        }
+    }
+    'PASS: XeSS scaled input dispatch grids, odd sizes and 4K'
+    $bindStep=$type.GetMethod('ChainAfterBind',$static)
+    function Test-SceneChainBind([string]$from,[bool]$back,[bool]$depth,[uint32]$w,[uint32]$h,[string]$to,[uint32]$sw=1920,[uint32]$sh=1080){
+        $step=[Enum]::Parse($bindStep.ReturnType,$from)
+        $actual=$bindStep.Invoke($null,@($step,$back,$depth,$w,$h,$sw,$sh))
+        if($actual.ToString() -ne $to){throw "Scene chain $from -> $actual, expected $to"}
+    }
+    Test-SceneChainBind Sharpened $true $false 3840 2160 Output
+    Test-SceneChainBind Output $true $true 3840 2160 Ready
+    Test-SceneChainBind Output $false $false 480 270 Auxiliary
+    Test-SceneChainBind Output $false $false 564 317 Auxiliary 2259 1271
+    Test-SceneChainBind Auxiliary $true $false 3840 2160 Rebound
+    Test-SceneChainBind Rebound $true $true 3840 2160 Ready
+    Test-SceneChainBind Output $false $true 480 270 Idle
+    Test-SceneChainBind Output $false $false 960 540 Idle
+    Test-SceneChainBind Auxiliary $true $true 3840 2160 Idle
+    Test-SceneChainBind Rebound $false $false 480 270 Idle
+    Test-SceneChainBind Prepared $true $false 3840 2160 Idle
+    'PASS: #4/#8 post-output quarter-size effect, second backbuffer and interruptions'
     $delay=$type.GetMethod('EasuRetryDelay',$static)
     if(((1..6|ForEach-Object {$delay.Invoke($null,@([int]$_))}) -join ',') -ne '500,1000,2000,4000,0,0'){throw 'EASU retry not bounded'}
     $misses=$type.GetField('easuMisses',$flags)
@@ -784,6 +809,66 @@ foreach($case in @(@('fg','Flip','FsrFlip'),@('fg','FsrFlip','Flip'),@('flip','F
     $result=$resolveCommand.Invoke($null,@($case[0],$pin,[Enum]::Parse($modes,$case[1])))
     if($result.ToString() -ne $case[2]){throw "Wrong command route $case"}
 }
+$compatMode=$options.GetMethod('WithFsrCompatibility',$flags)
+$standalone=[Enum]::Parse($modes,'Fsr')
+foreach($name in 'FsrFlip','IntelFlip','CudaFlip','DlssFlip'){
+    $choice=[Enum]::Parse($modes,$name)
+    $saved=[Activator]::CreateInstance($settings.GetType())
+    $saved.FgMultiplier=4
+    $saved.XeFgMultiplier=3
+    $saved.ForceXeSS=$true
+    $initial=$readOptions.Invoke($null,@($saved,$choice))
+    $writeOptions.Invoke($initial,@($saved))
+    $compatDraft=$compatMode.Invoke($initial,@($true))
+    if($modeProperty.GetValue($compatDraft) -ne $standalone -or
+       $resolveCommand.Invoke($null,@('compat',$saved,$choice)) -ne $standalone -or
+       $savedMode.Invoke($null,@($saved)) -ne $choice){throw "FSR compatibility draft changed saved $name"}
+    $writeOptions.Invoke($compatDraft,@($saved))
+    $json=[Text.Json.JsonSerializer]::Serialize($saved,$saved.GetType(),[Text.Json.JsonSerializerOptions]::Default)
+    $saved=[Text.Json.JsonSerializer]::Deserialize($json,$saved.GetType(),[Text.Json.JsonSerializerOptions]::Default)
+    $restoreFlip.Invoke($null,@($saved))
+    if($saved.PreferFlip -or $saved.UseAutomaticOutput -or $savedMode.Invoke($null,@($saved)) -ne $standalone){
+        throw "FSR compatibility lost on reload from $name"
+    }
+    $restored=$compatMode.Invoke($panel.Invoke($null,@($saved,$standalone)),@($false))
+    if($modeProperty.GetValue($restored) -ne $choice -or
+       $resolveCommand.Invoke($null,@('compat off',$saved,$standalone)) -ne $choice){
+        throw "FSR compatibility lost previous $name"
+    }
+    foreach($case in @(@('off','Fsr','Native'),@('combo','Fsr','Native'),@('on','Native','Fsr'),
+                       @('compat off','Native','Flip'),@('filters','Fsr','Native'),@('filters off','Native','Flip'))){
+        $route=$resolveCommand.Invoke($null,@($case[0],$saved,[Enum]::Parse($modes,$case[1])))
+        if($route.ToString() -ne $case[2]){throw "FSR compatibility route $case"}
+    }
+    $writeOptions.Invoke($restored,@($saved))
+    $restoreFlip.Invoke($null,@($saved))
+    if(!$saved.PreferFlip -or !$saved.ForceXeSS -or $saved.FgMultiplier -ne 4 -or $saved.XeFgMultiplier -ne 3 -or
+       $savedMode.Invoke($null,@($saved)) -ne $choice){throw "FSR compatibility lost $name preferences"}
+}
+$fromFlip=$compatMode.Invoke($readOptions.Invoke($null,@($pin,[Enum]::Parse($modes,'Flip'))),@($true))
+if($modeProperty.GetValue($fromFlip) -ne $standalone){throw 'FSR compatibility needs a second click to start'}
+'PASS: FSR compatibility one-step activation, restart, pause, legacy macros and four engine round trips'
+$compatProbe=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+try{
+    $compatConfig=[Activator]::CreateInstance($settings.GetType())
+    $compatConfig.PreferStreamline=$true
+    $compatConfig.PreferFlip=$true
+    $compatConfig.FgMultiplier=4
+    $finishCompat=$type.GetMethod('FinishOutput',$flags)
+    $compatDraft=$readOptions.Invoke($null,@($compatConfig,$standalone))
+    $type.GetMethod('StageOutput',$flags).Invoke($compatProbe,@($compatDraft,$compatConfig))
+    $apply.Invoke($compatProbe,@())
+    if($actualMode.GetValue($compatProbe) -ne $standalone -or
+       $null -ne $finishCompat.Invoke($compatProbe,@($compatConfig)) -or !$compatConfig.PreferFlip){
+        throw 'FSR compatibility did not wait for its first generated frame'
+    }
+    # Simulate the first extra Present reported by the standalone FSR bridge.
+    $type.GetField('total',$flags).SetValue($compatProbe,1)
+    if(!$finishCompat.Invoke($compatProbe,@($compatConfig)) -or !$compatConfig.DisableFlipForDiagnostics -or
+       $compatConfig.PreferFlip -or !$compatConfig.PreferGeneration -or !$compatConfig.PreferStreamline -or
+       $compatConfig.FgMultiplier -ne 4){throw 'FSR compatibility commit lost the saved engine or Flip opt-out'}
+    'PASS: FSR compatibility applies only after a standalone generated frame'
+}finally{$compatProbe.Dispose()}
 $pin.DisableFlipForDiagnostics=$true
 $pin.UseAutomaticOutput=$true
 $restoreFlip.Invoke($null,@($pin))

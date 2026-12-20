@@ -17,6 +17,11 @@ internal sealed unsafe partial class FrameGeneration
     private delegate* unmanaged<nint,nint*,char*,void*,void*,void*,uint,uint,int,int,float,int> applyEasu;
     private delegate* unmanaged<nint*,int,void> resetEasu;
     private ResourceHandle* easuResource;
+    private delegate* unmanaged<nint*,nint,nint,uint,uint,uint,void*,void*,void*,uint,uint,uint,int> captureChain;
+    private volatile nint chainTarget;
+    private uint chainWidth,chainHeight;
+    private enum ChainStep:uint { Idle,Prepared,Upscaled,Sharpened,Output,Auxiliary,Rebound,Ready }
+    private ChainStep chainStep;
     private nint easuShader,easuFrame,easuContext,easuAddress;
     private int easuResult;
     // Lock order: gate -> easuGate. Dispatch never takes the output lock.
@@ -27,18 +32,21 @@ internal sealed unsafe partial class FrameGeneration
     private bool easuReported;
     private int easuDispatches,easuGrids;
     private void BindEasu(){
-        captureEasu=null;applyEasu=null;resetEasu=null;
+        captureChain=null;captureEasu=null;applyEasu=null;resetEasu=null;
         if(!NativeLibrary.TryGetExport(xeModule,"captureEasuV1",out var capture)||
            !NativeLibrary.TryGetExport(xeModule,"applyEasuV1",out var apply)||
            !NativeLibrary.TryGetExport(xeModule,"resetEasuV1",out var reset))return;
         captureEasu=(delegate* unmanaged<nint*,nint,nint,uint,uint,uint,void*,void*,void*,uint,uint,int>)capture;
         applyEasu=(delegate* unmanaged<nint,nint*,char*,void*,void*,void*,uint,uint,int,int,float,int>)apply;
+        if(NativeLibrary.TryGetExport(xeModule,"captureSpatialChainV1",out var chain))
+            captureChain=(delegate* unmanaged<nint*,nint,nint,uint,uint,uint,void*,void*,void*,uint,uint,uint,int>)chain;
         resetEasu=(delegate* unmanaged<nint*,int,void>)reset;
     }
     private void ResetEasu(bool release){
         lock(easuGate){
-            if(easuFrame!=0&&(release||easuResult==1))
+            if(easuFrame!=0&&(release||easuResult==1||chainStep!=ChainStep.Idle))
                 fixed(nint* frame=&easuFrame)resetEasu(frame,release?1:0);
+            chainStep=ChainStep.Idle;chainTarget=0;
             easuResult=easuDispatches=easuGrids=0;
         }
     }
@@ -76,24 +84,28 @@ internal sealed unsafe partial class FrameGeneration
             }
             if(now<nextEasuProbe)return;
             nextEasuProbe=now+2000;
-            if(easuResource==null){
-                if(ResourceHandle.MemberFunctionPointers.GetSync==null||ResourceHandle.MemberFunctionPointers.DecRef==null)
-                    throw new InvalidOperationException("客户端资源接口不可用");
-                easuResource=ResourceHandle.GetSync(EasuPath);
+            // The three-pass path does not depend on Fsr1Easu.shcd being
+            // loaded. A missing legacy asset must not disable Dispatch.
+            if(easuResource==null&&easuMisses<5){
+                if(ResourceHandle.MemberFunctionPointers.GetSync!=null&&ResourceHandle.MemberFunctionPointers.DecRef!=null)
+                    easuResource=ResourceHandle.GetSync(EasuPath);
                 if(easuResource==null){
                     int delay=EasuRetryDelay(++easuMisses);
-                    if(delay==0)throw new InvalidOperationException("多次未找到 Fsr1Easu.shcd，可重新检测输入");
-                    nextEasuProbe=now+delay;
-                    return;
+                    if(delay==0){
+                        if(captureChain==null)throw new InvalidOperationException("多次未找到 Fsr1Easu.shcd，可重新检测输入");
+                        log("XeSS · 未找到 Fsr1Easu.shcd，保留三阶段取帧");
+                    }else nextEasuProbe=now+delay;
+                    if(captureChain==null)return;
+                }else{
+                    easuMisses=0;
+                    if(!string.Equals(easuResource->FileName.ToString(),EasuPath,StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("着色器资源路径不符");
                 }
-                easuMisses=0;
-                if(!string.Equals(easuResource->FileName.ToString(),EasuPath,StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("着色器资源路径不符");
             }
-            var shader=(ComputeShader*)((ShaderCodeResourceHandle*)easuResource)->Shader;
+            var shader=easuResource==null?null:(ComputeShader*)((ShaderCodeResourceHandle*)easuResource)->Shader;
             nint identity=shader==null?0:(nint)shader->DirectXObject;
             var context=(ID3D11DeviceContext*)dev->D3D11DeviceContext;
-            if(identity==0||context==null){
+            if((identity==0&&captureChain==null)||context==null){
                 Volatile.Write(ref easuContext,0);
                 if(easuHook?.IsEnabled==true)easuHook.Disable();
                 lock(gate)ResetEasu(true);
@@ -114,46 +126,101 @@ internal sealed unsafe partial class FrameGeneration
                 easuShader=identity;
                 Volatile.Write(ref easuContext,(nint)context);
             }
-            log("XeSS · 已识别 Fsr1Easu.shcd，等待放大前输入");
+            log(identity==0?"XeSS · 等待三阶段放大前输入":"XeSS · 已识别 Fsr1Easu.shcd，等待放大前输入");
         }catch(Exception e){
             easuDisabled=true;
             StopEasu();
             log($"XeSS · EASU 观察不可用，继续空间追踪 · {e.Message}");
         }
     }
+    // #4/#8: after the first backbuffer bind the game can draw a single
+    // quarter-scene effect and bind the backbuffer again before UI. Only
+    // carry a completed snapshot through this exact detour. applyEasuV1
+    // still rechecks output, depth, velocity, active rect and bound RTV.
+    private static ChainStep ChainAfterBind(ChainStep step,bool output,bool depth,uint w,uint h,uint sceneW,uint sceneH)=>
+        (step,output,depth) switch{
+            (ChainStep.Sharpened,true,false)=>ChainStep.Output,
+            (ChainStep.Output,false,false) when w!=0&&h!=0&&w==sceneW/4&&h==sceneH/4=>ChainStep.Auxiliary,
+            (ChainStep.Auxiliary,true,false)=>ChainStep.Rebound,
+            (ChainStep.Output or ChainStep.Rebound,true,true)=>ChainStep.Ready,
+            _=>ChainStep.Idle
+        };
+    // This callback runs before the bind. Arm only the active scaled colour
+    // target, then require a full colour bind and its UI depth bind in order.
+    private void ChainBind(RenderCommandSetTarget* cmd){
+        if(Volatile.Read(ref easuContext)==0||captureChain==null||processed)return;
+        var dev=Device.Instance();
+        var sc=dev==null?null:dev->SwapChain;
+        var target=cmd!=null&&cmd->RenderTargetCount==1?cmd->RenderTargets[0].Value:null;
+        var image=target==null?0:(nint)target->D3D11Texture2D;
+        bool output=image!=0&&sc!=null&&sc->BackBuffer!=null&&image==(nint)sc->BackBuffer->D3D11Texture2D;
+        lock(easuGate){
+            if(processed||disposed||easuResult==1)return;
+            chainTarget=0;
+            if(chainStep!=ChainStep.Idle){
+                chainStep=ChainAfterBind(chainStep,output,cmd!=null&&cmd->DepthBuffer!=null,
+                    image==0?0:target->ActualWidth,image==0?0:target->ActualHeight,chainWidth,chainHeight);
+                if(chainStep!=ChainStep.Idle)return;
+            }
+            if(!output&&image!=0&&cmd->DepthBuffer==null&&dev!=null&&
+               target->ActualWidth<dev->Width&&target->ActualHeight<dev->Height){
+                chainTarget=image;chainWidth=target->ActualWidth;chainHeight=target->ActualHeight;
+            }
+        }
+    }
+    private static bool ChainGrid(uint x,uint y,uint z,uint w,uint h)=>
+        z==1&&w>=128&&h>=72&&x==(w+7)/8&&y==(h+7)/8;
     private void OnEasuDispatch(nint context,uint x,uint y,uint z){
         using var lease=easuCallbacks.Enter();
         if(!lease.Entered){easuHook!.OriginalDisposeSafe(context,x,y,z);return;}
-        if(context==Volatile.Read(ref easuContext)&&UseXe&&z==1){
+        if(context==Volatile.Read(ref easuContext)&&UseXe){
             try{
-                easuDispatches++;
+                if(z==1)easuDispatches++;
                 var dev=Device.Instance();
-                if(dev!=null&&dev->RequestResolutionChange==0&&EasuGrid(x,y,z,dev->Width,dev->Height)){
+                bool grid=dev!=null&&EasuGrid(x,y,z,dev->Width,dev->Height);
+                if(grid||chainTarget!=0){
                     lock(easuGate){
-                        if(!disposed&&UseXe&&context==Volatile.Read(ref easuContext)&&!processed&&easuShader!=0)
-                            CaptureEasu(dev,context,x,y,z);
+                        if(!disposed&&UseXe&&context==Volatile.Read(ref easuContext)&&!processed&&chainStep<ChainStep.Output){
+                            bool chain=chainTarget!=0&&(chainStep==ChainStep.Idle
+                                ?ChainGrid(x,y,z,chainWidth,chainHeight)
+                                :grid&&chainStep<=ChainStep.Upscaled);
+                            if(dev==null||dev->RequestResolutionChange!=0||(!grid&&!chain)||
+                               !CaptureEasu(dev,context,x,y,z,grid,chain)){
+                                chainTarget=0;chainStep=ChainStep.Idle;
+                            }
+                        }
                     }
                 }
             }catch(Exception e){
                 Volatile.Write(ref easuContext,0);
                 easuDisabled=true;easuResult=0;
+                lock(easuGate){chainStep=ChainStep.Idle;chainTarget=0;}
                 log($"XeSS · EASU 取帧异常，继续空间追踪 · {e.Message}");
             }
         }
         easuHook!.Original(context,x,y,z);
     }
-    private void CaptureEasu(Device* dev,nint context,uint x,uint y,uint z){
-        easuGrids++;
+    private bool CaptureEasu(Device* dev,nint context,uint x,uint y,uint z,bool grid,bool chain){
+        if(grid)easuGrids++;
         var sc=dev->SwapChain;
         var cfg=GraphicsConfig.Instance();
         var rt=RenderTargetManager.Instance();
         if(sc==null||sc->BackBuffer==null||cfg==null||cfg->GraphicsRezoUpscaleType!=1||
            rt==null||rt->DepthStencil==null||rt->Velocity==null||
            !SpatialSize(rt,dev,cfg->GraphicsRezoScale,out uint w,out uint h,out bool paired)||
-           !paired||w>=dev->Width||h>=dev->Height)return;
+           !paired||w>=dev->Width||h>=dev->Height)return false;
         fixed(nint* frame=&easuFrame){
-            int rc=captureEasu(frame,context,easuShader,x,y,z,sc->BackBuffer->D3D11Texture2D,
-                rt->DepthStencil->D3D11Texture2D,rt->Velocity->D3D11Texture2D,w,h);
+            var back=sc->BackBuffer->D3D11Texture2D;
+            var depth=rt->DepthStencil->D3D11Texture2D;
+            var motion=rt->Velocity->D3D11Texture2D;
+            int rc=grid&&easuShader!=0?captureEasu(frame,context,easuShader,x,y,z,back,depth,motion,w,h):0;
+            if(rc==0&&chain&&easuResult!=1&&w==chainWidth&&h==chainHeight){
+                rc=captureChain(frame,context,chainTarget,x,y,z,back,depth,motion,w,h,(uint)chainStep);
+                if(rc is >=1 and <=3){
+                    chainStep=(ChainStep)rc;
+                    return true;
+                }
+            }
             if(rc!=0)easuResult=rc;
             if(rc==-8){
                 // Do not retry a failed full-size allocation on every frame.
@@ -161,6 +228,7 @@ internal sealed unsafe partial class FrameGeneration
                 Volatile.Write(ref easuContext,0);
                 log("XeSS · EASU 快照分配失败，继续空间追踪");
             }
+            return false;
         }
     }
 }

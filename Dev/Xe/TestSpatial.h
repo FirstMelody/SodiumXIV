@@ -284,6 +284,86 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
             if((result&255)<150||((result>>8)&255)>80||((result>>16)&255)>100)return 109;
             resetEasuV1(&frame,1);
             if(frame)return 110;
+            // Replay the live three-pass path with two display-sized FP16
+            // textures. Destroy the original red colour before the third bind.
+            auto fp=uDesc;fp.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+            fp.BindFlags|=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+            ComPtr<ID3D11Texture2D> tex[2];
+            ComPtr<ID3D11ShaderResourceView> ins[2];
+            ComPtr<ID3D11UnorderedAccessView> outs[2];
+            ComPtr<ID3D11ComputeShader> programs[3];
+            for(int i=0;i<2;++i){
+                HR(device->CreateTexture2D(&fp,nullptr,&tex[i]));
+                HR(device->CreateShaderResourceView(tex[i].Get(),nullptr,&ins[i]));
+                HR(device->CreateUnorderedAccessView(tex[i].Get(),nullptr,&outs[i]));
+            }
+            for(int i=0;i<3;++i){
+                std::string source="RWTexture2D<float4> o:register(u0); [numthreads(1,1,1)] void main(){o[uint2(0,0)]="+std::to_string(i)+";}";
+                ComPtr<ID3DBlob> compiled;
+                HR(D3DCompile(source.data(),source.size(),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&compiled,nullptr));
+                HR(device->CreateComputeShader(compiled->GetBufferPointer(),compiled->GetBufferSize(),nullptr,&programs[i]));
+            }
+            D3D11_BUFFER_DESC bd{};bd.ByteWidth=128;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+            ComPtr<ID3D11Buffer> cb;HR(device->CreateBuffer(&bd,nullptr,&cb));
+            D3D11_SAMPLER_DESC sm{};sm.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            sm.AddressU=sm.AddressV=sm.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+            sm.ComparisonFunc=D3D11_COMPARISON_NEVER;sm.MaxLOD=FLT_MAX;sm.MaxAnisotropy=1;
+            ComPtr<ID3D11SamplerState> sampler;HR(device->CreateSamplerState(&sm,&sampler));
+            auto chain=[&](UINT step,int side=-1,int shaderIndex=-1,int offset=0,bool wrongAnchor=false){
+                int i=side<0?int(step%2):side;
+                ctx->ClearState();
+                ctx->CSSetShader(programs[shaderIndex<0?step:shaderIndex].Get(),nullptr,0);
+                ctx->CSSetSamplers(0,1,sampler.GetAddressOf());
+                ctx->CSSetConstantBuffers(0,1,cb.GetAddressOf());
+                ctx->CSSetShaderResources(0,1,ins[i].GetAddressOf());
+                ctx->CSSetUnorderedAccessViews(0,1,outs[1-i].GetAddressOf(),nullptr);
+                return captureSpatialChainV1(&frame,ctx,tex[wrongAnchor?1:0].Get(),
+                    (step?(W+15)/16:(w+7)/8)+offset,step?(H+15)/16:(h+7)/8,1,
+                    output.Get(),z.Get(),v.Get(),w,h,step);
+            };
+            if(chain(0,-1,-1,0,true)!=0||chain(0,-1,-1,1)!=0||chain(1)!=0)return 114;
+            if(chain(0)!=1||chain(2)!=0||chain(0)!=1||chain(1,0)!=0)return 115;
+            if(chain(0)!=1||chain(1,1,0)!=0||chain(0)!=1||chain(1)!=2||chain(2,1)!=0)return 116;
+            if(chain(0)!=1||chain(1)!=2)return 117;
+            ctx->ClearState();bind(outRtv.Get(),nullptr);
+            if(use(w)!=3||chain(2)!=0)return 118;
+            ctx->ClearState();ctx->ClearUnorderedAccessViewFloat(outs[0].Get(),red);
+            if(chain(0)!=1||chain(1)!=2)return 119;
+            ctx->ClearUnorderedAccessViewFloat(outs[0].Get(),green);
+            if(chain(2)!=3)return 120;
+            ctx->ClearState();
+            auto rdback=sample;rdback.Format=fp.Format;
+            ComPtr<ID3D11Texture2D> verify;
+            HR(device->CreateTexture2D(&rdback,nullptr,&verify));
+            D3D11_BOX centre{w/2,h/2,0,w/2+1,h/2+1,1};
+            ctx->CopySubresourceRegion(verify.Get(),0,0,0,0,frame->image.Get(),0,&centre);
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            HR(ctx->Map(verify.Get(),0,D3D11_MAP_READ,0,&mapped));
+            auto rgb=static_cast<const UINT16*>(mapped.pData);
+            bool isRed=rgb[0]>0x3900&&rgb[1]<0x3400;
+            ctx->Unmap(verify.Get(),0);
+            if(!isRed)return 121;
+            const auto deadline=GetTickCount64()+20000;
+            for(;;){
+                ctx->ClearState();
+                ctx->ClearRenderTargetView(outRtv.Get(),green);
+                bind(outRtv.Get(),nullptr);
+                int rc=use(w);
+                if(use(w)!=3)return 122;
+                if(rc==0)break;
+                if(rc<0||rc>2||GetTickCount64()>deadline)return 123;
+                Sleep(5);
+                ctx->ClearUnorderedAccessViewFloat(outs[0].Get(),red);
+                if(chain(0)!=1||chain(1)!=2)return 124;
+                ctx->ClearUnorderedAccessViewFloat(outs[0].Get(),green);
+                if(chain(2)!=3)return 125;
+            }
+            auto finalPixel=pixel();
+            if((finalPixel&255)<150||((finalPixel>>8)&255)>80||((finalPixel>>16)&255)>100)return 126;
+            printf("PASS #4 compute chain XeSS output %ux%u -> %ux%u pixel=%08x\n",w,h,W,H,finalPixel);
+            resetEasuV1(&frame,1);
+            printf("PASS #4 compute chain %ux%u -> %ux%u, pre-overwrite FP16, incomplete/wrong order rejected\n",w,h,W,H);
+
             printf("PASS #4 EASU %ux%u -> %ux%u identity, resize, stale input, single use, pixel=%08x\n",w,h,W,H,result);
         }
         closeXe(s);Sleep(150);

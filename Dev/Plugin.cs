@@ -117,7 +117,7 @@ public sealed partial class Plugin : IDalamudPlugin
             if(dlss?.HooksOk==true)ResumeNrRoute(nrHandoff);
             Refresh();
             mainCommand=commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
-                HelpMessage="打开设置。preset [名称] 打开预设或应用指定方案，filters 关闭补帧和 Flip 测试 NVIDIA 滤镜，filters off 恢复常驻 Flip，xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留当前输出窗口，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗，dtr 服务器信息栏，lw 光照兼容，report 导出诊断包。"
+                HelpMessage="打开设置。preset [名称] 打开预设或应用指定方案，compat 启用原窗口 FSR FG ×2，compat off 恢复常驻 Flip，xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留当前输出窗口，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗，dtr 服务器信息栏，lw 光照兼容，report 导出诊断包。"
             });
             legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
             InitOutputRateFont();
@@ -286,7 +286,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 outputDraft=null;
                 RequestOutput(gen,OutputSettings.Read(quality,keep?OutputMode.Flip:OutputMode.Native));
             }
-            if(ImGui.IsItemHovered())ImGui.SetTooltip("关闭会停止补帧并恢复游戏原窗口输出，重载后保留选择。NVIDIA 滤镜兼容也可在补帧页设置。");
+            if(ImGui.IsItemHovered())ImGui.SetTooltip("关闭会停止补帧并恢复游戏原窗口输出，重载后保留选择。需要在原窗口补帧时，请在补帧页开启「FSR FG 兼容模式」。");
             ImGui.SameLine();
             ImGui.TextColored(Subtle,gen.Changing?"正在切换":gen.ExclusiveOutput?"独占全屏暂停":
                 gen.Paused?"后台暂停":gen.Combined||gen.Flip?"已启用":keep?"等待启动":"已关闭");

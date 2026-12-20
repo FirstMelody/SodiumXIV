@@ -18,6 +18,10 @@ public record struct OutputSettings
         ? Generation ? Streamline ? (Cuda?OutputMode.CudaFlip:OutputMode.DlssFlip) : Intel ? OutputMode.IntelFlip : OutputMode.FsrFlip : OutputMode.Flip
         : Generation ? OutputMode.Fsr : OutputMode.Native;
 
+    // Standalone FSR ignores the Flip engine and multiplier. Keep both for the return trip.
+    internal readonly OutputSettings WithFsrCompatibility(bool enabled)=>
+        this with {Flip=!enabled,Generation=enabled||Generation};
+
     internal void SelectEngine(int index,bool rtx){
         Streamline=rtx&&index is 1 or 2;
         Intel=!rtx&&index==1;
@@ -66,7 +70,9 @@ public record struct OutputSettings
         var off=c.PreferFlip?OutputMode.Flip:OutputMode.Native;
         var fsr=c.PreferFlip?OutputMode.FsrFlip:OutputMode.Fsr;
         return action switch{
-            // "off" retains Flip, so explicitly offer the original game window for filter diagnosis.
+            "compat" or "compat on"=>OutputMode.Fsr,
+            "compat off"=>Read(c,current).WithFsrCompatibility(false).Mode,
+            // Preserve existing macros that switch windows without enabling generation.
             "filters" or "filters on"=>OutputMode.Native,
             "filters off"=>OutputMode.Flip,
             "off"=>off,
@@ -76,7 +82,7 @@ public record struct OutputSettings
             "dlssgxefg"=>OutputMode.CudaFlip,
             "xefg" when current is OutputMode.IntelFlip or OutputMode.CudaFlip=>off,
             "xefg" or "xefg on"=>OutputMode.IntelFlip,
-            "combo" when current is OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip=>off,
+            "combo" when current is OutputMode.Fsr or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip=>off,
             "on" or "combo"=>!c.PreferFlip?fsr:c.PreferStreamline?(c.DlssEngine==DlssFgEngine.XeSS?OutputMode.CudaFlip:OutputMode.DlssFlip):c.PreferIntel?OutputMode.IntelFlip:fsr,
             _=>null
         };
@@ -104,6 +110,7 @@ public record struct OutputSettings
     }
     internal readonly void Write(Configuration c){
         c.UseAutomaticOutput=false;
+        c.DisableFlipForDiagnostics=!Flip;
         c.PreferFlip=Flip;c.PreferGeneration=Generation;c.PreferIntel=Intel;
         c.PreferStreamline=Streamline;
         c.DlssEngine=Cuda?DlssFgEngine.XeSS:DlssFgEngine.Dlss;
@@ -206,10 +213,7 @@ internal sealed unsafe partial class FrameGeneration
                !showing||draft.Generation&&(!InWorld||!confirmedGeneration))return null;
         }
         PendingSettings=null;
-        if(accepted){
-            draft.Write(saved);
-            saved.DisableFlipForDiagnostics=!draft.Flip;
-        }
+        if(accepted)draft.Write(saved);
         else UseSettings(OutputSettings.Read(saved,OutputSettings.SavedMode(saved)),saved);
         return accepted;
     }

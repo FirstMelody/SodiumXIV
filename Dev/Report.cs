@@ -137,7 +137,7 @@ public sealed partial class Plugin
             .AppendLine($"DLSS Hook {dlss?.HooksOk} · Present Hook {pacing?.HookOk} · {pacing?.WaitStatus}")
             .AppendLine($"原始帧样本 {n} · 平均 {mean:F2} ms · P95 {p95:F2} ms · P99 {p99:F2} ms")
             .AppendLine($"保存 {OutputSettings.SavedMode(quality)} · 请求 {fg?.SelectedMode} · 当前引擎 {fg?.ActiveMode} · 角色已入场 {fg?.InWorld} · GPose {inGPose} · 正在切换 {fg?.Changing} · 后台暂停 {fg?.Paused} · 独占全屏 {fg?.ExclusiveOutput}")
-            .AppendLine($"滤镜排查 · 原窗口输出设置 {!quality.PreferFlip} · 当前输出模式 {outputWindow} · 模块加载不代表滤镜已启用")
+            .AppendLine($"FSR FG 兼容模式 · 设置 {!quality.PreferFlip} · 当前输出 {outputWindow} · 原窗口补帧 {fg?.ActiveMode==OutputMode.Fsr}")
             .AppendLine(fg?.ColorReport)
             .AppendLine($"ChillFrame {fg?.ExternalPacing} · Acrylic {fg?.AcrylicLoaded} · CleanWindow {cleanWindow.LoadedVersion?.ToString()??"未加载"} · 需更新 {cleanWindow.NeedsUpdate}")
             .AppendLine($"过载保护 {quality.BalanceFsrQueue} · 档位 {fg?.Relief} · 光照显存保护 {fg?.LightingMemory} · 临时仅原帧 {fg?.OriginalOnly} · 允许降分辨率 NR {quality.AllowNrRelief} / 动态 DLSS {quality.AllowDynamicRelief}")

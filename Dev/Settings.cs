@@ -28,12 +28,13 @@ public sealed partial class Plugin
         if(action=="preset"||action.StartsWith("preset ")){PresetCommand(args.Trim()[6..].Trim());return;}
         if(fg==null){Toggle();return;}
         if(action=="traceframes"){fg.ToggleFrameTrace();return;}
-        if(action=="filters off"&&quality.PreferFlip&&fg.PendingSettings==null)return;
+        bool restoreFlip=action is "compat off" or "filters off";
+        if(restoreFlip&&quality.PreferFlip&&fg.PendingSettings==null)return;
         var current=fg.SettingsMode(quality);
         var mode=OutputSettings.Command(action,quality,current);
         if(mode==null){Toggle();return;}
         mode=fg.RouteEngine(mode.Value);
-        if(!quality.PreferFlip && action!="filters off" && mode is not (OutputMode.Native or OutputMode.Fsr)){
+        if(!quality.PreferFlip && !restoreFlip && mode is not (OutputMode.Native or OutputMode.Fsr)){
             visible=true;page=2;openDiagnostics=true;return;
         }
         if(trial.Owned && mode is OutputMode.Flip or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip){
@@ -231,15 +232,12 @@ public sealed partial class Plugin
         }
         if(gen.ExclusiveOutput)ImGui.TextWrapped("独占全屏仅支持 FSR FG");
         if(cleanWindow.NeedsUpdate)ImGui.TextColored(Warn,CleanWindowCompat.Warning);
-        // A Present filter on the game HWND cannot see a separate Flip window.
-        // Keep engine and multiplier in the draft for switching back to Flip.
-        bool gameWindow=!draft.Flip;
-        bool nvidia=gen.Rtx||gen.AdapterName.Contains("NVIDIA",StringComparison.OrdinalIgnoreCase);
-        if(Switch(nvidia?"原窗口输出（NVIDIA 滤镜兼容）":"原窗口输出",ref gameWindow,"##gameWindow"))draft.Flip=!gameWindow;
-        if(ImGui.IsItemHovered())ImGui.SetTooltip("滤镜无效或闪烁时可尝试。与详细诊断中的「常驻 Flip」互斥，应用后重载仍保留。");
-        if(gameWindow)
-            ImGui.TextWrapped(nvidia?"保留超分。建议先关闭补帧测试滤镜，再试 FSR FG ×2。使用 XeFG 或 DLSSG 需关闭原窗口输出。":
-                "保留超分，补帧仅支持 FSR FG ×2。使用 XeFG 需关闭原窗口输出。");
+        bool compatibility=!draft.Flip;
+        if(Switch("FSR FG 兼容模式",ref compatibility))
+            draft=draft.WithFsrCompatibility(compatibility);
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("在游戏原窗口内补帧，适合需要游戏滤镜或窗口捕获的场景。关闭后恢复常驻 Flip 和之前的补帧引擎。");
+        if(compatibility)
+            ImGui.TextWrapped("游戏原窗口 · 仅支持 FSR FG ×2 · 保留超分设置");
         Switch("补帧",ref draft.Generation);
         if(gen.WaitingForVram)ImGui.TextColored(Warn,"显存不足 · 正在重试释放 Streamline");
         else if(gen.BudgetBlocked)ImGui.TextColored(Warn,"显存保护中 · 暂停补帧");
@@ -289,7 +287,7 @@ public sealed partial class Plugin
                     if(Segments("fgmult",["×2","×3","×4","自适应"],ref index))draft.Multiplier=index==3?0:index+2;
                 }
             }
-            else ImGui.TextUnformatted("FSR FG ×2 · 游戏原窗口");
+            else ImGui.TextUnformatted("FSR FG ×2");
             Section("补帧参数");
             Row("帧调度");
             int cadence=(int)draft.Cadence;

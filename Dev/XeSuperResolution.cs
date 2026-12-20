@@ -424,7 +424,7 @@ internal sealed unsafe partial class FrameGeneration
                     $" · 候选 {trailCandidates} 保留场景 {trailMatches} 次 尺寸 {trailWidth}×{trailHeight} · 候选前视口 {candidateView.TopLeftX},{candidateView.TopLeftY} {candidateView.Width}×{candidateView.Height} · 追踪 {trailBreak}";
             }
         }
-        log($"XeSS 空间通道 · {w}×{h} → {outWidth}×{outHeight} · rc={rc?.ToString()??"未调用"} · {reason} · PS={probe.Slot} · 连续={consecutiveSpatial} · EASU={easuResult} 调度 {easuDispatches} 尺寸命中 {easuGrids} · {route}{details}");
+        log($"XeSS 空间通道 · {w}×{h} → {outWidth}×{outHeight} · rc={rc?.ToString()??"未调用"} · {reason} · PS={probe.Slot} · 连续={consecutiveSpatial} · EASU={easuResult} 三阶段={chainStep} 调度 {easuDispatches} 尺寸命中 {easuGrids} · {route}{details}");
         LogSpatialEvents();
     }
     private uint lastInputWidth,lastInputHeight,lastOutputWidth,lastOutputHeight;
@@ -599,7 +599,8 @@ internal sealed unsafe partial class FrameGeneration
                 // Only the new bridge supports the display-sized metadata path.
                 if(observeSpatialV4==null)paired&=rt->DepthStencil->ActualWidth==w&&rt->DepthStencil->ActualHeight==h;
                 int rc=3;
-                if(easuResult==1&&paired&&dev->RequestResolutionChange==0){
+                bool chained=chainStep==ChainStep.Ready;
+                if((chained||easuResult==1)&&paired&&dev->RequestResolutionChange==0){
                     rc=applyEasu(easuFrame,sessionPtr,file,depth,motion,target->D3D11Texture2D,
                         w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness);
                     if(rc<0){
@@ -608,11 +609,11 @@ internal sealed unsafe partial class FrameGeneration
                         easuDisabled=true;
                         Volatile.Write(ref easuContext,0);
                         if(xeSession!=0){closeXe(xeSession);xeSession=0;}
-                        log($"XeSS · EASU 提交失败 {rc}，继续空间追踪");
+                        log($"XeSS · {(chained?"三阶段":"EASU")} 提交失败 {rc}，继续空间追踪");
                         rc=3;
                     }
                     if(rc==0&&!easuReported){
-                        log($"XeSS · EASU 放大前输入 {w}×{h} → {dev->Width}×{dev->Height}");
+                        log($"XeSS · {(chained?"三阶段":"EASU")} 放大前输入 {w}×{h} → {dev->Width}×{dev->Height}");
                         easuReported=true;
                     }
                 }

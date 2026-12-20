@@ -171,7 +171,8 @@ public sealed partial class Plugin
     private static string PresetGeneration(OutputSettings o,bool recommended){
         string engine=o.Streamline?o.Cuda?"CUDA XeFG":"DLSSG":o.Intel?"XeFG":"FSR FG";
         if(!o.Generation)return recommended?"关闭 · 预选 "+engine:o.Flip?"关闭 · 保留 Flip":"关闭 · 游戏原生输出";
-        int factor=o.Streamline?o.Multiplier:o.Intel?o.XeMultiplier:2;
+        if(!o.Flip)engine="FSR FG 兼容模式";
+        int factor=!o.Flip?2:o.Streamline?o.Multiplier:o.Intel?o.XeMultiplier:2;
         string cadence=o.Cadence switch{FrameCadence.LowLatency=>"低延迟",FrameCadence.Smooth=>"流畅优先",_=>"均衡"};
         return $"{engine} {(factor==0?"自适应":$"×{factor}")} · {cadence}";
     }
