@@ -289,7 +289,20 @@ struct SpatialPassV2:SpatialPass {
     D3D11_VIEWPORT viewport{};
     DXGI_FORMAT format{};
 };
-static void observe(SpatialPass* pass,ID3D11Texture2D* back,SpatialPassV2* detail){
+// Return false for multiple outputs, including sparse slots. OMGetRenderTargets
+// adds one reference per non-null view, even when a pass is rejected.
+static bool singleOutput(ID3D11DeviceContext* ctx,ComPtr<ID3D11RenderTargetView>& first,
+                         ComPtr<ID3D11DepthStencilView>& depth){
+    ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+    ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,targets,&depth);
+    first.Attach(targets[0]);
+    bool single=true;
+    for(UINT i=1;i<D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT;++i)
+        if(targets[i]){targets[i]->Release();single=false;}
+    return single;
+}
+static void observe(SpatialPass* pass,ID3D11Texture2D* back,SpatialPassV2* detail,
+                    ID3D11Texture2D* sceneDepth=nullptr){
     if(detail){detail->viewport={};detail->format=DXGI_FORMAT_UNKNOWN;}
     if(!pass)return;
     if(pass->input)pass->input->Release();
@@ -300,8 +313,15 @@ static void observe(SpatialPass* pass,ID3D11Texture2D* back,SpatialPassV2* detai
     ComPtr<ID3D11DeviceContext> ctx;dev->GetImmediateContext(&ctx);
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11DepthStencilView> depth;
-    ctx->OMGetRenderTargets(1,&rtv,&depth);
-    if(!rtv||depth)return;
+    if(!singleOutput(ctx.Get(),rtv,depth)||!rtv)return;
+    if(depth){
+        // A colour pass can leave the game's DSV bound. Never accept an
+        // arbitrary depth attachment (e.g. a shadow or character preview).
+        if(!sceneDepth)return;
+        ComPtr<ID3D11Resource> bound;
+        depth->GetResource(&bound);
+        if(bound.Get()!=sceneDepth)return;
+    }
     ComPtr<ID3D11Resource> resource;rtv->GetResource(&resource);
     ComPtr<ID3D11Texture2D> target;
     if(resource.Get()==back||FAILED(resource.As(&target)))return;
@@ -347,10 +367,22 @@ static bool smallView(const SpatialPassV2& pass,UINT w,UINT h){
         vp.Width>=1&&vp.Height>=1&&vp.Width*2<=w+2&&vp.Height*2<=h+2&&
         std::abs(vp.Width*h-vp.Height*w)<=3.f*std::max(w,h);
 }
-API void observeSpatialV3(SpatialTrail* t,ID3D11Texture2D* back,ID3D11Texture2D* next,UINT w,UINT h){
+// The optional unbind is allowed only AFTER the last auxiliary RTV was
+// verified. A subsequent output bind must still find an empty OM stage.
+API void observeSpatialV4(SpatialTrail* t,ID3D11Texture2D* back,ID3D11Texture2D* next,UINT w,UINT h,
+                          ID3D11Texture2D* sceneDepth,int resume){
     if(!t)return;
-    observeSpatialV2(&t->prior,back);
-    t->current={};t->count=0;
+    if(resume&&back&&!next&&!t->pending&&t->output==back&&t->scene.target&&
+       t->hops&&sceneView(t->scene.viewport,w,h)&&smallView(t->prior,w,h)){
+        ComPtr<ID3D11Device> dev;back->GetDevice(&dev);
+        ComPtr<ID3D11DeviceContext> ctx;dev->GetImmediateContext(&ctx);
+        ComPtr<ID3D11RenderTargetView> rtv;
+        ComPtr<ID3D11DepthStencilView> depth;
+        if(singleOutput(ctx.Get(),rtv,depth)&&!rtv&&!depth)return;
+    }
+    observe(&t->prior,back,&t->prior,next&&!t->pending?sceneDepth:nullptr);
+    // Before the output bind, surface the observed viewport for diagnostics.
+    t->current=t->prior.viewport;t->count=0;
     const bool linked=back&&t->output==back&&t->pending&&t->pending==t->prior.target&&smallView(t->prior,w,h)&&
         sceneView(t->scene.viewport,w,h);
     t->output=back;
@@ -372,6 +404,9 @@ API void observeSpatialV3(SpatialTrail* t,ID3D11Texture2D* back,ID3D11Texture2D*
     }
     next->AddRef();t->pending=next;++t->hops;
 }
+API void observeSpatialV3(SpatialTrail* t,ID3D11Texture2D* back,ID3D11Texture2D* next,UINT w,UINT h){
+    observeSpatialV4(t,back,next,w,h,nullptr,0);
+}
 // A game-rendered frame can still feed FG when the pre-scale colour is
 // unavailable. Validate the actual output, viewport, depth and motion first.
 // Only static strings cross the call boundary, consumed before unloading Xe.
@@ -389,7 +424,7 @@ static const char* spatialRejection(ID3D11Device* dev,ID3D11Texture2D* depth,
         if(a.ArraySize!=1)return "depth/motion array";
         if(a.MipLevels!=1)return "depth/motion mips";
         if(a.Width==w&&a.Height==h)continue;
-        // Only V5 with matching game-reported active extents can use a subrect.
+        // Padded buffers require a validated active rect from the game.
         // Accept output-sized storage or matching padded allocations.
         if(!paired||a.Width<w||a.Height<h||a.Width>o.Width||a.Height>o.Height||
            ((a.Width!=o.Width||a.Height!=o.Height)&&(d.Width!=v.Width||d.Height!=v.Height)))

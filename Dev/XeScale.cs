@@ -26,8 +26,24 @@ internal readonly record struct XeScale(int Mode,float Percent,bool Locked,float
     }
     internal static bool SmallPass(uint outputW,uint outputH,uint w,uint h,uint nextW,uint nextH)=>
         w>=128&&h>=72&&w<outputW&&h<outputH&&nextW>0&&nextH>0&&
-        nextW<=w/2+1&&nextH<=h/2+1&&
+        // A quarter-display allocation can hold a much smaller active viewport.
+        // The bridge checks that viewport and the texture identity at the next bind.
+        ((nextW<=w/2+1&&nextH<=h/2+1)||(nextW==outputW/4&&nextH==outputH/4))&&
         Math.Abs((long)nextW*h-(long)nextH*w)<=3L*Math.Max(w,h);
+
+    // Resolve the same active rect at the auxiliary bind and at submission.
+    // A display-sized pair alone cannot prove the active subrect. Require the
+    // game's applied (not requested) height and matching aspect as well.
+    internal static bool SpatialSize(uint outputW,uint outputH,ushort appliedH,float scale,ref uint w,ref uint h,
+                                     uint depthW,uint depthH,uint motionW,uint motionH,out bool paired){
+        paired=false;
+        if(!SceneSize(outputW,outputH,appliedH,scale,ref w,ref h,depthW,depthH,motionW,motionH))return false;
+        paired=depthW==motionW&&depthH==motionH&&(
+            (depthW==w&&depthH==h)||
+            (depthW==outputW&&depthH==outputH&&w<outputW&&h<outputH&&appliedH==h&&
+             Math.Abs((long)w*outputH-(long)h*outputW)<=Math.Max(outputW,outputH)));
+        return true;
+    }
 
     internal static bool SceneSize(uint outputW,uint outputH,ushort appliedH,float scale,ref uint w,ref uint h,
                                    uint depthW=0,uint depthH=0,uint motionW=0,uint motionH=0){

@@ -66,8 +66,9 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
             D3D11_VIEWPORT active{origin,origin,float(w),float(h),0,1};
             bind(sceneRtv.Get(),nullptr);ctx->RSSetViewports(1,&active);
         };
-        auto intermediate=[&](int i=0,bool mismatch=false){
-            observeSpatialV3(&t,output.Get(),fx[i].Get(),w,h);
+        auto intermediate=[&](int i=0,bool mismatch=false,ID3D11Texture2D* sceneDepth=nullptr){
+            if(sceneDepth)observeSpatialV4(&t,output.Get(),fx[i].Get(),w,h,sceneDepth,0);
+            else observeSpatialV3(&t,output.Get(),fx[i].Get(),w,h);
             D3D11_VIEWPORT sub{.5f,.5f,float(w/4),float(h/4),0,1};
             bind(rtv[mismatch?1-i:i].Get(),nullptr);ctx->RSSetViewports(1,&sub);
         };
@@ -101,12 +102,53 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
         begin(1);intermediate();finish(vp,w);
         if(replace()!=5||s)return 77;
         puts("PASS #4 identity, reset, size, unpaired, offset, unrelated SRV and hop limits");
-        for(int mode=0;mode<7;mode++){
-            begin(mode==5?.5f:0);
-            if(mode!=3&&mode!=4)intermediate();
-            if(mode==5)intermediate(1);
+        // #8: a scene may still have the matching DSV attached when the
+        // quarter-size effect is announced, followed by an explicit OM unbind.
+        D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
+        dd.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;dd.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+        ComPtr<ID3D11DepthStencilView> dsv;
+        HR(device->CreateDepthStencilView(z.Get(),&dd,&dsv));
+        auto depthScene=[&](bool multi=false){
+            begin(.5f);
+            ID3D11RenderTargetView* targets[]={sceneRtv.Get(),nullptr,midRtv.Get()};
+            ctx->OMSetRenderTargets(multi?3:1,targets,dsv.Get());
+        };
+        auto unbind=[&](){
+            observeSpatialV4(&t,output.Get(),nullptr,w,h,z.Get(),0);
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        };
+        auto resume=[&](UINT activeWidth){
+            observeSpatialV4(&t,output.Get(),nullptr,activeWidth,h,z.Get(),1);
+            bind(outRtv.Get(),nullptr);ctx->RSSetViewports(1,&half);
+        };
+        auto fallback=[&](){
+            return !t.scene.target&&!t.pending&&replace()==5&&!s&&pixel()==0xff00ff00;
+        };
+        depthScene();intermediate();finish(half,w);
+        if(!fallback())return 83; // legacy observer cannot verify the DSV
+        depthScene();intermediate(0,false,other.Get());finish(half,w);
+        if(!fallback())return 84;
+        depthScene(true);intermediate(0,false,z.Get());finish(half,w);
+        if(!fallback())return 85;
+        depthScene();intermediate(0,false,z.Get());unbind();resume(w-1);
+        if(!fallback())return 86;
+        depthScene();intermediate(0,false,z.Get());unbind();bind(rtv[1].Get(),nullptr);resume(w);
+        if(!fallback())return 87;
+        depthScene();intermediate(0,false,z.Get());unbind();clear();resume(w);
+        if(!fallback())return 88;
+        puts("PASS #8 legacy, foreign depth, MRT, stale dimensions, interrupted unbind and reset");
+        for(int mode=0;mode<10;mode++){
+            if(mode>=7){
+                if(mode==8)begin(.5f);else depthScene();
+                intermediate(0,false,z.Get());
+                if(!t.scene.target||t.pending!=fx[0].Get())return 89;
+            }else{
+                begin(mode==5?.5f:0);
+                if(mode!=3&&mode!=4)intermediate();
+                if(mode==5)intermediate(1);
+            }
             auto current=mode==1?render:(mode==2||mode==4)?vp:half;
-            finish(current,w);
+            if(mode>=8){unbind();resume(w);}else finish(current,w);
             if(mode==6)bind(outRtv.Get(),first.Get(),5);
             if(t.hops!=(mode==5?2:mode==3||mode==4?0:1))return 78;
             auto start=GetTickCount64();
@@ -118,8 +160,9 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
             auto color=pixel();
             if((color&255)<150||((color>>8)&255)>80||s->prevW!=w||s->prevH!=h||t.count!=1||
                 t.current.TopLeftX!=current.TopLeftX||t.current.Width!=current.Width||probe.slot!=(mode==6?5:-1))return 80;
-            printf("PASS #4 %ux%u hops=%u origin=%.1f current=%.0fx%.0f PS=%d %s pixel=%08x\n",
-                w,h,t.hops,current.TopLeftX,current.Width,current.Height,probe.slot,probe.reason,color);
+            if(mode>=7&&(!probe.reason||strcmp(probe.reason,"tracked scene")))return 90;
+            printf("PASS #%d %ux%u mode=%d hops=%u origin=%.1f current=%.0fx%.0f PS=%d %s pixel=%08x\n",
+                mode>=7?8:4,w,h,mode,t.hops,current.TopLeftX,current.Width,current.Height,probe.slot,probe.reason,color);
         }
         clear();
         if(t.scene.target||t.pending||t.prior.target||t.hops||t.output)return 81;

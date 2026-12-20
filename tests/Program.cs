@@ -40,6 +40,23 @@ static void Check(bool ok,string reason)
         !XeScale.SmallPass(3840,2160,1920,1080,1920,1080)&&!XeScale.SmallPass(3840,2160,1920,1080,512,512)&&
         !XeScale.SmallPass(3840,2160,3840,2160,960,540)&&!XeScale.SmallPass(3840,2160,0,0,1,1),
         "XeSS #4 bounded auxiliary colour pass");
+    foreach(var (sw,sh) in new (uint,uint)[]{(1973,1110),(2259,1271),(2954,1662),(1280,720)}){
+        uint x=3840,y=2160;
+        Check(!XeScale.SmallPass(3840,2160,x,y,960,540),"#8 raw display metadata hides the intermediate");
+        Check(XeScale.SpatialSize(3840,2160,(ushort)sh,sw/3840f,ref x,ref y,3840,2160,3840,2160,out var paired)&&
+            paired&&x==sw&&y==sh&&XeScale.SmallPass(3840,2160,x,y,960,540)&&
+            XeScale.SmallPass(3840,2160,x,y,sw/4,sh/4),"#8 4K display storage and active viewport");
+        Check(XeScale.SpatialSize(3840,2160,(ushort)sh,sw/3840f,ref x,ref y,sw,sh,sw,sh,out paired)&&paired,
+            "#8 active pair at submission");
+        Check(XeScale.SpatialSize(3840,2160,(ushort)sh,sw/3840f,ref x,ref y,3840,2160,sw,sh,out paired)&&!paired,
+            "#8 reject mixed resource sizes");
+        Check(XeScale.SpatialSize(3840,2160,(ushort)(sh+8),sw/3840f,ref x,ref y,3840,2160,3840,2160,out paired)&&!paired,
+            "#8 reject stale applied height");
+        x+=12;
+        Check(XeScale.SpatialSize(3840,2160,(ushort)sh,sw/3840f,ref x,ref y,3840,2160,3840,2160,out paired)&&!paired,
+            "#8 reject unrelated aspect");
+    }
+    Console.WriteLine("PASS XeSS #8 active rect, quarter-display allocation and depth/motion validation");
     uint w=1920,h=1080;
     Check(!XeScale.SceneSize(1920,1080,1080,.5f,ref w,ref h),"no scaled backbuffer");
     Check(XeScale.SceneSize(1920,1080,720,.66f,ref w,ref h)&&w==1280&&h==720,"applied subrect");

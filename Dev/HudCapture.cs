@@ -59,10 +59,11 @@ internal sealed unsafe partial class FrameGeneration
     {
         using var lease=targetCallbacks.Enter();
         if(!lease.Entered){targetHook!.OriginalDisposeSafe(ctx,cmd);return;}
-        if(UseXe && cmd!=null && cmd->RenderTargetCount==1){
+        if(UseXe&&cmd!=null&&(cmd->RenderTargetCount==1||
+            (cmd->RenderTargetCount==0&&cmd->DepthBuffer==null&&consecutiveSpatial))){
             try{TrackScene(cmd);}catch(Exception e){XeError(e.Message);}
         }
-        else if(consecutiveSpatial)lock(gate)ClearSpatialPass();
+        else if(consecutiveSpatial)lock(gate)ClearSpatialPass("多目标或深度切换");
         if(afterEval && cmd!=null && cmd->RenderTargetCount!=1)
             hudProbe.Target(false,false,false);
         if(afterEval && cmd!=null && cmd->RenderTargetCount==1){
