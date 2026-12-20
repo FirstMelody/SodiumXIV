@@ -1403,6 +1403,11 @@ try{
         $bg.BackgroundLimit=$case[0]
         if($capForWindow.Invoke($null,@($bg,$false,$false,[float]0)) -ne $case[1]){throw "Bad background bounds $case"}
     }
+    $pulse=$type.GetMethod('BackgroundPulseInterval',$static)
+    foreach($case in @('',0),@('bad',0),@('-1',0),@('0',0),@('100',100),@('1000',250),@('3000',500),@('5000',0),@('10000',0)){
+        if($pulse.Invoke($null,@($case[0])) -ne $case[1]){throw "Bad background message interval $case"}
+    }
+    'PASS: use bounded background WM_NULL only with a shortened Windows hang timeout'
     'PASS: independent background cap, immediate hide, native mode, bounds, drafts and DTR persistence'
     $paceUntil=$limiterType.GetMethod('PaceUntil',$flags)
     $stillAway=[Func[bool]]{return $false}
