@@ -1026,7 +1026,7 @@ struct Engine {
         ready=false;
         DXGI_SWAP_CHAIN_DESC desc{};CHECK(sc->GetDesc(&desc));
         if(!test && (GetForegroundWindow()!=desc.OutputWindow||IsIconic(desc.OutputWindow))){skipped=true;return 0;}
-        if(color.wide()&&display.stale(desc.OutputWindow,GetTickCount64()))return fgcolor::changed;
+        if(color.wide()&&(display.stale(desc.OutputWindow,GetTickCount64())||color.sourceChanged(sc,GetTickCount64())))return fgcolor::changed;
         if(desc.SwapEffect!=DXGI_SWAP_EFFECT_DISCARD&&desc.SwapEffect!=DXGI_SWAP_EFFECT_FLIP_DISCARD)return fgcolor::invalidSurface;
         ComPtr<ID3D11Texture2D> back;
         CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&back)));
@@ -1175,6 +1175,7 @@ struct Engine {
         queuedPlain=plain;
         ready=false;
         if(busy||!unified||!sc)return -__LINE__;
+        if(color.followSource&&color.sourceChanged(sc,GetTickCount64()))return fgcolor::changed;
         auto& s=layers::current;
         const bool staged=s.captured&&s.finalImage.Get()==input[0].image.Get();
         const bool sameRuntime=runtime&&runtime==s.runtime;

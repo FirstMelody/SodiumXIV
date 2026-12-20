@@ -57,9 +57,9 @@ CUDA XeFG 使用第三方兼容包，仅建议离线使用。缺少运行库时�
 
 已用 RenoDX 等组件输出 HDR10 时，保持 Windows HDR 开启，在「补帧」页查看画面格式。SodiumXIV 读取游戏实际后缓冲，保留原始位深。它不会开启系统 HDR，也不会把 8 位 SDR 转为 HDR。
 
-10 位输入默认跟随游戏所在显示器。若 Windows 开了 HDR，但游戏实际输出 10 位 SDR，可将「10 位输入」改为「SDR」并应用。已确认来源为 PQ / BT.2020 时也可手动选「HDR10」。详细诊断会分别列出交换链声明和实际后缓冲格式。
+10 位输入默认优先读取 RenoDX 等组件写入的交换链色彩空间。没有有效标记时跟随游戏所在显示器。若 Windows 开了 HDR，但游戏实际输出 10 位 SDR，可将「10 位输入」改为「SDR」并应用。已确认来源为 PQ / BT.2020 时也可手动选「HDR10」。详细诊断会分别列出交换链声明和实际后缓冲格式。
 
-FP16 scRGB 建议用常驻 Flip 或 FSR FG。XeFG、CUDA XeFG 和兼容版 DLSSG 请使用 HDR10。高精度输出使用不透明 UI 遮罩。更新前若已使用过 Streamline 补帧，请完整重启一次游戏以加载新宿主。
+FP16 scRGB 建议用常驻 Flip 或 FSR FG。XeFG、CUDA XeFG 和兼容版 DLSSG 请使用 HDR10。选择这些引擎时，若检测到 FP16 scRGB 且已安装 FSR 运行库，正常启动会临时改用 FSR FG + Flip，保留已保存的引擎设置。限时测试不会自动切换。高精度输出使用不透明 UI 遮罩。更新前若已使用过 Streamline 补帧，请完整重启一次游戏以加载新宿主。
 
 ### NVIDIA 游戏滤镜
 

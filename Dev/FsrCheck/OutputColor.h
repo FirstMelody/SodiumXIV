@@ -18,11 +18,31 @@ static_assert(sizeof(Info)==6*sizeof(UINT));
 
 // DXGI exposes no GetColorSpace1 on the source swap chain. An 8-bit game
 // stays SDR even on an HDR desktop. RGB10 is ambiguous, so consult the
-// output that actually owns the game HWND, including on hybrid laptops.
+// source first, then the monitor that owns the game HWND.
+// RenoDX src/utils/swapchain.hpp writes SKID_SWAP_CHAIN_COLOR_SPACE after
+// SetColorSpace1. This belongs to the input chain, never the output window.
+inline constexpr GUID sourceSpaceId={0x018b57e4,0x1493,0x4953,{0xad,0xf2,0xde,0x6d,0x99,0xcc,0x05,0xe5}};
+inline UINT sourceEncoding(IDXGISwapChain* sc){
+    DXGI_COLOR_SPACE_TYPE value{};
+    UINT bytes=sizeof(value);
+    if(!sc||sc->GetPrivateData(sourceSpaceId,&bytes,&value)!=S_OK||bytes!=sizeof(value))return 0;
+    return value==pq?2u:value==sdr?1u:0u;
+}
 struct Color {
     DXGI_FORMAT format=DXGI_FORMAT_R8G8B8A8_UNORM;
     DXGI_COLOR_SPACE_TYPE space=sdr;
     float minNits{},maxNits=80;
+    bool followSource=false;
+    UINT sourceMode=0,desktopMode=0;
+    ULONGLONG nextSourceCheck=0;
+    bool sourceChanged(IDXGISwapChain* sc,ULONGLONG now){
+        if(!followSource||now<nextSourceCheck)return false;
+        nextSourceCheck=now+500;
+        auto mode=sourceEncoding(sc);
+        if(mode==sourceMode)return false;
+        sourceMode=mode;
+        return (mode?mode:desktopMode)!=(space==pq?2u:1u);
+    }
     bool hdr()const{return space==pq||space==linear;}
     bool wide()const{return format!=DXGI_FORMAT_R8G8B8A8_UNORM;}
     bool supports(bool xe,bool compatDlss)const{
@@ -32,6 +52,7 @@ struct Color {
         return d.Format==format&&d.SampleDesc.Count==1&&d.ArraySize==1&&d.MipLevels==1;
     }
     int select(const D3D11_TEXTURE2D_DESC& d,const DXGI_OUTPUT_DESC1* display,UINT rgb10=0){
+        followSource=false;
         format=d.Format;
         if(!matches(d))return invalidSurface;
         space=sdr;minNits=0;maxNits=80;
@@ -115,7 +136,15 @@ inline HRESULT probe(IDXGISwapChain* sc,const DXGI_SWAP_CHAIN_DESC& desc,Color& 
     DXGI_OUTPUT_DESC1 display{};
     const bool found=(d.Format==DXGI_FORMAT_R10G10B10A2_UNORM||d.Format==DXGI_FORMAT_R16G16B16A16_FLOAT)&&
         output.read(desc.OutputWindow,display);
-    int rc=color.select(d,found?&display:nullptr,rgb10);
+    const bool automatic=d.Format==DXGI_FORMAT_R10G10B10A2_UNORM&&rgb10==0;
+    const UINT encoding=automatic?sourceEncoding(sc):rgb10;
+    int rc=color.select(d,found?&display:nullptr,encoding);
+    if(!rc&&automatic){
+        color.followSource=true;
+        color.sourceMode=encoding;
+        color.desktopMode=found?(display.ColorSpace==pq?2u:1u):0;
+        color.nextSourceCheck=0;
+    }
     if(info)info->space=color.space;
     return rc;
 }

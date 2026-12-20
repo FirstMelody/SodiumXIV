@@ -1,5 +1,5 @@
 // Offline DX11 -> DX12 test. Run from the native build directory.
-// ColorSmoke [rgb10|pq|scrgb|sdr] [fsr|xe|cuda|dlss] [--foreground] [--plates|--plates-low|--issue3|--issue4|--issue5].
+// ColorSmoke [rgb10|pq|scrgb|sdr] [fsr|xe|cuda|dlss] [--foreground] [--plates|--plates-low|--issue3|--issue4|--issue4-padded|--issue5].
 // The desktop HDR setting is never changed.
 #include "Bridge.cpp"
 #include <DirectXMath.h>
@@ -44,7 +44,7 @@ int main(int argc,char** argv){
     if(fp16&&(backend=="cuda"||backend=="xe"))return 9;
     const int next=foreground?4:3;
     const std::string_view scenario=argc>next?argv[next]:"";
-    const bool issue3=scenario=="--issue3",issue4=scenario=="--issue4",issue5=scenario=="--issue5";
+    const bool issue3=scenario=="--issue3",padded=scenario=="--issue4-padded",issue4=scenario=="--issue4"||padded,issue5=scenario=="--issue5";
     if(issue4&&(mode!="sdr"||backend!="fsr"))return 46;
     if(issue5&&mode!="rgb10")return 41;
     const bool low=scenario=="--plates-low"&&backend=="cuda";
@@ -55,7 +55,8 @@ int main(int argc,char** argv){
     if(issue3){w=2560;h=1600;}
     if(issue4){w=1080;h=1920;}
     if(issue5){w=1920;h=1080;}
-    const UINT rw=issue4?972:slow?1522:w,rh=issue4?1728:slow?800:h;
+    if(padded){w=2560;h=1440;}
+    const UINT rw=padded?1969:issue4?972:slow?1522:w,rh=padded?1108:issue4?1728:slow?800:h;
     DXGI_SWAP_CHAIN_DESC d{};
     d.BufferDesc.Width=w;d.BufferDesc.Height=h;d.SampleDesc.Count=1;d.BufferCount=2;
     d.BufferDesc.Format=fp16?DXGI_FORMAT_R16G16B16A16_FLOAT:ten?DXGI_FORMAT_R10G10B10A2_UNORM:DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -74,6 +75,26 @@ int main(int argc,char** argv){
     Engine e;
     CHECK(fgcolor::probe(sc.Get(),original,e.color,output,&info));
     if(info.reported!=DXGI_FORMAT_R8G8B8A8_UNORM||info.actual!=d.BufferDesc.Format||info.samples!=1)return 10;
+    if(ten){
+        auto mark=[&](DXGI_COLOR_SPACE_TYPE space){return sc->SetPrivateData(fgcolor::sourceSpaceId,sizeof(space),&space);};
+        CHECK(mark(fgcolor::pq));
+        CHECK(fgcolor::probe(sc.Get(),original,e.color,output,&info));
+        if(info.space!=fgcolor::pq||!e.color.followSource||e.color.sourceChanged(sc.Get(),100))return 51;
+        CHECK(mark(fgcolor::sdr));
+        if(e.color.sourceChanged(sc.Get(),101)||!e.color.sourceChanged(sc.Get(),600))return 52;
+        CHECK(fgcolor::probe(sc.Get(),original,e.color,output,&info));
+        if(info.space!=fgcolor::sdr)return 53;
+        CHECK(fgcolor::probe(sc.Get(),original,e.color,output,&info,2));
+        if(info.space!=fgcolor::pq||e.color.sourceChanged(sc.Get(),2000))return 54;
+        CHECK(mark(fgcolor::linear));
+        if(fgcolor::sourceEncoding(sc.Get())!=0)return 55;
+        BYTE malformed=0;
+        CHECK(sc->SetPrivateData(fgcolor::sourceSpaceId,sizeof(malformed),&malformed));
+        if(fgcolor::sourceEncoding(sc.Get())!=0)return 56;
+        CHECK(sc->SetPrivateData(fgcolor::sourceSpaceId,0,nullptr));
+        CHECK(fgcolor::probe(sc.Get(),original,e.color,output,&info));
+        puts("PASS: RenoDX RGB10 source PQ, late SDR, manual override and invalid/missing tags");
+    }
     if(issue5){
         // Lightwarden retains its RGB10 upgrade across the game's resize.
         // The first probe must not hold the old buffer or trust format 28.
@@ -86,7 +107,12 @@ int main(int argc,char** argv){
     CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&back)));
     D3D11_TEXTURE2D_DESC td{};back->GetDesc(&td);
     DXGI_OUTPUT_DESC1 testDisplay{};testDisplay.ColorSpace=mode=="pq"?fgcolor::pq:fgcolor::sdr;
-    CHECK(e.color.select(td,&testDisplay));
+    if(mode=="pq"){
+        auto source=fgcolor::pq;
+        CHECK(sc->SetPrivateData(fgcolor::sourceSpaceId,sizeof(source),&source));
+        CHECK(fgcolor::probe(sc.Get(),original,e.color,output,&info));
+        if(!e.color.followSource||e.color.space!=fgcolor::pq)return 57;
+    }else CHECK(e.color.select(td,&testDisplay));
     if(issue5&&(!e.color.wide()||e.color.hdr()||e.color.space!=fgcolor::sdr))return 43;
     td.MiscFlags=td.BindFlags=0;td.Usage=D3D11_USAGE_STAGING;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     CHECK(device->CreateTexture2D(&td,nullptr,&read));
@@ -97,7 +123,7 @@ int main(int argc,char** argv){
     td.Usage=D3D11_USAGE_DEFAULT;td.CPUAccessFlags=0;
     // #4 has actual render-sized depth and motion textures, not just
     // a smaller active rectangle inside display-sized allocations.
-    if(issue4){td.Width=rw;td.Height=rh;}
+    if(issue4&&!padded){td.Width=rw;td.Height=rh;}
     td.Format=DXGI_FORMAT_R24G8_TYPELESS;td.BindFlags=D3D11_BIND_DEPTH_STENCIL;
     CHECK(device->CreateTexture2D(&td,nullptr,&z));
     td.Format=DXGI_FORMAT_R16G16_FLOAT;td.BindFlags=D3D11_BIND_RENDER_TARGET;
@@ -300,7 +326,14 @@ int main(int argc,char** argv){
         if(!e.wait(e.submitted)||e.realCount!=frames||!e.generatedCount||e.fault)return 20;
         if(e.useIntel&&!e.intel.canCompose()&&e.intel.composing)return 21;
         if(e.swap&&e.drainPresents())return 22;
-        if(issue4)puts("PASS: #4 FSR FG with 972x1728 depth and motion, 1080x1920 output and history reset");
+        if(issue4)printf("PASS: #4 FSR FG active %ux%u, %ux%u output, padded=%d and history reset\n",rw,rh,w,h,padded);
+        if(mode=="pq"){
+            auto source=fgcolor::sdr;
+            CHECK(sc->SetPrivateData(fgcolor::sourceSpaceId,sizeof(source),&source));
+            e.color.nextSourceCheck=0;
+            if(e.enqueue(sc.Get(),true)!=fgcolor::changed)return 58;
+            puts("PASS: tagged HDR10 capture and same-format source change before enqueue");
+        }
         // A same-size format change must never reach CopyResource.
         if(issue5){
             target.Reset();back.Reset();

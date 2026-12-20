@@ -2,7 +2,7 @@
 // #4: replay the initial portrait report and both scaled landscape reports.
 // Feed deliberately different colours through the scene, upscale and final
 // passes. Only the red, low-resolution source may reach the XeSS history.
-static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT W,UINT H,UINT w,UINT h){
+static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT W,UINT H,UINT w,UINT h,bool padded=false){
     wchar_t path[MAX_PATH];GetFullPathNameW(L"bin\\libxess.dll",MAX_PATH,path,nullptr);
     D3D11_TEXTURE2D_DESC d{};d.Width=W;d.Height=H;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
     d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -18,7 +18,7 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
     auto sample=d;sample.Width=sample.Height=1;sample.Usage=D3D11_USAGE_STAGING;
     sample.BindFlags=0;sample.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     HR(device->CreateTexture2D(&sample,nullptr,&read));
-    d.Width=w;d.Height=h;d.Format=DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    if(!padded){d.Width=w;d.Height=h;}d.Format=DXGI_FORMAT_R8G8B8A8_TYPELESS;
     HR(device->CreateTexture2D(&d,nullptr,&scene));
     D3D11_RENDER_TARGET_VIEW_DESC rd{};rd.Format=sample.Format;rd.ViewDimension=D3D11_RTV_DIMENSION_TEXTURE2D;
     HR(device->CreateRenderTargetView(scene.Get(),&rd,&sceneRtv));
@@ -43,13 +43,54 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
         ID3D11ShaderResourceView* empty[8]{};ctx->PSSetShaderResources(0,8,empty);
         ctx->OMSetRenderTargets(1,&target,nullptr);ctx->PSSetShaderResources(slot,1,&view);
     };
-    Session* s=nullptr;SpatialPass pass{};
+    Session* s=nullptr;SpatialPassV2 pass{};
     SpatialProbe probe{};
-    auto apply=[&](){return replaceSpatialV4(&s,path,z.Get(),v.Get(),output.Get(),w,h,1,0,.24f,&pass,&probe);};
-    bind(midRtv.Get(),first.Get());observeSpatial(&pass,output.Get());
+    auto apply=[&](int paired=1){return replaceSpatialV5(&s,path,z.Get(),v.Get(),output.Get(),w,h,1,0,.24f,&pass,&probe,paired);};
+    bind(midRtv.Get(),first.Get());observeSpatialV2(&pass,output.Get());
     if(pass.target!=mid.Get()||pass.input!=first.Get())return 41;
     if(apply()!=3||!probe.reason||strcmp(probe.reason,"RTV mismatch"))return 42; // wrong output target
     bind(outRtv.Get(),unrelated.Get());
+    if(padded){
+        bind(outRtv.Get(),nullptr);
+        int rc=apply();
+        printf("#4 %ux%u inside %ux%u PS=%d rc=%d reason=%s\n",w,h,W,H,probe.slot,rc,probe.reason?probe.reason:"-");
+        if(rc!=5||s||pixel()!=0xff00ff00)return 55;
+        if(apply(0)!=3||s)return 56;
+        if(replaceSpatialV4(&s,path,z.Get(),v.Get(),output.Get(),w,h,1,0,0,&pass,&probe)!=3||s)return 57;
+        auto prior=[&](float left){
+            D3D11_VIEWPORT active{left,0,float(w),float(h),0,1};
+            ctx->RSSetViewports(1,&active);
+            bind(sceneRtv.Get(),nullptr);observeSpatialV2(&pass,output.Get());
+            ctx->RSSetViewports(1,&vp);bind(outRtv.Get(),nullptr);
+        };
+        prior(1);if(apply()!=5||s)return 58;
+        prior(0);
+        auto bad=d;bad.Width=w-1;bad.Height=h;
+        ComPtr<ID3D11Texture2D> shortDepth;
+        HR(device->CreateTexture2D(&bad,nullptr,&shortDepth));
+        if(replaceSpatialV5(&s,path,shortDepth.Get(),v.Get(),output.Get(),w,h,1,0,0,&pass,&probe,1)!=3||s)return 63;
+        vp.Width--;ctx->RSSetViewports(1,&vp);
+        if(apply()!=3||s)return 64;
+        vp.Width++;
+        prior(0);bind(outRtv.Get(),unrelated.Get());if(apply()!=5||s)return 59;
+        observeSpatialV2(&pass,nullptr);bind(outRtv.Get(),nullptr);
+        if(apply()!=5||s)return 60;
+        for(int slot:{-1,0,5}){
+            prior(0);
+            if(slot>=0)bind(outRtv.Get(),first.Get(),slot);
+            ctx->ClearRenderTargetView(outRtv.Get(),green);
+            auto start=GetTickCount64();
+            while((rc=apply())!=0){
+                if(rc<0||rc>2||GetTickCount64()-start>20000){printf("padded rc=%d\n",rc);return 61;}
+                Sleep(5);
+            }
+            auto color=pixel();
+            if((color&255)<150||((color>>8)&255)>80||s->prevW!=w||s->prevH!=h)return 62;
+            printf("PASS #4 padded %ux%u PS=%d scene=%08x\n",w,h,slot,color);
+        }
+        observeSpatialV2(&pass,nullptr);closeXe(s);Sleep(150);
+        return 0;
+    }
     if(apply()!=5||s||pixel()!=0xff00ff00)return 43; // verified game image only
     vp.Width--;ctx->RSSetViewports(1,&vp);
     if(apply()!=3||s||!probe.reason||strcmp(probe.reason,"viewport"))return 44;
@@ -64,7 +105,7 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
        replaceSpatialV3(&s,path,z.Get(),multiMotion.Get(),output.Get(),w,h,1,0,0,&pass)!=3||s)return 50;
     bind(outRtv.Get(),first.Get(),2); // plausible size but not the preceding target
     if(apply()!=5||s||pixel()!=0xff00ff00)return 51;
-    observeSpatial(&pass,nullptr);bind(outRtv.Get(),second.Get());
+    observeSpatialV2(&pass,nullptr);bind(outRtv.Get(),second.Get());
     if(pass.target||pass.input||apply()!=5||s||pixel()!=0xff00ff00||!probe.reason||strcmp(probe.reason,"verified game frame"))return 46;
     if(replaceSpatialV3(&s,path,z.Get(),v.Get(),output.Get(),w,h,1,0,0,&pass)!=5||s)return 52;
     vp.TopLeftX=1;ctx->RSSetViewports(1,&vp);
@@ -73,14 +114,14 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
     if(replaceSpatialV2(&s,path,z.Get(),v.Get(),output.Get(),w,h,1,0,0)!=3||s)return 47;
     puts("PASS #4 unmatched source, output, viewport, frame reset and V2 fallback");
     for(int mode=0;mode<6;mode++){
-        if(mode==0){bind(midRtv.Get(),first.Get());observeSpatial(&pass,output.Get());bind(outRtv.Get(),second.Get());}
-        if(mode==1){bind(sceneRtv.Get(),nullptr);observeSpatial(&pass,output.Get());bind(outRtv.Get(),first.Get(),5);}
+        if(mode==0){bind(midRtv.Get(),first.Get());observeSpatialV2(&pass,output.Get());bind(outRtv.Get(),second.Get());}
+        if(mode==1){bind(sceneRtv.Get(),nullptr);observeSpatialV2(&pass,output.Get());bind(outRtv.Get(),first.Get(),5);}
         if(mode==2)bind(outRtv.Get(),first.Get());
-        if(mode==3){bind(midRtv.Get(),first.Get());observeSpatial(&pass,output.Get());bind(outRtv.Get(),second.Get(),4);}
+        if(mode==3){bind(midRtv.Get(),first.Get());observeSpatialV2(&pass,output.Get());bind(outRtv.Get(),second.Get(),4);}
         if(mode==4||mode==5){
             bool twoStage=mode==4;
             bind(twoStage?midRtv.Get():sceneRtv.Get(),twoStage?first.Get():nullptr);
-            observeSpatial(&pass,output.Get());
+            observeSpatialV2(&pass,output.Get());
             bind(outRtv.Get(),unrelated.Get());
             auto matched=twoStage?second.Get():first.Get();
             ctx->PSSetShaderResources(twoStage?4:7,1,&matched);
@@ -95,7 +136,7 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
         if((mode==4&&probe.slot!=4)||(mode==5&&probe.slot!=7))return 54;
         auto color=pixel();
         if((color&255)<150||((color>>8)&255)>80||s->prevW!=w||s->prevH!=h)return 49;
-        observeSpatial(&pass,nullptr);
+        observeSpatialV2(&pass,nullptr);
         printf("PASS #4 mode=%d %ux%u -> %ux%u scene readback=%08x\n",mode,w,h,W,H,color);
     }
     closeXe(s);Sleep(150);

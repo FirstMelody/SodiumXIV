@@ -16,7 +16,7 @@ internal sealed unsafe partial class FrameGeneration
     private delegate* unmanaged<nint*,nint*,void*,char*,void*,ColorInfo*,int,int> standaloneOpenColor;
     private volatile int rgb10Mode;
     private int sessionRgb10;
-    internal volatile bool SawRgb10;
+    internal volatile bool SawRgb10,ScRgb;
     private bool ColorNeedsRestart=>engine!=0&&SawRgb10&&sessionRgb10!=rgb10Mode;
     private const int ColorChanged=-4102;
     private const int LegacyBridgeMismatch=-4107;
@@ -63,6 +63,7 @@ internal sealed unsafe partial class FrameGeneration
     private void RecordColor(ColorInfo info,int result,int mode){
         ColorLabel="";
         SawRgb10=info.Actual==24;
+        ScRgb=result==0&&info.Actual==10&&info.Space==1;
         sessionRgb10=mode;
         if(info.Width==0){ColorReport="";return;}
         var label=ColorName(info.Actual,info.Space);
@@ -81,6 +82,18 @@ internal sealed unsafe partial class FrameGeneration
         LegacyBridgeMismatch=>"当前补帧桥仅支持 8 位 RGBA8，请更新 SodiumXIV 及其原生桥并重启游戏",
         _=>""
     };
+    // The native colour gate runs before launching the presentation worker.
+    // Retry once with an installed FP16-capable engine, never mutate preferences.
+    private bool TryScRgbFallback(int code,ColorInfo info){
+        if(code!=-4104||info.Actual!=10||info.Space!=1||info.Samples!=1||trialRequested||
+           !Combined||(!IntelActive&&!DlssActive)||pendingMode!=null||session!=0||engine!=0||
+           Runtimes.Missing(OutputMode.FsrFlip)!=null)return false;
+        CloseCombined();
+        pendingMode=OutputMode.FsrFlip;
+        pendingTrial=false;
+        ComboNote("当前引擎不支持 FP16 scRGB，本次改用 FSR FG + Flip，保留已保存的引擎设置");
+        return true;
+    }
     private void StopColorOutput(int code){
         // Never re-open the same unsupported surface once per auto-recovery
         // window. An explicit request re-arms Flip without changing preferences.

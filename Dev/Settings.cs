@@ -218,11 +218,14 @@ public sealed partial class Plugin
         if(gen.WideColor){
             ImGui.TextWrapped($"画面格式 · {gen.ColorLabel}");
             if(ImGui.IsItemHovered())ImGui.SetTooltip(gen.ColorReport);
+            if(gen.ScRgb&&gen.ActiveMode==OutputMode.FsrFlip&&
+               gen.LastRequest is OutputMode.IntelFlip or OutputMode.CudaFlip or OutputMode.DlssFlip)
+                ImGui.TextWrapped("当前引擎不支持 scRGB，本次使用 FSR FG。要用原引擎，请将 RenoDX 输出改为 HDR10 后重启游戏。");
         }
         if(gen.SawRgb10||draft.Rgb10!=0){
             Row("10 位输入");
             Segments("rgb10",["自动","SDR","HDR10"],ref draft.Rgb10,hints:[
-                "按游戏所在显示器的 Windows HDR 状态判断。仅影响 RGB10A2 输入。",
+                "优先读取 RenoDX 等写入的交换链色彩空间，缺少标记时按游戏所在显示器的 Windows HDR 状态判断。仅影响 RGB10A2 输入。",
                 "用于 10 位 SDR 画面，例如 Windows HDR 已开，但游戏没有输出 PQ。",
                 "用于 RenoDX 等输出的 PQ / BT.2020 画面。此选项不会将 SDR 转成 HDR。"]);
         }

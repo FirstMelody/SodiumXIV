@@ -894,6 +894,7 @@ internal sealed unsafe partial class FrameGeneration
                 }
                 RecordColor(color,hr,encoding);
                 if(hr<0){
+                    if(TryScRgbFallback(hr,color))return;
                     if(ColorError(hr).Length!=0){StopColorOutput(hr);return;}
                     ComboFail(hr switch{
                         unchecked((int)0x80070005)=>"请切回游戏窗口",

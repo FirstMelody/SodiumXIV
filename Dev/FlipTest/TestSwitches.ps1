@@ -106,6 +106,16 @@ foreach($folder in 'FSR','XeSS','Streamline'){
     $hash=(Get-Content "$($emptyRoot.FullName)/$folder/bridge.sha256" -Raw).Trim()
     if((Get-FileHash "$($emptyRoot.FullName)/$folder/$hash.dll").Hash -ne $hash){throw 'Missing bridge'}
 }
+$passType=$type.GetNestedType('SpatialPass',[Reflection.BindingFlags]::NonPublic)
+if([Runtime.InteropServices.Marshal]::SizeOf([type]$passType) -ne 48){throw 'XeSS V5 pass layout mismatch'}
+$xeHash=(Get-Content "$($emptyRoot.FullName)/XeSS/bridge.sha256" -Raw).Trim()
+$xeBridge=[Runtime.InteropServices.NativeLibrary]::Load("$($emptyRoot.FullName)/XeSS/$xeHash.dll")
+try{
+    foreach($symbol in 'observeSpatial','observeSpatialV2','replaceSpatialV2','replaceSpatialV3','replaceSpatialV4','replaceSpatialV5'){
+        [void][Runtime.InteropServices.NativeLibrary]::GetExport($xeBridge,$symbol)
+    }
+    'PASS: XeSS V5 pass ABI and legacy bridge exports'
+}finally{[Runtime.InteropServices.NativeLibrary]::Free($xeBridge)}
 $uiTest=$ctor.Invoke(@($emptyRoot.FullName,[Action[string]]{param($line)}))
 try{
     $prefUi=$type.GetProperty('UiDetect',$flags)
@@ -760,6 +770,25 @@ try{
     $recordColor.Invoke($retryProbe,@($info,0,0))
     if($type.GetProperty('WideColor',$flags).GetValue($retryProbe) -or
         $type.GetField('SawRgb10',$flags).GetValue($retryProbe)){throw 'Stale RGB10 state after returning to SDR8'}
+    $hdr=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+    try{
+        $fallback=$type.GetMethod('TryScRgbFallback',$flags)
+        $hdrInfo=[Activator]::CreateInstance($colorType)
+        $hdrInfo.Actual=10
+        $hdrInfo.Space=1
+        $hdrInfo.Samples=1
+        $type.GetField('Combined',$flags).SetValue($hdr,$true)
+        $type.GetField('IntelActive',$flags).SetValue($hdr,$true)
+        $type.GetField('trialRequested',$flags).SetValue($hdr,$true)
+        if($fallback.Invoke($hdr,@(-4104,$hdrInfo))){throw 'scRGB overrode trial'}
+        $type.GetField('trialRequested',$flags).SetValue($hdr,$false)
+        if($fallback.Invoke($hdr,@(-4103,$hdrInfo)) -or $fallback.Invoke($hdr,@(-4104,$info)) -or
+           !$fallback.Invoke($hdr,@(-4104,$hdrInfo)) -or $fallback.Invoke($hdr,@(-4104,$hdrInfo)) -or
+           $type.GetProperty('SelectedMode',$flags).GetValue($hdr).ToString() -ne 'FsrFlip'){
+            throw 'Expected one scRGB fallback for an incompatible backend only'
+        }
+        'PASS: scRGB fallback to FSR Flip, trial and duplicate suppression'
+    }finally{$hdr.Dispose()}
     $legacy=$type.GetMethod('LegacyColorError',$static)
     foreach($case in @(@(28,1,0),@(24,1,-4107),@(10,1,-4107),@(28,4,-4101))){
         if($legacy.Invoke($null,@([uint32]$case[0],[uint32]$case[1])) -ne $case[2]){throw "Legacy color gate $case"}
