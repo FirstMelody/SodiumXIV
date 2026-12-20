@@ -1,0 +1,164 @@
+using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
+
+namespace FramePerfect;
+
+internal sealed unsafe partial class FrameGeneration
+{
+    // A distinct object per request keeps an old SelectMode or Present callback
+    // from confirming a newer request, even when both use the same swap chain.
+    internal sealed class DlssRebuild(long issuedAt,bool needsSelection)
+    {
+        internal readonly long IssuedAt=issuedAt;
+        internal readonly bool NeedsSelection=needsSelection;
+        internal OutputMode? Deferred;
+        internal bool Late;
+        internal long Deadline=issuedAt+10000;
+        private long lastCheck=issuedAt;
+        internal bool CanConfirm(long now,bool visible){
+            // Minimized games and loading screens may stop both callbacks.
+            if(!visible||now-lastCheck>2000){
+                Deadline=now+10000;
+                Frames?.Presented(0,false,now);
+            }
+            lastCheck=now;
+            return visible;
+        }
+        internal sealed class Sequence {
+            private nint source;
+            private int count;
+            private long last;
+            internal void Presented(nint chain,bool ready,long now){
+                lock(this){
+                    if(!ready||chain==0||chain!=source||now-last>2000)count=0;
+                    source=chain;
+                    if(!ready||chain==0)return;
+                    last=now;
+                    if(count<3)count++;
+                }
+            }
+            internal bool Stable(long now){lock(this)return count>=3&&now-last<=2000;}
+        }
+        internal volatile Sequence? Frames=needsSelection?null:new();
+        internal void Selected(bool success)=>Frames=success?new():null;
+    }
+    internal volatile DlssRebuild? Rebuild;
+    internal bool RouteRebuildRequested;
+    internal bool OutputStillOwned=>session!=0||engine!=0||retiringWorker!=null||Volatile.Read(ref layerScopes)!=0;
+    private volatile bool isolatingDlss;
+    private long drainDeadline;
+    private int layerScopes;
+
+    // Framework thread only. Keep the pending mode in the ordinary output queue
+    // so that a manual change during retirement always wins over automatic resume.
+    internal bool PrepareDlssRebuild(){
+        if(!isolatingDlss||Rebuild!=null)drainDeadline=Environment.TickCount64+HostWaitLimitMs;
+        if(Rebuild is { Late:true } previousRequest)pendingMode??=previousRequest.Deferred;
+        isolatingDlss=true;
+        Rebuild=null;
+        if(!Monitor.TryEnter(gate))return false;
+        try{
+            if(disposed||inside||Volatile.Read(ref layerScopes)!=0)return false;
+            if(session!=0||engine!=0||ActiveMode!=OutputMode.Native){
+                var previous=ActiveMode;
+                if(pendingMode==null&&previous!=OutputMode.Native){
+                    bool trial=Enabled?trialEnd!=0:trialRequested;
+                    pendingMode=trial?OutputMode.Native:previous;
+                    pendingTrial=false;
+                }
+                if(Enabled)Set(false);
+                CloseCombined();
+                Flip=false;
+                Stop();
+                confirmedGeneration=false;
+                resetInput=true;
+                OutputNote($"DLSS 重建前暂停 {previous}，等待输出线程退出");
+                return false;
+            }
+            return !Retiring();
+        }finally{Monitor.Exit(gate);}
+    }
+    // Cancel the edit on a stuck worker. Never clear the wait handle here:
+    // a subsequent manual request must still observe the original worker.
+    internal bool CancelStalledRebuild(long now){
+        if(!isolatingDlss||Rebuild!=null||now<drainDeadline)return false;
+        FailDlssRebuild("旧输出或游戏设备仍未就绪，已取消 DLSS 重建，请稍后重试");
+        return true;
+    }
+    private void FailDlssRebuild(string reason){
+        pendingMode=null;
+        pendingTrial=false;
+        resizeAfter=0;
+        flipBlocked=true;
+        autoFlipDone=true;
+        FinishFlipCheck(true);
+        Rebuild=null;
+        isolatingDlss=false;
+        // Retiring still owns the handle. Keep its generic warning from
+        // replacing the more specific cancellation on the next output tick.
+        if(retiringWorker!=null)retirementWarned=true;
+        OutputFailure(reason);
+    }
+    private void OutputFailure(string reason){
+        DlssError="";
+        OutputNote(reason);
+    }
+    private void OutputNote(string reason){
+        FlipStatus=Status=reason;
+        ComboNote(reason);
+    }
+    internal void DlssRebuildIssued(long now,bool needsSelection){
+        if(!isolatingDlss)return;
+        Rebuild=new(now,needsSelection);
+        OutputNote($"渲染目标重建 · 旧输出已退出，等待新画面 · SelectMode={needsSelection}");
+    }
+    internal void ObserveRebuild(long now,bool pending,bool leftDlss,bool presentHook){
+        if(pending||Rebuild==null)return;
+        var dev=Device.Instance();
+        var chain=dev==null?null:dev->SwapChain;
+        bool foreground=chain!=null&&GameForeground()&&now>=Volatile.Read(ref AreaReadyAt);
+        ObserveRebuildState(now,leftDlss,foreground,presentHook,
+            chain==null?0:(nint)chain->DXGISwapChain,dev!=null&&dev->RequestResolutionChange==0);
+    }
+    internal void ObserveRebuildState(long now,bool leftDlss,bool foreground,bool presentHook,nint source,bool deviceReady){
+        if(Rebuild is not {} request)return;
+        if(leftDlss&&request.NeedsSelection){
+            // A late SelectMode from the previous channel must no longer affect us.
+            Rebuild=request=new DlssRebuild(now,false){Late=request.Late,Deferred=request.Deferred};
+        }
+        if(!request.CanConfirm(now,foreground))return;
+        // If the game Present hook was unavailable at startup, confirm three
+        // consecutive framework samples on the same ready swap chain instead.
+        if(!presentHook||!deviceReady||source==0)
+            request.Frames?.Presented(source,deviceReady,now);
+        FinishDlssRebuild(now,false);
+    }
+    internal void FinishDlssRebuild(long now,bool pending){
+        if(pending||Rebuild is not {} request)return;
+        bool ready=request.Frames?.Stable(now)==true&&now-request.IssuedAt>=450;
+        if(!ready){
+            if(request.Late||now<request.Deadline)return;
+            // Stop blocking the settings UI. Do not restart on a timer or
+            // permanently blacklist Flip just because the scene was not ready.
+            request.Late=true;
+            if(!pendingTrial&&PendingSettings==null)request.Deferred=pendingMode;
+            pendingMode=null;
+            pendingTrial=false;
+            resizeAfter=0;
+            FinishFlipCheck(true);
+            isolatingDlss=false;
+            OutputNote($"渲染目标重建后未等到{(request.Frames==null?"成功选档":"连续画面")}，暂用原窗口，等待画面恢复");
+            return;
+        }
+        if(request.Late)pendingMode??=request.Deferred;
+        if(pendingMode is {} mode&&WantsFlip(mode))resizeAfter=now;
+        OutputNote($"渲染目标重建 · 画面已稳定，恢复 {SelectedMode}");
+        Rebuild=null;
+        isolatingDlss=false;
+    }
+    internal void PresentAfterRebuild(DlssRebuild.Sequence frames,nint swapChain){
+        var dev=Device.Instance();
+        var chain=dev==null?null:dev->SwapChain;
+        bool ready=chain!=null&&(nint)chain==swapChain&&dev->RequestResolutionChange==0;
+        frames.Presented(ready?(nint)chain->DXGISwapChain:0,ready,Environment.TickCount64);
+    }
+}

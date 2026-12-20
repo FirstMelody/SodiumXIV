@@ -201,10 +201,12 @@ internal sealed partial class FramePacing : IDisposable
         this.Generation?.Present(swapChain);
         long originalStart=Stopwatch.GetTimestamp();
         var output=Generation;
+        var rebuilding=output?.Rebuild?.Frames;
         if(output?.BeginOutputLayers()==true){
             try{this.presentHook!.Original(swapChain);}
             finally{output.EndOutputLayers();}
         }else this.presentHook!.Original(swapChain);
+        if(rebuilding!=null)output!.PresentAfterRebuild(rebuilding,swapChain);
 
         var t1 = Stopwatch.GetTimestamp();
         this.Generation?.Timings(this.sleepTicks,t1-originalStart);

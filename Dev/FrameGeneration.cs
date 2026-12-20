@@ -95,7 +95,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         if(Convert.ToHexString(SHA256.HashData(stream))!=hash)throw new IOException("补帧桥校验失败");
         module=NativeLibrary.Load(library);
         try{BindBridge();}
-        catch{NativeLibrary.Free(module);module=0;throw;}
+        catch{flipEligible=null;NativeLibrary.Free(module);module=0;throw;}
     }
     private void BindBridge()
     {
@@ -322,11 +322,12 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         if(targetHook!=null)cleanup.Run(targetHook.Disable);
         targetCallbacks.Close(()=>cleanup.Release(targetHook));
         lock(gate){
-            disposed=true;Enabled=Flip=false;CloseCombined();Stop();HandOffWorker();
+            disposed=true;Enabled=Flip=false;CloseCombined();Stop();
             ReleaseBudgetAdapter();
             limitedBridge=null;
             cleanup.Run(()=>FinishFlipCheck(true));
             cleanup.Run(DisposeXe);
+            HandOffWorker();
             if(module!=0){
                 // Leave ReShade's add-on list first, so a reload does not add another "SodiumXIV #n" entry.
                 if(NativeLibrary.TryGetExport(module,"detachLayers",out var detach))((delegate* unmanaged<void>)detach)();

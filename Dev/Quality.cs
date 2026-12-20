@@ -125,9 +125,13 @@ public sealed partial class Plugin
             // display pixels so a varying render scale cannot churn NR buffers.
             fg?.CheckBudget(nrRouted?standalone:null,dlss?.Status.OutputW??0,quality.AllowNrRelief,snapshot.ModelUs,LightEnabled&&fullPanel!=null);
             fg?.CheckDisplay(quality,trial.Owned);
+            if(fg is { RouteRebuildRequested:true } && dlss!=null){
+                fg.RouteRebuildRequested=false;
+                dlss.ApplyNow("upscaler route or spatial scale");
+            }
+            dlss?.Update(pose);
             fg?.AutoFlip(quality,trial.Owned);
             fg?.OutputTick();
-            dlss?.Update(pose);
             if(!pose&&fg is {RequestScaleStep:true,Combined:true,Paused:false}&&quality.AllowDynamicRelief)
                 dlss?.RelieveDynamicResolution();
             SampleDiagnostics();

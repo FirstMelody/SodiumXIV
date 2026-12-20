@@ -85,7 +85,7 @@ internal sealed unsafe partial class FrameGeneration
 
     private bool CanAutoFlip(Configuration config)=>!autoFlipDone&&config.PreferFlip&&!Changing&&ActiveMode==OutputMode.Native;
     internal void AutoFlip(Configuration config,bool exclusive){
-        if(ExclusiveOutput)return;
+        if(ExclusiveOutput||isolatingDlss||Rebuild!=null)return;
         if(!autoFlipDone&&!config.UseAutomaticOutput&&!config.PreferFlip){
             if(config.PreferGeneration&&!Runtimes.Fsr.Installed)return;
             autoFlipDone=true;
@@ -110,7 +110,7 @@ internal sealed unsafe partial class FrameGeneration
         nint source=dev==null||dev->SwapChain==null?0:(nint)dev->SwapChain->DXGISwapChain;
         if(source==0){eligibleSource=0;return;}
         try{
-            if(module==0)Load();
+            EnsureFlipBridge();
             if(flipEligible(source)!=0){eligibleSource=0;return;}
             if(eligibleSource!=source){eligibleSource=source;eligibleSince=now;return;}
             if(now-eligibleSince<750)return;

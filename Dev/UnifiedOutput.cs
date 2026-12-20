@@ -114,7 +114,7 @@ internal sealed unsafe partial class FrameGeneration
             log($"输出 · 工作线程已退出，耗时 {elapsed} ms");
             return true; // Give the window pump a turn before creating a new chain.
         }
-        if(result==258&&retiringStreamline&&cancelledBeforeChain&&
+        if(!isolatingDlss&&result==258&&retiringStreamline&&cancelledBeforeChain&&
            pendingMode is OutputMode.IntelFlip or OutputMode.FsrFlip or OutputMode.Flip or OutputMode.Fsr){
             // Native worker owns its session until it exits. Cancellation prevents
             // it from creating a popup swap chain or starting Reflex later.
@@ -137,7 +137,7 @@ internal sealed unsafe partial class FrameGeneration
                 }
             }
             if(WaitingForVram&&elapsed<255000)return true;
-            if(elapsed>=HostWaitLimitMs&&pendingMode is OutputMode.DlssFlip or OutputMode.CudaFlip){
+            if(!isolatingDlss&&elapsed>=HostWaitLimitMs&&pendingMode is OutputMode.DlssFlip or OutputMode.CudaFlip){
                 pendingMode=null;
                 pendingTrial=false;
                 retirementWarned=true;
@@ -157,6 +157,9 @@ internal sealed unsafe partial class FrameGeneration
             }
             return true;
         }
+        // During a rebuild the common retirement deadline owns cancellation.
+        // Preserve the requested backend even if a non-NV worker takes >3s.
+        if(isolatingDlss)return true;
         if(result!=258 || elapsed>=3000){
             pendingMode=null;
             if(!retirementWarned){
@@ -606,12 +609,13 @@ internal sealed unsafe partial class FrameGeneration
     }
 
     internal bool BeginOutputLayers(){
-        if(!hasReShade||staging!=null||Paused||(!Combined&&!SessionFlip)||!Monitor.TryEnter(gate))return false;
+        if(isolatingDlss||!hasReShade||staging!=null||Paused||(!Combined&&!SessionFlip)||!Monitor.TryEnter(gate))return false;
         try{
             var dev=Device.Instance();
             if(disposed||dev==null||dev->SwapChain==null||(nint)dev->SwapChain->DXGISwapChain!=sessionSource||
                 session==0||engine==0||beginLayers==null||
                 beginLayers(engine,sessionSource,PlainFrames?1:SeparateHud?2:0)==0)return false;
+            Interlocked.Increment(ref layerScopes);
             staging=this;
             return true;
         }catch(Exception ex){ComboFail(ex.Message);return false;}
@@ -634,8 +638,8 @@ internal sealed unsafe partial class FrameGeneration
             };
             if(status!=0)SubmitOutput();
         }finally{
-            stageLayers(2);
-            staging=null;
+            try{stageLayers(2);}
+            finally{staging=null;Interlocked.Decrement(ref layerScopes);}
         }
     }
     private void LoadUnified(){

@@ -172,7 +172,9 @@ try{
     $acrylic.SetValue($uiTest,$true)
     $layers.SetValue($uiTest,$true)
     if($beginUi.Invoke($uiTest,@()) -ne 0){throw 'Auto forced compatibility without a bridge'}
-    $type.GetMethod('Load',$flags).Invoke($uiTest,@())
+    $type.GetMethod('EnsureFlipBridge',$flags).Invoke($uiTest,@())
+    if(!$type.GetField('module',$flags).GetValue($uiTest)){throw 'No bridge after first Flip eligibility check'}
+    'PASS: #10 cold eligibility path loads and binds the packaged bridge'
     # saved choice, AcrylicXIV loaded, ReShade attached, expected frame mode
     foreach($case in @(@(0,$true,$true,1),@(0,$false,$true,0),@(0,$true,$false,0),
                        @(0,$true,$true,1),@(2,$true,$true,2),@(2,$false,$true,2),
@@ -923,6 +925,188 @@ try{
 'PASS: persistent Flip, transient modes, commands, diagnostics, bounded recovery and crash guard'
 $worker=$type.GetField('retiringWorker',$flags)
 $started=$type.GetField('retirementStarted',$flags)
+# #10. Drive the real framework barrier with a controllable kernel wait handle.
+$prepareRebuild=$type.GetMethod('PrepareDlssRebuild',$flags)
+$issueRebuild=$type.GetMethod('DlssRebuildIssued',$flags)
+$endRebuild=$type.GetMethod('FinishDlssRebuild',$flags)
+$rebuildField=$type.GetField('Rebuild',$flags)
+$barrier=$type.GetField('isolatingDlss',$flags)
+$scope=$type.GetField('layerScopes',$flags)
+foreach($case in 'Flip','DlssFlip','CudaFlip','IntelFlip','FsrFlip','Fsr'){
+    $g=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+    $done=[Threading.ManualResetEvent]::new($false)
+    try{
+        $type.GetField('Flip',$flags).SetValue($g,$case -eq 'Flip')
+        $type.GetField('Enabled',$flags).SetValue($g,$case -eq 'Fsr')
+        $type.GetField('Combined',$flags).SetValue($g,($case -notin 'Flip','Fsr'))
+        $type.GetField('DlssActive',$flags).SetValue($g,($case -in 'DlssFlip','CudaFlip'))
+        $type.GetField('DlssXefg',$flags).SetValue($g,$case -eq 'CudaFlip')
+        $type.GetField('IntelActive',$flags).SetValue($g,$case -eq 'IntelFlip')
+        $scope.SetValue($g,1)
+        if($prepareRebuild.Invoke($g,@()) -or $actualMode.GetValue($g).ToString() -ne $case){throw "Rebuilt inside Present for $case"}
+        $scope.SetValue($g,0)
+        if($prepareRebuild.Invoke($g,@()) -or $actualMode.GetValue($g).ToString() -ne 'Native' -or
+           $pending.GetValue($g).ToString() -ne $case){throw "Did not suspend $case"}
+        foreach($name in 'FlipStatus','Status','ComboStatus'){
+            if($type.GetField($name,$flags).GetValue($g) -notmatch '重建前暂停'){throw "Missing suspension status in $name"}
+        }
+        $worker.SetValue($g,$done.SafeWaitHandle)
+        $started.SetValue($g,([Environment]::TickCount64-4000L))
+        $type.GetField('retiringStreamline',$flags).SetValue($g,($case -in 'Flip','DlssFlip','CudaFlip'))
+        $type.GetField('cancelledBeforeChain',$flags).SetValue($g,$true)
+        if($prepareRebuild.Invoke($g,@()) -or !$worker.GetValue($g) -or $pending.GetValue($g).ToString() -ne $case){
+            throw 'Skipped unsignaled worker or dropped target after 4s'
+        }
+        if($case -in 'Flip','FsrFlip'){
+            $started.SetValue($g,([Environment]::TickCount64-16000L))
+            $dlssError=$type.GetProperty('DlssError',$flags)
+            $dlssError.SetValue($g,'stale')
+            $cancelRebuild=$type.GetMethod('CancelStalledRebuild',$flags)
+            if($cancelRebuild.Invoke($g,@([Environment]::TickCount64)) -or
+               !$cancelRebuild.Invoke($g,@(([Environment]::TickCount64+16000L))) -or
+               !$worker.GetValue($g) -or $barrier.GetValue($g) -or $pending.GetValue($g)){
+                throw 'Stalled worker released early or rebuild not cancelled'
+            }
+            $apply.Invoke($g,@())
+            foreach($name in 'FlipStatus','Status','ComboStatus'){
+                if($type.GetField($name,$flags).GetValue($g) -notmatch '已取消 DLSS 重建'){
+                    throw "Cancellation overwritten in $name for $case"
+                }
+            }
+            if($dlssError.GetValue($g)){throw 'Stale DLSS error masked worker timeout'}
+            $request.Invoke($g,@([Enum]::Parse($modes,$case),$false))
+            if($prepareRebuild.Invoke($g,@())){throw 'Manual retry bypassed stalled worker'}
+            "PASS: #10 $case stuck worker cancellation survives ApplyPending and guards manual retry"
+        }
+        [void]$done.Set()
+        if($prepareRebuild.Invoke($g,@()) -or $worker.GetValue($g)){throw 'No pump turn after worker exit'}
+        if(!$prepareRebuild.Invoke($g,@())){throw 'Rebuild not released'}
+        $issueRebuild.Invoke($g,@(1000L,$true))
+        $ticket=$rebuildField.GetValue($g)
+        $selected=$ticket.GetType().GetMethod('Selected',$flags)
+        $frames=$ticket.GetType().GetField('Frames',$flags)
+        $selected.Invoke($ticket,@($false))
+        if($frames.GetValue($ticket)){throw 'Failed selection started confirmation'}
+        $selected.Invoke($ticket,@($true))
+        $oldFrames=$frames.GetValue($ticket)
+        $presented=$oldFrames.GetType().GetMethod('Presented',$flags)
+        $issueRebuild.Invoke($g,@(4000L,$true))
+        $selected.Invoke($ticket,@($true))
+        foreach($t in 4410L,4430L,4450L){$presented.Invoke($oldFrames,@([IntPtr]1,$true,$t))}
+        $endRebuild.Invoke($g,@(4500L,$false))
+        if(!$barrier.GetValue($g)){throw 'Stale selection or old presents resumed output'}
+        $ticket=$rebuildField.GetValue($g)
+        $selected.Invoke($ticket,@($true))
+        $fresh=$frames.GetValue($ticket)
+        foreach($t in 4510L,4530L){$presented.Invoke($fresh,@([IntPtr]1,$true,$t))}
+        $presented.Invoke($fresh,@([IntPtr]2,$true,4550L))
+        $endRebuild.Invoke($g,@(4560L,$false))
+        if(!$barrier.GetValue($g)){throw 'Mixed swap chains confirmed the rebuild'}
+        $presented.Invoke($fresh,@([IntPtr]2,$false,4570L))
+        $presented.Invoke($fresh,@([IntPtr]2,$true,4580L))
+        $presented.Invoke($fresh,@([IntPtr]2,$true,4590L))
+        $endRebuild.Invoke($g,@(4600L,$false))
+        if(!$barrier.GetValue($g)){throw 'Frame during a pending device request counted as fresh'}
+        $presented.Invoke($fresh,@([IntPtr]2,$false,4601L))
+        foreach($t in 5200L,5220L){$presented.Invoke($fresh,@([IntPtr]2,$true,$t))}
+        $endRebuild.Invoke($g,@(5230L,$false))
+        if(!$barrier.GetValue($g)){throw 'Resumed after only two fresh frames'}
+        $presented.Invoke($fresh,@([IntPtr]2,$true,5240L))
+        $endRebuild.Invoke($g,@(5250L,$true))
+        if(!$barrier.GetValue($g)){throw 'Resumed during another pending edit'}
+        $apply.Invoke($g,@())
+        if($actualMode.GetValue($g).ToString() -ne 'Native'){throw 'Pending start bypassed the rebuild barrier'}
+        if($case -eq 'CudaFlip'){$request.Invoke($g,@([Enum]::Parse($modes,'Native'),$false))}
+        $endRebuild.Invoke($g,@(5260L,$false))
+        $expectedMode=if($case -eq 'CudaFlip'){'Native'}else{$case}
+        if($barrier.GetValue($g) -or $pending.GetValue($g).ToString() -ne $expectedMode){throw "Lost mode after rebuild: $case"}
+        if(!$prepareRebuild.Invoke($g,@())){throw 'Unexpected worker after test'}
+        $issueRebuild.Invoke($g,@(6000L,$true))
+        $endRebuild.Invoke($g,@(16000L,$false))
+        if($barrier.GetValue($g) -or $pending.GetValue($g) -or $blocked.GetValue($g)){throw 'Unconfirmed rebuild retried or blocked Flip'}
+        foreach($name in 'FlipStatus','Status','ComboStatus'){
+            if($type.GetField($name,$flags).GetValue($g) -notmatch '等待画面恢复'){throw "Stale status in $name"}
+        }
+        $late=$rebuildField.GetValue($g)
+        $selected.Invoke($late,@($true))
+        $lateFrames=$frames.GetValue($late)
+        foreach($t in 16500L,17500L,18500L){$presented.Invoke($lateFrames,@([IntPtr]3,$true,$t))}
+        $endRebuild.Invoke($g,@(18501L,$false))
+        if($pending.GetValue($g).ToString() -ne $expectedMode){throw 'Late recovery lost the chosen backend'}
+        "PASS: #10 $case retirement, fresh selection, consecutive frames, user override and timeout"
+    }finally{
+        $worker.SetValue($g,$null)
+        $done.Dispose()
+        $g.Dispose()
+    }
+}
+$stageOutput=$type.GetMethod('StageOutput',$flags)
+$cancelOutput=$type.GetMethod('CancelSettings',$flags)
+foreach($lateCancel in $false,$true){
+    $g=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+    try{
+        $type.GetField('Combined',$flags).SetValue($g,$true)
+        if($prepareRebuild.Invoke($g,@()) -or !$prepareRebuild.Invoke($g,@())){throw 'Failed to suspend FSR Flip'}
+        $issueRebuild.Invoke($g,@(1000L,$true))
+        if($lateCancel){$endRebuild.Invoke($g,@(11000L,$false))}
+        $cancelConfig=[Activator]::CreateInstance($settings.GetType())
+        foreach($choice in 'Flip','Native'){
+            $cancelDraft=$readOptions.Invoke($null,@($cancelConfig,[Enum]::Parse($modes,$choice)))
+            $stageOutput.Invoke($g,@($cancelDraft,$cancelConfig))
+        }
+        $cancelOutput.Invoke($g,@($cancelConfig))
+        if($pending.GetValue($g).ToString() -ne 'FsrFlip'){
+            throw "Cancel lost suspended FsrFlip (late=$lateCancel), got $($pending.GetValue($g))"
+        }
+    }finally{$g.Dispose()}
+}
+'PASS: #10 cancelling replacement drafts restores the suspended or deferred output'
+$observeRebuild=$type.GetMethod('ObserveRebuildState',$flags)
+$missingBridge=[IO.Directory]::CreateTempSubdirectory('SodiumNoBridge-')
+$g=$ctor.Invoke(@($missingBridge.FullName,[Action[string]]{param($line)}))
+try{
+    if(!$prepareRebuild.Invoke($g,@())){throw 'Cold start blocked without worker'}
+    $issueRebuild.Invoke($g,@(1000L,$true))
+    $request.Invoke($g,@([Enum]::Parse($modes,'Flip'),$false))
+    $observeRebuild.Invoke($g,@(21000L,$false,$false,$false,[IntPtr]1,$true))
+    if(!$barrier.GetValue($g) -or $blocked.GetValue($g)){throw 'Minimizing let the rebuild expire'}
+    # Change from DLSS to FSR. The old selection cannot authorize the new chain.
+    $oldRequest=$rebuildField.GetValue($g)
+    $observeRebuild.Invoke($g,@(21500L,$true,$true,$false,[IntPtr]1,$true))
+    $selected.Invoke($oldRequest,@($false))
+    $observeRebuild.Invoke($g,@(22000L,$true,$true,$false,[IntPtr]1,$false))
+    foreach($t in 23000L,24000L){$observeRebuild.Invoke($g,@($t,$true,$true,$false,[IntPtr]1,$true))}
+    if(!$barrier.GetValue($g)){throw 'Missing Present hook bypassed device readiness'}
+    $observeRebuild.Invoke($g,@(25000L,$true,$true,$false,[IntPtr]1,$true))
+    if($barrier.GetValue($g) -or $pending.GetValue($g).ToString() -ne 'Flip'){throw 'FSR fallback never resumed'}
+    $canCheck=$type.GetMethod('CanCheckResize',$flags)
+    if($canCheck.Invoke($g,@(37000L,$false)) -or !$canCheck.Invoke($g,@(38000L,$true)) -or
+       $type.GetField('resizeFirstCheck',$flags).GetValue($g) -ne 38000){throw 'Background consumed resize grace'}
+    $dlssError.SetValue($g,'stale')
+    $apply.Invoke($g,@())
+    if($dlssError.GetValue($g) -or $pending.GetValue($g) -or !$blocked.GetValue($g) -or
+       $type.GetField('FlipStatus',$flags).GetValue($g) -notmatch '窗口检查失败'){throw 'Cold bridge failure did not fail closed'}
+    'PASS: #10 minimized, no Present hook, DLSS to FSR, foreground grace and cold ApplyPending without bridge'
+    $routeRebuild=$type.GetMethod('RequestRouteRebuild',$flags)
+    $routeFlag=$type.GetField('RouteRebuildRequested',$flags)
+    $disposeFlag=$type.GetField('disposed',$flags)
+    $change=[object[]]@([byte]0)
+    $routeRebuild.Invoke($g,$change)
+    if($change[0] -or !$routeFlag.GetValue($g)){throw 'Spatial request bypassed worker retirement'}
+    $routeFlag.SetValue($g,$false)
+    $disposeFlag.SetValue($g,$true)
+    $scope.SetValue($g,1)
+    $routeRebuild.Invoke($g,$change)
+    if($change[0] -or $routeFlag.GetValue($g)){throw 'Spatial unload requested resize during a live scope'}
+    $scope.SetValue($g,0)
+    $routeRebuild.Invoke($g,$change)
+    if($change[0] -ne 1){throw 'Safe spatial unload did not request settings restore'}
+    $disposeFlag.SetValue($g,$false)
+    'PASS: #10 XeSS runtime and unload respect pending output ownership'
+}finally{
+    $g.Dispose()
+    $missingBridge.Delete($true)
+}
 foreach($cancelled in $false,$true){
     $old=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
     $next=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))

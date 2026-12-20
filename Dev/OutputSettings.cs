@@ -178,7 +178,11 @@ internal sealed unsafe partial class FrameGeneration
     internal void StageOutput(OutputSettings settings,Configuration saved){
         if(settings.Flip&&settings.Generation&&AdapterReady)
             settings.SelectEngine(!Rtx&&settings.EngineIndex==2?0:settings.EngineIndex,Rtx);
-        if(PendingSettings==null)beforeSettings=ActiveMode;
+        if(PendingSettings==null){
+            // Native is temporary while a suspended output waits for new frames.
+            beforeSettings=Rebuild is { Late:true, Deferred:{} deferred }?deferred:
+                !pendingTrial&&(isolatingDlss||resizeAfter!=0)?SelectedMode:ActiveMode;
+        }
         PendingSettings=settings;
         confirmedGeneration=false;
         XeFallback="";
@@ -223,7 +227,7 @@ internal sealed unsafe partial class FrameGeneration
     };
     internal OutputMode SettingsMode(Configuration c)=>RouteEngine(deferredOutput??(!autoFlipDone&&!c.UseAutomaticOutput&&!Changing
         ?OutputSettings.SavedMode(c):SelectedMode));
-    internal bool Changing=>pendingMode.HasValue;
+    internal bool Changing=>isolatingDlss||pendingMode.HasValue;
     internal OutputMode LastRequest {get;private set;}
     internal volatile bool Paused;
     private static bool Generates(OutputMode mode)=>mode is OutputMode.Fsr or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip;
@@ -262,6 +266,7 @@ internal sealed unsafe partial class FrameGeneration
         RequestMode(wanted);
     }
     internal void RequestMode(OutputMode mode,bool test=false){
+        if(Rebuild is { Late:true })Rebuild=null;
         mode=RouteEngine(mode);
         CancelAutomaticFg();
         resumeStartup=false;
@@ -285,9 +290,20 @@ internal sealed unsafe partial class FrameGeneration
         pendingMode=mode;
         pendingTrial=test;
     }
+    private void EnsureFlipBridge(){
+        if(module==0)Load();
+        if(flipEligible==null)throw new IOException("原生桥缺少窗口检查接口");
+    }
+    private long resizeFirstCheck;
+    private bool CanCheckResize(long now,bool foreground){
+        if(!foreground){resizeFirstCheck=0;return false;}
+        if(resizeFirstCheck<resizeAfter)resizeFirstCheck=now;
+        return true;
+    }
     // Run at the framework boundary. The standalone renderer owns its worker
     // until Present releases it. Never join it or wait for a render callback here.
     private void ApplyPending(){
+        if(isolatingDlss)return;
         if((pendingMode==null&&retiringWorker==null)||!Monitor.TryEnter(gate))return;
         try{
             if(disposed||inside||Retiring()||pendingMode is not { } mode)return;
@@ -301,14 +317,27 @@ internal sealed unsafe partial class FrameGeneration
             }
             if(resizeAfter!=0){
                 long now=Environment.TickCount64;
-                if(now<resizeAfter||!GameForeground())return;
+                if(now<resizeAfter)return;
+                // A request made during a rebuild can be the first ever Flip
+                // start. AutoFlip and DlssReady have not necessarily run yet.
+                try{EnsureFlipBridge();}
+                catch(Exception ex){
+                    pendingMode=null;
+                    pendingTrial=false;
+                    resizeAfter=0;
+                    flipBlocked=true;
+                    FinishFlipCheck(true);
+                    OutputFailure("窗口检查失败，保留原生输出 · "+ex.Message);
+                    return;
+                }
+                if(!CanCheckResize(now,GameForeground()))return;
                 var dev=FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Device.Instance();
                 var source=dev==null||dev->SwapChain==null?0:(nint)dev->SwapChain->DXGISwapChain;
                 if(source==0||flipEligible(source)!=0){
-                    if(now-resizeAfter<5000)return;
+                    if(now-resizeFirstCheck<5000)return;
                     resizeAfter=0;
                     pendingMode=null;
-                    ComboNote("窗口与游戏分辨率不匹配，已恢复原生输出");
+                    OutputFailure("窗口与游戏分辨率不匹配，已恢复原生输出");
                     return;
                 }
                 resizeAfter=0;

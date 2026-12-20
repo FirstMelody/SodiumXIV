@@ -198,12 +198,18 @@ internal sealed unsafe partial class FrameGeneration
         Interlocked.Exchange(ref lastGameInput,0);
         ResetScene();
     }
+    private void RequestRouteRebuild(ref byte resolutionChange){
+        // Restore game settings on unload, but never issue a device request
+        // while an old worker or layer scope is still alive.
+        if(!disposed)RouteRebuildRequested=true;
+        else if(!OutputStillOwned)resolutionChange=1;
+    }
     private void RestoreRoute(){
         var cfg=GraphicsConfig.Instance();
         var device=Device.Instance();
         if(routedDlss&&cfg!=null&&(nint)cfg==graphicsOwner&&cfg->GraphicsRezoUpscaleType==2&&device!=null){
             cfg->GraphicsRezoUpscaleType=1;
-            device->RequestResolutionChange=1;
+            RequestRouteRebuild(ref device->RequestResolutionChange);
         }
         routedDlss=rebuildPending=false;nextRoute=0;
     }
@@ -223,7 +229,7 @@ internal sealed unsafe partial class FrameGeneration
     private void ApplySpatialScale(GraphicsConfig* cfg,Device* dev,XeScale options,long now){
         if(cfg==null||dev==null)return;
         if(spatialOverride.Update((nint)cfg,ref cfg->GraphicsRezoScale,ref cfg->DynamicRezoEnable,options,now)){
-            dev->RequestResolutionChange=1;
+            RequestRouteRebuild(ref dev->RequestResolutionChange);
             log($"XeSS · 渲染比例 {cfg->GraphicsRezoScale:P1} · 动态 {cfg->DynamicRezoEnable}");
         }
     }
@@ -303,7 +309,7 @@ internal sealed unsafe partial class FrameGeneration
                graphics->GraphicsRezoUpscaleType==2&&RequestRebuild(now,nextRoute)){
                 rebuildPending=false;
                 nextRoute=now+3000;
-                dev->RequestResolutionChange=1;
+                RequestRouteRebuild(ref dev->RequestResolutionChange);
                 log("超分 · 覆盖游戏 FSR 设置，使用 DLSS 输入通道");
             }
             if(!Rtx&&routedDlss)RestoreRoute();

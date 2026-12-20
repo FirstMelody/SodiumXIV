@@ -286,9 +286,11 @@ int main(int argc,char** argv){
         printf("PASS: 100 focus cycles, stale frame suppression and foreground timeout\n");
         return 0;
     }
-    const UINT W=1920,H=1080;
+    const bool issue10=argc>1&&std::string_view(argv[1])=="issue10";
+    const UINT W=issue10?3840:1920,H=issue10?2160:1080;
     HWND window=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"Test",WS_POPUP,0,0,W,H,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     DXGI_SWAP_CHAIN_DESC d{};d.BufferDesc.Width=W;d.BufferDesc.Height=H;d.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.SampleDesc.Count=1;d.BufferCount=2;d.Flags=DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;d.OutputWindow=window;d.Windowed=TRUE;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    if(issue10)d.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;
     ComPtr<IDXGISwapChain> sc;ComPtr<ID3D11Device> a;ComPtr<ID3D11DeviceContext> ctx;
     unsigned error{};
     const D3D_FEATURE_LEVEL levels[]{D3D_FEATURE_LEVEL_11_1,D3D_FEATURE_LEVEL_11_0};
@@ -548,11 +550,11 @@ int main(int argc,char** argv){
     bool coldIntel=argc>1&&std::string_view(argv[1])=="cold-intel";
     bool toggleIntel=coldIntel||(argc>1&&std::string_view(argv[1])=="toggle-intel");
     bool cold=coldIntel||(argc>1&&std::string_view(argv[1])=="cold-flip");
-    bool toggle=cold||toggleIntel||(argc>1&&std::string_view(argv[1])=="toggle");
+    bool toggle=issue10||cold||toggleIntel||(argc>1&&std::string_view(argv[1])=="toggle");
     if(toggle || (argc>1 && std::string_view(argv[1])=="handoff")){
         // Keep both popups hidden. Exercise actual DX12 shutdown and DX11
         // submission on the same game device without taking desktop focus.
-        RECT rect{0,0,W,H};
+        RECT rect{0,0,LONG(W),LONG(H)};
         auto pump=[]{
             MSG msg;
             while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
@@ -567,6 +569,7 @@ int main(int argc,char** argv){
                 GetFullPathNameW(L"..\\XeSS\\bin\\libxess_fg.dll",MAX_PATH,path,nullptr);
                 for(int i=0;i<16;i+=5)s.e->camera[i]=s.e->camera[16+i]=1;
             }
+            if(issue10)s.e->hasLayers=layers::connect(sc.Get());
             HWND popup=s.popup=makeComboWindow(window,rect);
             if(!popup)return 70;
             CHECK(launchUnified(*ref,a.Get(),W,H,path));
@@ -597,24 +600,39 @@ int main(int argc,char** argv){
             if(e->generatedCount<5)return 73;
             if(toggle){
                 auto chain=e->chain.Get();
-                for(int pass=0;pass<2;pass++){
+                for(int pass=0;pass<(issue10&&cycle%2==0?1:2);pass++){
                     bool plain=pass==0;
                     auto before=e->realCount.load();
-                    UINT baseline=0;
+                    UINT baseline=0,staged=0,overlays=0;
                     for(int i=0;i<300&&e->realCount<before+32;i++){
+                        if(issue10)heartbeat=GetTickCount64();
                         pump();
                         ctx->ClearRenderTargetView(color.Get(),bg);
                         int rc=0;
                         if(toggleIntel&&e->startLatency(!plain,false)<0)return 95;
-                        if(plain)rc=unifiedPlain(e,sc.Get());
-                        else if(!e->capture(z.Get(),v.Get(),W,H,0,0,W,H,false)){
-                            e->saveScene(sc.Get());
-                            rc=unifiedSubmit(e,sc.Get());
+                        bool submit=plain||!e->capture(z.Get(),v.Get(),W,H,0,0,W,H,false);
+                        if(submit&&!plain)e->saveScene(sc.Get());
+                        // Mirror PresentCore: hold the layer scope around a real
+                        // game-chain Present, submit, and close it before retiring.
+                        bool layers=issue10&&submit&&e->beginLayers(sc.Get(),plain,true);
+                        if(layers){
+                            stageLayers(0);
+                            CHECK(sc->Present(0,0));
+                            int status=stageLayers(1);
+                            if(status<1){stageLayers(2);return 226;}
+                            staged++;
+                            overlays+=status>=2;
                         }
+                        if(submit)rc=plain?unifiedPlain(e,sc.Get()):unifiedSubmit(e,sc.Get());
+                        if(layers)stageLayers(2);
                         if(rc<0||e->fault){printf("fault %d rc %d\n",int(e->fault),rc);return 79;}
-                        CHECK(sc->Present(0,0));
+                        if(!layers)CHECK(sc->Present(0,0));
                         Sleep(6);
                         if(!baseline&&e->realCount>=before+6)baseline=e->generatedCount;
+                    }
+                    if(issue10){
+                        printf("layers connected=%d staged=%u overlays=%u\n",int(e->hasLayers),staged,overlays);
+                        if((e->hasLayers&&!staged)||layers::current.source)return 227;
                     }
                     printf("pass %d: real %u generated after warmup %u\n",pass,e->realCount-before,e->generatedCount-baseline);
                     if(e->realCount<before+32||!baseline||chain!=e->chain.Get()||
@@ -633,6 +651,25 @@ int main(int argc,char** argv){
             CloseHandle(worker);
             pump();
             if(IsWindow(popup))return 76;
+            if(issue10){
+                // A ratio change rebuilds the game targets even at unchanged output size.
+                // The old popup and worker must both be gone before the first resize.
+                buffer=nullptr;
+                color.Reset();
+                back.Reset();
+                ctx->ClearState();
+                CHECK(sc->ResizeBuffers(2,W,H,d.BufferDesc.Format,d.Flags));
+                CHECK(sc->GetBuffer(0,IID_PPV_ARGS(&back)));
+                CHECK(a->CreateRenderTargetView(back.Get(),nullptr,&color));
+                buffer=back.Get();
+                for(int i=0;i<3;i++){
+                    ctx->ClearRenderTargetView(color.Get(),bg);
+                    CHECK(sc->Present(0,0));
+                    pump();
+                }
+                printf("PASS: #10 cycle %d %s worker exited, popup destroyed, 4K resize and 3 native presents\n",
+                       cycle,cycle%2?"FG":"Flip");
+            }
             CHECK(sc->Present(0,0));
             if(toggle){heartbeat=GetTickCount64();continue;}
             Borderless next;
@@ -779,7 +816,7 @@ int main(int argc,char** argv){
                 }
                 for(int j=0;j<32;j+=5)if(j<16)e->camera[j]=e->camera[16+j]=1;
             }
-            e->unified=true;e->window=makeComboWindow(window,RECT{0,0,W,H});
+            e->unified=true;e->window=makeComboWindow(window,RECT{0,0,LONG(W),LONG(H)});
             HWND out=e->window;
             e->worker=std::thread([=]{e->run(a.Get(),path,W,H);});
             struct StopOnFailure {

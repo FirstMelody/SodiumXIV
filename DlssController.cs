@@ -115,7 +115,7 @@ internal sealed unsafe class DlssController : IDisposable
     }
     private string lastSelectLine = string.Empty;
     private string lastRangeLine = string.Empty;
-    private bool pendingApply = true;
+    private volatile bool pendingApply = true;
     private long nextStats;
     private long lastApplyRequest = -1001;
     private (byte, byte)? lastWatch;
@@ -239,6 +239,7 @@ internal sealed unsafe class DlssController : IDisposable
         using var lease=callbacks.Enter();
         if(!lease.Entered)return selectHook!.OriginalDisposeSafe(dlss,displaySize,flag);
         this.dlssManager = dlss;
+        var rebuild=Pacing?.Generation?.Rebuild;
         Interlocked.Increment(ref this.selectCalls);
         var cfg = (byte*)GraphicsConfig.Instance();
         var active = this.config.Enabled && this.config.Mode != DlssMode.GameDefault && cfg != null && cfg[CfgUpscaleType] == 2;
@@ -259,7 +260,7 @@ internal sealed unsafe class DlssController : IDisposable
                 *(byte*)(dlss + DlssUseRezoScale) = 0;
             }
 
-            if ((this.recoverNrCreate || (this.forceRecreate && this.config.Enabled)) && cfg != null && cfg[CfgUpscaleType] == 2)
+            if (!pendingApply && (this.recoverNrCreate || (this.forceRecreate && this.config.Enabled)) && cfg != null && cfg[CfgUpscaleType] == 2)
             {
                 // Same trick the game uses in its own failure path: invalidate the committed block so
                 // SelectMode sees a change, releases the feature and creates it again (with our preset).
@@ -309,6 +310,7 @@ internal sealed unsafe class DlssController : IDisposable
 
         try
         {
+            rebuild?.Selected(result!=0&&*(uint*)(dlss+DlssOptimal)!=0&&*(uint*)(dlss+DlssOptimal+4)!=0);
             poseDlss.Selected(dynamicBefore,requestedMode,*(int*)(dlss+DlssPerfQuality),
                 active&&result!=0&&*(uint*)(dlss+DlssOptimal)!=0&&*(uint*)(dlss+DlssOptimal+4)!=0,
                 Environment.TickCount64);
@@ -537,11 +539,13 @@ internal sealed unsafe class DlssController : IDisposable
 
     public void Update(bool gpose)
     {
-        if (!this.HooksOk) return;
+        // Spatial scaling also needs the worker barrier when NGX hooks are absent.
+        var output=Pacing?.Generation;
+        if (!HooksOk&&!pendingApply&&output?.Rebuild==null)return;
         // The DLSS mode is only re-selected when the render targets are rebuilt, so watch for the
         // situations where the game would otherwise keep a stale size (lobby -> in game, FSR -> DLSS).
         var cfg = (byte*)GraphicsConfig.Instance();
-        if (cfg != null)
+        if (HooksOk && cfg != null)
         {
             var watch = (cfg[CfgUpscaleType], cfg[CfgDynActive]);
             if (this.lastWatch.HasValue && this.lastWatch.Value != watch)
@@ -555,18 +559,27 @@ internal sealed unsafe class DlssController : IDisposable
             this.lastWatch = watch;
         }
 
-        if (this.pendingApply && this.HooksOk && Environment.TickCount64 - this.lastApplyRequest > 1000)
+        bool needsSelection=HooksOk&&cfg!=null&&cfg[CfgUpscaleType]==2;
+        bool leftDlss=cfg!=null&&cfg[CfgUpscaleType]!=2;
+        if(leftDlss)verifyApplyAt=null;
+        if (pendingApply && Environment.TickCount64-lastApplyRequest>1000)
         {
-            if (this.RequestResolutionChange(this.pendingApplyReason))
+            // Retire on the window thread without blocking its message pump. Both
+            // manual edits and automatic zone/GPose/route changes take this path.
+            verifyApplyAt=null;
+            if(output?.CancelStalledRebuild(Environment.TickCount64)==true){
+                pendingApply=forceRecreate=recoverNrCreate=false;
+                log.Warn("DLSS rebuild cancelled before issuing the device request");
+            }
+            else if (output?.PrepareDlssRebuild()!=false &&
+                RequestResolutionChange(pendingApplyReason,output,needsSelection))
             {
                 poseDlss.Applied();
-                this.pendingApply = false;
-                this.selectCallsAtApply = Interlocked.Read(ref this.selectCalls);
-                this.verifyApplyAt = Environment.TickCount64+3000;
+                if(needsSelection)verifyApplyAt=lastApplyRequest+3000;
             }
         }
 
-        if (this.verifyApplyAt.HasValue && Environment.TickCount64 >= this.verifyApplyAt.Value)
+        if (!pendingApply && this.verifyApplyAt.HasValue && Environment.TickCount64 >= this.verifyApplyAt.Value)
         {
             this.verifyApplyAt = null;
             if (Interlocked.Read(ref this.selectCalls) == this.selectCallsAtApply && cfg != null && cfg[CfgUpscaleType] == 2)
@@ -578,6 +591,9 @@ internal sealed unsafe class DlssController : IDisposable
                 var device = (byte*)Device.Instance();
                 if (rtm != null && device != null && *(ushort*)(rtm + RtmAppliedH) > 1)
                 {
+                    // Still isolated from the first request. Invalidate all
+                    // pre-nudge frame confirmations before touching the RTM.
+                    output?.DlssRebuildIssued(Environment.TickCount64,true);
                     device[DevRequestResolutionChange] = 1;
                     *(ushort*)(rtm + RtmTargetH) = (ushort)(*(ushort*)(rtm + RtmAppliedH) - 1);
                     this.log.Warn("resolution-change request did not reach DLSS SelectMode within 3s; nudged the RTM controller (plan B)");
@@ -590,6 +606,8 @@ internal sealed unsafe class DlssController : IDisposable
         }
 
         var tick=Environment.TickCount64;
+        output?.ObserveRebuild(tick,pendingApply,leftDlss,Pacing?.HookOk==true);
+        if(!HooksOk)return;
         if(tick>=nextStats){
             nextStats=tick+1000;
             PublishStatus();
@@ -604,13 +622,16 @@ internal sealed unsafe class DlssController : IDisposable
         this.pendingApply = true;
     }
 
-    private bool RequestResolutionChange(string reason)
+    private bool RequestResolutionChange(string reason,FrameGeneration? output=null,bool needsSelection=false)
     {
         var device = (byte*)Device.Instance();
         if (device == null || RenderTargetManager.Instance() == null)
             return false;
 
         this.lastApplyRequest = Environment.TickCount64;
+        selectCallsAtApply=Interlocked.Read(ref selectCalls);
+        output?.DlssRebuildIssued(lastApplyRequest,needsSelection);
+        pendingApply=false;
         device[DevRequestResolutionChange] = 1;
         this.log.Info($"Requested render-target rebuild ({reason}); device size={*(uint*)(device + DevWidth)}x{*(uint*)(device + DevHeight)}");
         return true;
@@ -718,7 +739,9 @@ internal sealed unsafe class DlssController : IDisposable
             var manager=(byte*)RenderManager.Instance();
             if (manager!=null && dlssManager!=0 && *(nint*)(manager+0x4220)==dlssManager)
                 *(byte*)(this.dlssManager + DlssUseRezoScale) = 0;
-            this.RequestResolutionChange("plugin unloaded, restoring game behaviour");
+            if(Pacing?.Generation?.OutputStillOwned==true)
+                log.Info("DLSS unload: output still active, leave the rebuild to the game");
+            else this.RequestResolutionChange("plugin unloaded, restoring game behaviour");
         }
         catch (Exception e)
         {
