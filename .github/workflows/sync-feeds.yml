@@ -7,53 +7,22 @@ on:
         required: true
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   sync:
     if: github.repository == 'FirstMelody/SodiumXIV' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
     runs-on: ubuntu-latest
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - repo: DalamudPlugins
-            workflow: sync.yml
-          - repo: LithiumXIV
-            workflow: sync-feed.yml
+    timeout-minutes: 45
     steps:
-      # Actions: write on just the two destination repositories. Each validates
-      # the release and writes its own feed with its own GITHUB_TOKEN.
-      - name: Dispatch and verify feed sync
-        shell: bash
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test feed ordering and verification
+        run: python3 -B scripts/test_sync_feeds.py -v
+      - name: Update shared catalog, then verify legacy mirror
         env:
-          GH_TOKEN: ${{ secrets.FEED_SYNC_TOKEN }}
-          TARGET: FirstMelody/${{ matrix.repo }}
-          WORKFLOW: ${{ matrix.workflow }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$GH_TOKEN" ]]; then
-            echo "::error::Missing FEED_SYNC_TOKEN. Scheduled sync remains enabled."
-            exit 1
-          fi
-          id=$(gh api --method POST "repos/$TARGET/actions/workflows/$WORKFLOW/dispatches" \
-            -H 'X-GitHub-Api-Version: 2026-03-10' -f ref=main --jq '.workflow_run_id')
-          [[ "$id" =~ ^[0-9]+$ ]] || { echo "::error::No workflow run ID for $TARGET"; exit 1; }
-          echo "https://github.com/$TARGET/actions/runs/$id"
-          # A newly dispatched run may not be readable immediately. Retry
-          # the lookup only, never dispatch the same sync twice.
-          failures=0
-          while true; do
-            if ! result=$(gh api "repos/$TARGET/actions/runs/$id" --jq '.conclusion // "pending"'); then
-              (( ++failures < 4 )) || exit 1
-              sleep 5
-              continue
-            fi
-            failures=0
-            case "$result" in
-              success) break ;;
-              pending) sleep 5 ;;
-              *) echo "::error::$TARGET sync ended with $result"; exit 1 ;;
-            esac
-          done
+          GH_TOKEN: ${{ github.token }}
+          FEED_SYNC_TOKEN: ${{ secrets.FEED_SYNC_TOKEN }}
+        run: python3 -B scripts/sync_feeds.py

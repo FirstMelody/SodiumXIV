@@ -125,7 +125,8 @@ jobs:
 
   sync-feeds:
     needs: publish
-    permissions: {}
+    permissions:
+      contents: read
     uses: ./.github/workflows/sync-feeds.yml
     secrets:
       FEED_SYNC_TOKEN: ${{ secrets.FEED_SYNC_TOKEN }}
