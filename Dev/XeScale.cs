@@ -24,6 +24,11 @@ internal readonly record struct XeScale(int Mode,float Percent,bool Locked,float
                 minimum>=1/1.7f?103:minimum>=.5f?102:minimum>=1/2.3f?101:100;
         }
     }
+    internal static bool SmallPass(uint outputW,uint outputH,uint w,uint h,uint nextW,uint nextH)=>
+        w>=128&&h>=72&&w<outputW&&h<outputH&&nextW>0&&nextH>0&&
+        nextW<=w/2+1&&nextH<=h/2+1&&
+        Math.Abs((long)nextW*h-(long)nextH*w)<=3L*Math.Max(w,h);
+
     internal static bool SceneSize(uint outputW,uint outputH,ushort appliedH,float scale,ref uint w,ref uint h,
                                    uint depthW=0,uint depthH=0,uint motionW=0,uint motionH=0){
         // RTM can expose the display allocation or round the width differently

@@ -108,13 +108,15 @@ foreach($folder in 'FSR','XeSS','Streamline'){
 }
 $passType=$type.GetNestedType('SpatialPass',[Reflection.BindingFlags]::NonPublic)
 if([Runtime.InteropServices.Marshal]::SizeOf([type]$passType) -ne 48){throw 'XeSS V5 pass layout mismatch'}
+$trailType=$type.GetNestedType('SpatialTrail',[Reflection.BindingFlags]::NonPublic)
+if([Runtime.InteropServices.Marshal]::SizeOf([type]$trailType) -ne 144){throw 'XeSS V6 trail layout mismatch'}
 $xeHash=(Get-Content "$($emptyRoot.FullName)/XeSS/bridge.sha256" -Raw).Trim()
 $xeBridge=[Runtime.InteropServices.NativeLibrary]::Load("$($emptyRoot.FullName)/XeSS/$xeHash.dll")
 try{
-    foreach($symbol in 'observeSpatial','observeSpatialV2','replaceSpatialV2','replaceSpatialV3','replaceSpatialV4','replaceSpatialV5'){
+    foreach($symbol in 'observeSpatial','observeSpatialV2','replaceSpatialV2','replaceSpatialV3','replaceSpatialV4','replaceSpatialV5','observeSpatialV3','replaceSpatialV6'){
         [void][Runtime.InteropServices.NativeLibrary]::GetExport($xeBridge,$symbol)
     }
-    'PASS: XeSS V5 pass ABI and legacy bridge exports'
+    'PASS: XeSS V6 trail ABI and legacy bridge exports'
 }finally{[Runtime.InteropServices.NativeLibrary]::Free($xeBridge)}
 $uiTest=$ctor.Invoke(@($emptyRoot.FullName,[Action[string]]{param($line)}))
 try{

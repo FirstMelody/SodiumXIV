@@ -22,7 +22,17 @@ internal sealed unsafe partial class FrameGeneration
     private struct SpatialProbe {public nint Reason;public int Slot;}
     private long nextSpatialLog;
     private delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,SpatialPass*,SpatialProbe*,int> spatialV4;
-    private SpatialPass priorSpatial;
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SpatialTrail {
+        public SpatialPass Prior,Scene;
+        public nint Pending,Output;
+        public uint Hops;
+        public D3D11_VIEWPORT Current;
+        public uint Count;
+    }
+    private SpatialTrail spatialTrail;
+    private delegate* unmanaged<SpatialTrail*,void*,void*,uint,uint,void> observeSpatialV3;
+    private delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,SpatialTrail*,SpatialProbe*,int,int> spatialV6;
     private delegate* unmanaged<SpatialPass*,void*,void> observeSpatial;
     private delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,SpatialPass*,int> spatialV3;
     private bool consecutiveSpatial,capturingSpatialGame;
@@ -113,12 +123,18 @@ internal sealed unsafe partial class FrameGeneration
         adapterInfo=(delegate* unmanaged<void*,DXGI_ADAPTER_DESC*,int>)NativeLibrary.GetExport(xeModule,"adapterInfo");
         applyXe=(delegate* unmanaged<nint*,char*,void*,void*,void*,void*,uint,uint,float,float,float,float,int,int>)NativeLibrary.GetExport(xeModule,"applyXe");
         spatial=(delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,int>)NativeLibrary.GetExport(xeModule,"replaceSpatialV2");
+        spatialV6=null;observeSpatialV3=null;
         spatialV5=null;
         if(NativeLibrary.TryGetExport(xeModule,"observeSpatial",out var observe)&&
            NativeLibrary.TryGetExport(xeModule,"replaceSpatialV3",out var replace)){
             if(NativeLibrary.TryGetExport(xeModule,"observeSpatialV2",out var detailed)&&
                NativeLibrary.TryGetExport(xeModule,"replaceSpatialV5",out var active)){
                 observe=detailed;
+                if(NativeLibrary.TryGetExport(xeModule,"observeSpatialV3",out var advance)&&
+                   NativeLibrary.TryGetExport(xeModule,"replaceSpatialV6",out var tracked)){
+                    observeSpatialV3=(delegate* unmanaged<SpatialTrail*,void*,void*,uint,uint,void>)advance;
+                    spatialV6=(delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,SpatialTrail*,SpatialProbe*,int,int>)tracked;
+                }
                 spatialV5=(delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,SpatialPass*,SpatialProbe*,int,int>)active;
             }
             observeSpatial=(delegate* unmanaged<SpatialPass*,void*,void>)observe;
@@ -298,7 +314,10 @@ internal sealed unsafe partial class FrameGeneration
     private void ClearSpatialPass(){
         if(!consecutiveSpatial)return;
         consecutiveSpatial=false;
-        fixed(SpatialPass* p=&priorSpatial)observeSpatial(p,null);
+        fixed(SpatialTrail* t=&spatialTrail){
+            if(observeSpatialV3!=null)observeSpatialV3(t,null,null,0,0);
+            else observeSpatial(&t->Prior,null);
+        }
     }
     private void ResetScene(){
         ClearSpatialPass();
@@ -322,9 +341,16 @@ internal sealed unsafe partial class FrameGeneration
         string details="";
         var rt=RenderTargetManager.Instance();
         if(rc!=null&&rt!=null&&rt->DepthStencil!=null&&rt->Velocity!=null){
+            var priorSpatial=spatialTrail.Prior;
             var vp=priorSpatial.Viewport;
             details=$" · D3D11 深度 {Describe(rt->DepthStencil->D3D11Texture2D)} · 运动 {Describe(rt->Velocity->D3D11Texture2D)}"+
                 $" · 上一目标 {Describe((void*)priorSpatial.Target)} · 视口 {vp.TopLeftX},{vp.TopLeftY} {vp.Width}×{vp.Height}";
+            if(spatialV6!=null){
+                var cur=spatialTrail.Current;
+                var scene=spatialTrail.Scene;
+                details+=$" · 当前视口({spatialTrail.Count}) {cur.TopLeftX},{cur.TopLeftY} {cur.Width}×{cur.Height}"+
+                    $" · 跨过 {spatialTrail.Hops} 次 · 场景 {Describe((void*)scene.Target)} · 视口 {scene.Viewport.TopLeftX},{scene.Viewport.TopLeftY} {scene.Viewport.Width}×{scene.Viewport.Height}";
+            }
         }
         log($"XeSS 空间通道 · {w}×{h} → {outWidth}×{outHeight} · rc={rc?.ToString()??"未调用"} · {reason} · PS={probe.Slot} · 连续={consecutiveSpatial} · {route}{details}");
     }
@@ -394,22 +420,45 @@ internal sealed unsafe partial class FrameGeneration
         }
         var dev=Device.Instance();
         var sc=dev==null?null:dev->SwapChain;
-        if(!UseXe||sc==null||sc->BackBuffer==null||target->D3D11Texture2D==null||
-           target->D3D11Texture2D!=sc->BackBuffer->D3D11Texture2D){
+        if(!UseXe||sc==null||sc->BackBuffer==null||sc->BackBuffer->D3D11Texture2D==null||target->D3D11Texture2D==null){
             if(consecutiveSpatial)lock(gate)ClearSpatialPass();
             return;
         }
-        if(cmd->DepthBuffer==null){
+        var back=sc->BackBuffer->D3D11Texture2D;
+        bool output=target->D3D11Texture2D==back;
+        if(!output||cmd->DepthBuffer==null){
+            // OnTarget runs before the new RTV bind. Inspect the outgoing
+            // pass only for a scaled colour chain, not every UI or shadow draw.
+            uint width=0,height=0;
+            if(observeSpatialV3!=null&&cmd->DepthBuffer==null){
+                var manager=RenderTargetManager.Instance();
+                if(manager!=null&&manager->DepthStencil!=null&&manager->Velocity!=null&&
+                   manager->DepthStencil->ActualWidth==manager->Velocity->ActualWidth&&
+                   manager->DepthStencil->ActualHeight==manager->Velocity->ActualHeight){
+                    width=manager->DepthStencil->ActualWidth;
+                    height=manager->DepthStencil->ActualHeight;
+                }
+            }
+            if(!output&&!XeScale.SmallPass(dev->Width,dev->Height,width,height,target->ActualWidth,target->ActualHeight)){
+                if(consecutiveSpatial)lock(gate)ClearSpatialPass();
+                return;
+            }
             lock(gate){
                 if(disposed||!UseXe)return;
-                scenePass=true;
+                if(output)scenePass=true;
                 if(observeSpatial!=null){
-                    fixed(SpatialPass* p=&priorSpatial)observeSpatial(p,target->D3D11Texture2D);
+                    fixed(SpatialTrail* t=&spatialTrail){
+                        if(observeSpatialV3!=null)observeSpatialV3(t,back,output?null:target->D3D11Texture2D,width,height);
+                        else if(output)observeSpatial(&t->Prior,back);
+                    }
                     consecutiveSpatial=true;
                 }
             }
             return;
         }
+        // An announced auxiliary target without a following colour bind
+        // never proved a link to this backbuffer.
+        if(spatialTrail.Pending!=0)lock(gate)ClearSpatialPass();
         if(!scenePass)return;
         lock(gate)try{
             if(disposed||!UseXe)return;
@@ -432,17 +481,20 @@ internal sealed unsafe partial class FrameGeneration
             }
             processed=true;
             var reset=xeCode==3||lastGameInput!=0||Environment.TickCount64-lastXe>100?1:0;
-            fixed(nint* sessionPtr=&xeSession)fixed(char* file=xePath)fixed(SpatialPass* pass=&priorSpatial){
+            fixed(nint* sessionPtr=&xeSession)fixed(char* file=xePath)fixed(SpatialTrail* t=&spatialTrail){
+                var pass=&t->Prior;
                 if(xeCode!=0||outWidth!=dev->Width||outHeight!=dev->Height)DescribeXe(target->D3D11Texture2D);
                 var depth=rt->DepthStencil->D3D11Texture2D;
                 var motion=rt->Velocity->D3D11Texture2D;
                 // scenePass proves a scene was bound this frame. If a different
                 // bind interrupted tracking, ClearSpatialPass already released
-                // both pointers. V3+ can still validate the game's output.
+                // retained inputs. V3+ can still validate the game's output.
                 SpatialProbe probe=new(){Slot=-1};
                 bool paired=rt->DepthStencil->ActualWidth==w&&rt->DepthStencil->ActualHeight==h&&
                     rt->Velocity->ActualWidth==w&&rt->Velocity->ActualHeight==h;
-                int rc=spatialV5!=null
+                int rc=spatialV6!=null
+                    ?spatialV6(sessionPtr,file,depth,motion,target->D3D11Texture2D,w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness,t,&probe,paired?1:0)
+                    :spatialV5!=null
                     ?spatialV5(sessionPtr,file,depth,motion,target->D3D11Texture2D,w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness,pass,&probe,paired?1:0)
                     :spatialV4!=null
                     ?spatialV4(sessionPtr,file,depth,motion,target->D3D11Texture2D,w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness,pass,&probe)

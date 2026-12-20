@@ -20,7 +20,7 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="../Dev/SodiumLight/Controls.txt" LogicalName="SodiumLight.Controls" />
-    <Compile Include="../Dev/DlssSrModule.cs;../Dev/NrInstaller.cs;../Dev/GitHubMetadata.cs;../Dev/RuntimeCatalog.cs" />
+    <Compile Include="../Dev/DlssSrModule.cs;../Dev/NrInstaller.cs;../Dev/GitHubMetadata.cs;../Dev/RuntimeCatalog.cs;../Dev/NvidiaDriver.cs" />
     <EmbeddedResource Include="../runtimes.json" LogicalName="runtimes.json" />
     <EmbeddedResource Include="../assets/NR/SodiumNR.dll" LogicalName="SodiumNR.dll" />
     <EmbeddedResource Include="../assets/NR/SodiumNR-Notices.txt" LogicalName="SodiumNR-Notices.txt" />

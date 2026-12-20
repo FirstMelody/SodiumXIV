@@ -2,7 +2,7 @@
 // #4: replay the initial portrait report and both scaled landscape reports.
 // Feed deliberately different colours through the scene, upscale and final
 // passes. Only the red, low-resolution source may reach the XeSS history.
-static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT W,UINT H,UINT w,UINT h,bool padded=false){
+static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT W,UINT H,UINT w,UINT h,bool padded=false,bool trail=false){
     wchar_t path[MAX_PATH];GetFullPathNameW(L"bin\\libxess.dll",MAX_PATH,path,nullptr);
     D3D11_TEXTURE2D_DESC d{};d.Width=W;d.Height=H;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
     d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -45,6 +45,87 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
     };
     Session* s=nullptr;SpatialPassV2 pass{};
     SpatialProbe probe{};
+    // RX 9070 XT and RX 6750 XT reports: the last RTV is a quarter-size allocation, not
+    // the scene. Distinguish the red scene, blue auxiliary and green output.
+    if(trail){
+        auto a=d;a.Width=W/4;a.Height=H/4;a.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+        a.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> fx[2];
+        ComPtr<ID3D11RenderTargetView> rtv[2];
+        const float blue[]={0,0,1,1};
+        for(int i=0;i<2;++i){
+            HR(device->CreateTexture2D(&a,nullptr,&fx[i]));
+            HR(device->CreateRenderTargetView(fx[i].Get(),nullptr,&rtv[i]));
+            ctx->ClearRenderTargetView(rtv[i].Get(),blue);
+        }
+        SpatialTrail t{};
+        auto clear=[&](){observeSpatialV3(&t,nullptr,nullptr,0,0);};
+        auto begin=[&](float origin=0){
+            clear();
+            ctx->ClearRenderTargetView(outRtv.Get(),green);
+            D3D11_VIEWPORT active{origin,origin,float(w),float(h),0,1};
+            bind(sceneRtv.Get(),nullptr);ctx->RSSetViewports(1,&active);
+        };
+        auto intermediate=[&](int i=0,bool mismatch=false){
+            observeSpatialV3(&t,output.Get(),fx[i].Get(),w,h);
+            D3D11_VIEWPORT sub{.5f,.5f,float(w/4),float(h/4),0,1};
+            bind(rtv[mismatch?1-i:i].Get(),nullptr);ctx->RSSetViewports(1,&sub);
+        };
+        auto finish=[&](D3D11_VIEWPORT current,UINT activeWidth){
+            observeSpatialV3(&t,output.Get(),nullptr,activeWidth,h);
+            bind(outRtv.Get(),nullptr);ctx->RSSetViewports(1,&current);
+        };
+        auto replace=[&](int paired=1){
+            return replaceSpatialV6(&s,path,z.Get(),v.Get(),output.Get(),w,h,1,102,0,&t,&probe,paired);
+        };
+        auto half=vp;half.TopLeftX=half.TopLeftY=.5f;
+        D3D11_VIEWPORT render{0,0,float(w),float(h),0,1};
+        begin();intermediate(0,true);finish(half,w);
+        if(replace()!=5||t.scene.target||pixel()!=0xff00ff00)return 70;
+        begin();intermediate();clear();finish(render,w);
+        if(replace()!=3||t.scene.target||t.count!=1||t.current.Width!=w)return 71;
+        begin();intermediate();finish(vp,w-1);
+        if(replace()!=5||t.scene.target)return 72;
+        begin();intermediate();finish(half,w);
+        if(replace(0)!=3||s)return 73;
+        begin();intermediate();observeSpatialV3(&t,other.Get(),nullptr,w,h);
+        bind(outRtv.Get(),nullptr);ctx->RSSetViewports(1,&vp);
+        if(t.scene.target||replace()!=3||strcmp(probe.reason,"output changed"))return 82;
+        auto shifted=vp;shifted.TopLeftX=shifted.TopLeftY=1;
+        begin();intermediate();finish(shifted,w);
+        if(replace()!=3||!probe.reason||strcmp(probe.reason,"viewport")||s)return 74;
+        begin();intermediate();finish(vp,w);bind(outRtv.Get(),unrelated.Get());
+        if(replace()!=5||s)return 75;
+        begin();for(int i=0;i<7;i++)intermediate(i%2);finish(vp,w);
+        if(t.scene.target||replace()!=5||s||pixel()!=0xff00ff00)return 76;
+        begin(1);intermediate();finish(vp,w);
+        if(replace()!=5||s)return 77;
+        puts("PASS #4 identity, reset, size, unpaired, offset, unrelated SRV and hop limits");
+        for(int mode=0;mode<7;mode++){
+            begin(mode==5?.5f:0);
+            if(mode!=3&&mode!=4)intermediate();
+            if(mode==5)intermediate(1);
+            auto current=mode==1?render:(mode==2||mode==4)?vp:half;
+            finish(current,w);
+            if(mode==6)bind(outRtv.Get(),first.Get(),5);
+            if(t.hops!=(mode==5?2:mode==3||mode==4?0:1))return 78;
+            auto start=GetTickCount64();
+            for(;;){
+                int rc=replace();if(!rc)break;
+                if(rc<0||rc>2||GetTickCount64()-start>20000){printf("mode=%d rc=%d\n",mode,rc);return 79;}
+                Sleep(5);
+            }
+            auto color=pixel();
+            if((color&255)<150||((color>>8)&255)>80||s->prevW!=w||s->prevH!=h||t.count!=1||
+                t.current.TopLeftX!=current.TopLeftX||t.current.Width!=current.Width||probe.slot!=(mode==6?5:-1))return 80;
+            printf("PASS #4 %ux%u hops=%u origin=%.1f current=%.0fx%.0f PS=%d %s pixel=%08x\n",
+                w,h,t.hops,current.TopLeftX,current.Width,current.Height,probe.slot,probe.reason,color);
+        }
+        clear();
+        if(t.scene.target||t.pending||t.prior.target||t.hops||t.output)return 81;
+        closeXe(s);Sleep(150);
+        return 0;
+    }
     auto apply=[&](int paired=1){return replaceSpatialV5(&s,path,z.Get(),v.Get(),output.Get(),w,h,1,0,.24f,&pass,&probe,paired);};
     bind(midRtv.Get(),first.Get());observeSpatialV2(&pass,output.Get());
     if(pass.target!=mid.Get()||pass.input!=first.Get())return 41;

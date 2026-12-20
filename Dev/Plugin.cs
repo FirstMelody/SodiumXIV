@@ -331,7 +331,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private bool offerRuntimes,checkedLibraries,librariesScanned,promptChecked,offerDlss,offerLight,wantLight;
     private int promptFamily;
     private bool wantDlss,wantFsr,wantIntel,wantXeFg,offerStreamline,wantStreamline,promptCuda;
-    private const string ThirdPartyWarning="第三方 NVAPI 适配 · 仅建议离线使用";
+    private const string ThirdPartyWarning="第三方 NVAPI 适配 · 需要 NVIDIA R580 或更新驱动 · 仅建议离线使用";
     private void DrawRuntimePrompt(RuntimeManager manager){
         ImGui.SetNextWindowSize(new System.Numerics.Vector2(30*Em,0),ImGuiCond.Always);
         bool open=true;

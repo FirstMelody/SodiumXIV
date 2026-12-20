@@ -232,7 +232,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         }
         // No native state to advance when generation and spatial tracking are idle.
         if(!Enabled&&!Combined&&!UseXe&&!afterEval&&!drawPending&&!candidatePending&&!gotHud &&
-           targetCount==0&&!scenePass&&!processed&&(SessionFlip || (engine==0&&session==0)))return;
+           targetCount==0&&!scenePass&&!processed&&!consecutiveSpatial&&(SessionFlip || (engine==0&&session==0)))return;
         lock(gate)try{
             if(drawPending&&!inside&&!disposed&&engine!=0&&Combined&&probeDraw!=null&&probeDraw(engine,null,null)==1&&InWorld){
                 hudProbe.DrawCapture=gotHud=true;

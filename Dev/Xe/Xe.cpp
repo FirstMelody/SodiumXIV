@@ -323,11 +323,60 @@ static void observe(SpatialPass* pass,ID3D11Texture2D* back,SpatialPassV2* detai
 }
 API void observeSpatial(SpatialPass* pass,ID3D11Texture2D* back){observe(pass,back,nullptr);}
 API void observeSpatialV2(SpatialPassV2* pass,ID3D11Texture2D* back){observe(pass,back,pass);}
+// V6 keeps one pre-scale target through a bounded chain of small colour
+// passes. The hook runs BEFORE each bind. Match the announced texture
+// against the actual RTV at the next bind, never by dimensions alone.
+struct SpatialTrail {
+    SpatialPassV2 prior{},scene{};
+    ID3D11Texture2D* pending=nullptr;
+    ID3D11Texture2D* output=nullptr; // identity only, never retain a swap-chain buffer
+    UINT hops=0;
+    D3D11_VIEWPORT current{};
+    UINT count=0;
+};
+static_assert(sizeof(SpatialTrail)==144);
+static bool sceneOrigin(const D3D11_VIEWPORT& vp){
+    return vp.TopLeftX==vp.TopLeftY&&(vp.TopLeftX==0||vp.TopLeftX==.5f);
+}
+static bool sceneView(const D3D11_VIEWPORT& vp,UINT w,UINT h){
+    return sceneOrigin(vp)&&vp.Width==w&&vp.Height==h;
+}
+static bool smallView(const SpatialPassV2& pass,UINT w,UINT h){
+    const auto& vp=pass.viewport;
+    return pass.target&&pass.format!=DXGI_FORMAT_UNKNOWN&&sceneOrigin(vp)&&
+        vp.Width>=1&&vp.Height>=1&&vp.Width*2<=w+2&&vp.Height*2<=h+2&&
+        std::abs(vp.Width*h-vp.Height*w)<=3.f*std::max(w,h);
+}
+API void observeSpatialV3(SpatialTrail* t,ID3D11Texture2D* back,ID3D11Texture2D* next,UINT w,UINT h){
+    if(!t)return;
+    observeSpatialV2(&t->prior,back);
+    t->current={};t->count=0;
+    const bool linked=back&&t->output==back&&t->pending&&t->pending==t->prior.target&&smallView(t->prior,w,h)&&
+        sceneView(t->scene.viewport,w,h);
+    t->output=back;
+    if(t->pending){t->pending->Release();t->pending=nullptr;}
+    if(!linked||(next&&t->hops>=6)){
+        observeSpatialV2(&t->scene,nullptr);
+        t->hops=0;
+    }
+    if(!back||!next)return;
+    if(!t->scene.target&&t->prior.target&&t->prior.format!=DXGI_FORMAT_UNKNOWN&&sceneView(t->prior.viewport,w,h)){
+        t->scene=t->prior;
+        t->prior={}; // transfer both COM references
+    }
+    // Only the final observation belongs in the direct-input slot.
+    observeSpatialV2(&t->prior,nullptr);
+    if(!t->scene.target)return;
+    if(next==back||next==t->scene.target){
+        observeSpatialV2(&t->scene,nullptr);t->hops=0;return;
+    }
+    next->AddRef();t->pending=next;++t->hops;
+}
 // A game-rendered frame can still feed FG when the pre-scale colour is
 // unavailable. Validate the actual output, viewport, depth and motion first.
 // Only static strings cross the call boundary, consumed before unloading Xe.
 struct SpatialProbe {const char* reason=nullptr;int slot=-1;};
-static const char* spatialRejection(ID3D11DeviceContext* ctx,ID3D11Device* dev,ID3D11Texture2D* depth,
+static const char* spatialRejection(ID3D11Device* dev,ID3D11Texture2D* depth,
                           ID3D11Texture2D* velocity,const D3D11_TEXTURE2D_DESC& o,UINT w,UINT h,bool paired){
     if(!allowed(o.Format)||o.SampleDesc.Count!=1||o.ArraySize!=1||o.MipLevels!=1)return "output format";
     if(w<128||h<72||w>=o.Width||h>=o.Height||w*3+2<o.Width||h*3+2<o.Height||
@@ -347,18 +396,17 @@ static const char* spatialRejection(ID3D11DeviceContext* ctx,ID3D11Device* dev,I
             return "depth/motion dimensions";
     }
     for(auto t:{depth,velocity}){ComPtr<ID3D11Device> gpu;t->GetDevice(&gpu);if(gpu.Get()!=dev)return "device";}
-    UINT count=1;D3D11_VIEWPORT vp{};ctx->RSGetViewports(&count,&vp);
-    if(count!=1||vp.TopLeftX!=0||vp.TopLeftY!=0||vp.Width!=o.Width||vp.Height!=o.Height)return "viewport";
     return nullptr;
 }
 // Called before the UI target bind. Only consume a render-sized scene,
 // never pass a game-upscaled backbuffer to XeSS as low-resolution colour.
 static int replaceScene(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
-    ID3D11Texture2D* expected,UINT w,UINT h,int cut,int preset,float strength,const SpatialPass* pass,SpatialProbe* probe,const SpatialPassV2* detail,bool paired){
+    ID3D11Texture2D* expected,UINT w,UINT h,int cut,int preset,float strength,const SpatialPass* pass,SpatialProbe* probe,const SpatialPassV2* detail,bool paired,SpatialTrail* trail=nullptr){
     if(probe)*probe={};
     auto reject=[&](const char* reason){if(probe)probe->reason=reason;return 3;};
     if(!std::isfinite(strength)||strength<0||strength>1||(preset&&(preset<100||preset>106)))return -2;
     if(!depth||!velocity||!expected)return reject("missing texture");
+    if(trail&&trail->output&&trail->output!=expected)return reject("output changed");
     ComPtr<ID3D11Device> dev;expected->GetDevice(&dev);
     ComPtr<ID3D11DeviceContext> ctx;dev->GetImmediateContext(&ctx);
     ComPtr<ID3D11RenderTargetView> rtv;
@@ -376,7 +424,7 @@ static int replaceScene(Session** s,const wchar_t* path,ID3D11Texture2D* depth,I
     int slot=first?0:-1;
     // Prefer an exact resource match even if PS 0 contains a different input.
     // Never pick a nonzero slot by dimensions alone.
-    bool otherBound=false;
+    bool otherBound=false,sceneBound=false;
     if(!boundDepth&&pass&&pass->target){
         if(pass->target==source.Get())view=pass->input;
         else{
@@ -387,6 +435,7 @@ static int replaceScene(Session** s,const wchar_t* path,ID3D11Texture2D* depth,I
                 if(!view){
                     ComPtr<ID3D11Resource> r;item->GetResource(&r);
                     if(pass->target==r.Get()){view=pass->input?pass->input:item;slot=i+1;}
+                    else if(trail&&trail->scene.target==r.Get()){sceneBound=true;slot=i+1;}
                 }
                 item->Release();
             }
@@ -408,24 +457,40 @@ static int replaceScene(Session** s,const wchar_t* path,ID3D11Texture2D* depth,I
     }
     if(boundDepth)return reject("depth bound");
     if(!pass)return reject("V2");
-    if(auto reason=spatialRejection(ctx.Get(),dev.Get(),depth,velocity,out,w,h,paired))return reject(reason);
-    // The final draw may already have cleared its SRVs. Use only the last
-    // offscreen colour RTV recorded directly before this backbuffer pass.
-    // Both the old render viewport and current output viewport must agree.
-    if(paired&&detail&&pass->target&&pass->target!=depth&&pass->target!=velocity&&
-       detail->format!=DXGI_FORMAT_UNKNOWN&&((!first&&!otherBound)||source.Get()==pass->target||
-       (view&&!pass->input))){
-        const auto& vp=detail->viewport;
-        D3D11_TEXTURE2D_DESC c{},z{};pass->target->GetDesc(&c);depth->GetDesc(&z);
-        if(vp.TopLeftX==0&&vp.TopLeftY==0&&vp.Width==w&&vp.Height==h&&
+    UINT count=1;D3D11_VIEWPORT current{};ctx->RSGetViewports(&count,&current);
+    if(trail){trail->current=current;trail->count=count;}
+    if(auto reason=spatialRejection(dev.Get(),depth,velocity,out,w,h,paired))return reject(reason);
+    const bool tracked=trail&&paired;
+    const bool full=count==1&&sceneView(current,out.Width,out.Height)&&(tracked||current.TopLeftX==0);
+    // A render-sized viewport alone does not prove the game filled the
+    // backbuffer. Only proceed if XeSS can replace the entire output.
+    if(!full&&!(tracked&&count==1&&sceneView(current,w,h)))return reject("viewport");
+    // Keep direct SRVs first. A tracked scene can survive a smaller FX
+    // pass only if the game cleared its inputs or still references it.
+    const auto* scene=tracked&&trail->scene.target&&!trail->pending?&trail->scene:detail;
+    if(paired&&scene&&scene->target&&scene->target!=expected&&scene->target!=depth&&scene->target!=velocity&&
+       scene->format!=DXGI_FORMAT_UNKNOWN&&((!first&&!otherBound)||source.Get()==scene->target||
+       (scene==detail&&view&&!pass->input)||(scene!=detail&&sceneBound))){
+        const auto& vp=scene->viewport;
+        D3D11_TEXTURE2D_DESC c{},z{};scene->target->GetDesc(&c);depth->GetDesc(&z);
+        if(sceneView(vp,w,h)&&(tracked||vp.TopLeftX==0)&&
            ((c.Width==w&&c.Height==h)||(c.Width==out.Width&&c.Height==out.Height)||
             (c.Width==z.Width&&c.Height==z.Height))){
-            if(probe)probe->reason="scene viewport";
-            return dispatchXe(s,path,pass->target,depth,velocity,expected,w,h,0,0,float(w),float(h),cut,preset,strength,detail->format);
+            if(probe){
+                probe->reason=scene==detail?"scene viewport":"tracked scene";
+                if(scene!=detail&&sceneBound)probe->slot=slot;
+            }
+            return dispatchXe(s,path,scene->target,depth,velocity,expected,w,h,0,0,float(w),float(h),cut,preset,strength,scene->format);
         }
     }
+    if(!full)return reject("viewport");
     if(probe)probe->reason="verified game frame";
     return 5;
+}
+API int replaceSpatialV6(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
+    ID3D11Texture2D* expected,UINT w,UINT h,int cut,int preset,float strength,SpatialTrail* trail,SpatialProbe* probe,int paired){
+    auto pass=trail?&trail->prior:nullptr;
+    return replaceScene(s,path,depth,velocity,expected,w,h,cut,preset,strength,pass,probe,pass,paired!=0,trail);
 }
 API int replaceSpatialV5(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
     ID3D11Texture2D* expected,UINT w,UINT h,int cut,int preset,float strength,const SpatialPassV2* pass,SpatialProbe* probe,int paired){

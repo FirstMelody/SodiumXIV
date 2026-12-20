@@ -348,6 +348,8 @@ internal sealed unsafe partial class FrameGeneration
             if(!compatible&&Directory.Exists(Path.Combine(folder,"sm86")))
                 throw new IOException("请将 NVIDIA 官方运行库放入 DLSSG/official，不能混用 SM86 文件");
             if(switching)throw new IOException("官方与第三方运行库不能热切换。请完全重启游戏");
+            if(NvidiaDriver.CompatibilityError(compatible,NvidiaDriver.Query,log) is string driverError)
+                throw new IOException(driverError);
             foreach(var (name,hash) in DlssFiles)VerifyDlssFile(folder,name,hash);
             foreach(var file in Directory.EnumerateFiles(folder,"*.dll"))
                 if(!DlssFiles.Any(x=>StringComparer.OrdinalIgnoreCase.Equals(x.Name,Path.GetFileName(file))) &&

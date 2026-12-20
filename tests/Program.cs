@@ -6,6 +6,15 @@ static void Check(bool ok,string reason)
     if(!ok)throw new InvalidOperationException(reason);
 }
 {
+    string? Probe(int version)=>NvidiaDriver.CompatibilityError(true,()=>version,_=>{});
+    var old=Probe(12070);
+    Check(old!=null&&old.Contains("12.7")&&old.Contains("R580")&&old.Contains("FSR FG"),"RTX 3050 old driver");
+    Check(Probe(12090)!=null&&Probe(13000)==null&&Probe(13010)==null&&Probe(14000)==null,"CUDA driver floor");
+    Check(Probe(0)==null&&Probe(-1)==null&&Probe(1)==null,"unknown CUDA version leaves SDK checks intact");
+    Check(NvidiaDriver.CompatibilityError(false,()=>throw new Exception("unexpected CUDA query"),_=>{})==null,"official runtime");
+    Console.WriteLine("PASS NVIDIA compatibility driver preflight");
+}
+{
     int[] widths=[1920,1477,1280,1130,960,835,640];
     for(int i=1;i<=7;i++){
         var xe=XeScale.From(i,75,true,0);
@@ -27,6 +36,10 @@ static void Check(bool ok,string reason)
     input=.9f;
     Check(Apply(XeScale.Default)&&input==.9f&&dyn==1,"external override preserved");
     Check(Apply(locked)&&!Apply(XeScale.Default,5000,2)&&input==.5f,"never write stale owner");
+    Check(XeScale.SmallPass(3840,2160,1920,1080,480,270)&&XeScale.SmallPass(3840,2160,1920,1080,960,540)&&
+        !XeScale.SmallPass(3840,2160,1920,1080,1920,1080)&&!XeScale.SmallPass(3840,2160,1920,1080,512,512)&&
+        !XeScale.SmallPass(3840,2160,3840,2160,960,540)&&!XeScale.SmallPass(3840,2160,0,0,1,1),
+        "XeSS #4 bounded auxiliary colour pass");
     uint w=1920,h=1080;
     Check(!XeScale.SceneSize(1920,1080,1080,.5f,ref w,ref h),"no scaled backbuffer");
     Check(XeScale.SceneSize(1920,1080,720,.66f,ref w,ref h)&&w==1280&&h==720,"applied subrect");
