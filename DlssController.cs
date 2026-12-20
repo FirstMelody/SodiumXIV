@@ -310,7 +310,11 @@ internal sealed unsafe class DlssController : IDisposable
 
         try
         {
-            rebuild?.Selected(result!=0&&*(uint*)(dlss+DlssOptimal)!=0&&*(uint*)(dlss+DlssOptimal+4)!=0);
+            if(rebuild!=null){
+                var display=displaySize!=null?displaySize:(uint*)(dlss+DlssDisplay);
+                rebuild.Selected(result!=0,dlss,*(uint*)(dlss+DlssOptimal),*(uint*)(dlss+DlssOptimal+4),
+                    display[0],display[1],*(int*)(dlss+DlssPerfQuality));
+            }
             poseDlss.Selected(dynamicBefore,requestedMode,*(int*)(dlss+DlssPerfQuality),
                 active&&result!=0&&*(uint*)(dlss+DlssOptimal)!=0&&*(uint*)(dlss+DlssOptimal+4)!=0,
                 Environment.TickCount64);

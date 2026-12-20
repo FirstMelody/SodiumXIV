@@ -23,12 +23,17 @@ internal sealed unsafe partial class FrameGeneration
             lastCheck=now;
             return visible;
         }
-        internal sealed class Sequence {
+        internal readonly record struct Selection(nint Manager,uint Width,uint Height,uint DisplayW,uint DisplayH,int Quality);
+        internal sealed class Sequence(Selection selection=default) {
+            internal readonly Selection Mode=selection;
+            private int samples;
+            internal string Summary(){lock(this)return $"采样 {samples} · 连续 {count}/3";}
             private nint source;
             private int count;
             private long last;
             internal void Presented(nint chain,bool ready,long now){
                 lock(this){
+                    samples++;
                     if(!ready||chain==0||chain!=source||now-last>2000)count=0;
                     source=chain;
                     if(!ready||chain==0)return;
@@ -39,7 +44,24 @@ internal sealed unsafe partial class FrameGeneration
             internal bool Stable(long now){lock(this)return count>=3&&now-last<=2000;}
         }
         internal volatile Sequence? Frames=needsSelection?null:new();
-        internal void Selected(bool success)=>Frames=success?new():null;
+        private int selections,sequences;
+        internal void Selected(bool success,nint manager,uint w,uint h,uint displayW,uint displayH,int quality){
+            if(!NeedsSelection)return;
+            lock(this){
+                selections++;
+                if(!success||manager==0||w==0||h==0||displayW==0||displayH==0){Frames=null;return;}
+                // The game can query the same mode between every two Presents.
+                // Only a new effective selection starts a fresh sequence. A failed
+                // selection, new request or changed target never inherits frames.
+                var mode=new Selection(manager,w,h,displayW,displayH,quality);
+                if(Frames?.Mode==mode)return;
+                sequences++;
+                Frames=new(mode);
+            }
+        }
+        internal string Summary(){
+            lock(this)return $"选档 {selections} 次 · 新序列 {sequences} 次 · {Frames?.Summary()??"无有效档位"}";
+        }
     }
     internal volatile DlssRebuild? Rebuild;
     internal bool RouteRebuildRequested;
@@ -146,12 +168,12 @@ internal sealed unsafe partial class FrameGeneration
             resizeAfter=0;
             FinishFlipCheck(true);
             isolatingDlss=false;
-            OutputNote($"渲染目标重建后未等到{(request.Frames==null?"成功选档":"连续画面")}，暂用原窗口，等待画面恢复");
+            OutputNote($"渲染目标重建后未等到{(request.Frames==null?"成功选档":"连续画面")}，暂用原窗口，等待画面恢复 · {request.Summary()}");
             return;
         }
         if(request.Late)pendingMode??=request.Deferred;
         if(pendingMode is {} mode&&WantsFlip(mode))resizeAfter=now;
-        OutputNote($"渲染目标重建 · 画面已稳定，恢复 {SelectedMode}");
+        OutputNote($"渲染目标重建 · 画面已稳定，恢复 {SelectedMode} · {request.Summary()}");
         Rebuild=null;
         isolatingDlss=false;
     }

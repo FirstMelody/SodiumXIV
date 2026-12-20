@@ -1113,6 +1113,9 @@ $endRebuild=$type.GetMethod('FinishDlssRebuild',$flags)
 $rebuildField=$type.GetField('Rebuild',$flags)
 $barrier=$type.GetField('isolatingDlss',$flags)
 $scope=$type.GetField('layerScopes',$flags)
+$valid12=@($true,[IntPtr]9,1477u,831u,1920u,1080u,2)
+$failed12=$valid12.Clone()
+$failed12[0]=$false
 foreach($case in 'Flip','DlssFlip','CudaFlip','IntelFlip','FsrFlip','Fsr'){
     $g=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
     $done=[Threading.ManualResetEvent]::new($false)
@@ -1166,18 +1169,18 @@ foreach($case in 'Flip','DlssFlip','CudaFlip','IntelFlip','FsrFlip','Fsr'){
         $ticket=$rebuildField.GetValue($g)
         $selected=$ticket.GetType().GetMethod('Selected',$flags)
         $frames=$ticket.GetType().GetField('Frames',$flags)
-        $selected.Invoke($ticket,@($false))
+        $selected.Invoke($ticket, $failed12)
         if($frames.GetValue($ticket)){throw 'Failed selection started confirmation'}
-        $selected.Invoke($ticket,@($true))
+        $selected.Invoke($ticket, $valid12)
         $oldFrames=$frames.GetValue($ticket)
         $presented=$oldFrames.GetType().GetMethod('Presented',$flags)
         $issueRebuild.Invoke($g,@(4000L,$true))
-        $selected.Invoke($ticket,@($true))
+        $selected.Invoke($ticket, $valid12)
         foreach($t in 4410L,4430L,4450L){$presented.Invoke($oldFrames,@([IntPtr]1,$true,$t))}
         $endRebuild.Invoke($g,@(4500L,$false))
         if(!$barrier.GetValue($g)){throw 'Stale selection or old presents resumed output'}
         $ticket=$rebuildField.GetValue($g)
-        $selected.Invoke($ticket,@($true))
+        $selected.Invoke($ticket, $valid12)
         $fresh=$frames.GetValue($ticket)
         foreach($t in 4510L,4530L){$presented.Invoke($fresh,@([IntPtr]1,$true,$t))}
         $presented.Invoke($fresh,@([IntPtr]2,$true,4550L))
@@ -1209,7 +1212,7 @@ foreach($case in 'Flip','DlssFlip','CudaFlip','IntelFlip','FsrFlip','Fsr'){
             if($type.GetField($name,$flags).GetValue($g) -notmatch '等待画面恢复'){throw "Stale status in $name"}
         }
         $late=$rebuildField.GetValue($g)
-        $selected.Invoke($late,@($true))
+        $selected.Invoke($late, $valid12)
         $lateFrames=$frames.GetValue($late)
         foreach($t in 16500L,17500L,18500L){$presented.Invoke($lateFrames,@([IntPtr]3,$true,$t))}
         $endRebuild.Invoke($g,@(18501L,$false))
@@ -1243,6 +1246,75 @@ foreach($lateCancel in $false,$true){
 }
 'PASS: #10 cancelling replacement drafts restores the suspended or deferred output'
 $observeRebuild=$type.GetMethod('ObserveRebuildState',$flags)
+# #12. Replay the original-window FSR preference across logout, a late
+# confirmation and a new login, with a fresh SelectMode call before each Present.
+$gameplay12=$type.GetMethod('UpdateGameplay',$flags)
+$selectedMode12=$type.GetProperty('SelectedMode',$flags)
+foreach($late12 in $false,$true){
+    $g=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+    try{
+        $request.Invoke($g,@([Enum]::Parse($modes,'Fsr'),$false))
+        $apply.Invoke($g,@())
+        $gameplay12.Invoke($g,@($true,$true,$false,$false))
+        if($actualMode.GetValue($g).ToString() -ne 'Fsr'){throw '#12 fixture missing FSR'}
+        $gameplay12.Invoke($g,@($false,$false,$false,$false))
+        if($prepareRebuild.Invoke($g,@()) -or !$prepareRebuild.Invoke($g,@())){throw '#12 failed to suspend'}
+        $issueRebuild.Invoke($g,@(1000L,$true))
+        $ticket=$rebuildField.GetValue($g)
+        $selected.Invoke($ticket,$valid12)
+        $endRebuild.Invoke($g,@(11000L,$false))
+        if($selectedMode12.GetValue($g).ToString() -ne 'Fsr' -or $actualMode.GetValue($g).ToString() -ne 'Native'){
+            throw '#12 timeout lost suspended FSR or resumed prematurely'
+        }
+        $gameplay12.Invoke($g,@($true,$true,$false,$false))
+        if(!$prepareRebuild.Invoke($g,@())){throw '#12 failed to retire previous request'}
+        $issueRebuild.Invoke($g,@(47587L,$true))
+        $ticket=$rebuildField.GetValue($g)
+        $now=47587L
+        if($late12){
+            foreach($tick12 in 1..10){
+                $now+=1000L
+                $observeRebuild.Invoke($g,@($now,$false,$true,$true,[IntPtr]1,$true))
+            }
+            if($barrier.GetValue($g)){throw '#12 timeout failed to release the UI'}
+        }
+        foreach($i in 1..45){
+            $now+=10L
+            $selected.Invoke($ticket,$valid12)
+            $presented.Invoke($frames.GetValue($ticket),@([IntPtr]1,$true,$now))
+            $observeRebuild.Invoke($g,@($now,$false,$true,$true,[IntPtr]1,$true))
+            $apply.Invoke($g,@())
+            if(!$late12 -and $i -lt 45 -and $actualMode.GetValue($g).ToString() -ne 'Native'){throw '#12 skipped 450 ms barrier'}
+            if(!$rebuildField.GetValue($g)){break}
+        }
+        if($rebuildField.GetValue($g) -or $actualMode.GetValue($g).ToString() -ne 'Fsr' -or ($late12 -and $i -ne 3)){
+            throw "#12 repeated selection blocked FSR recovery (late=$late12)"
+        }
+        "PASS: #12 FSR logout and login with repeated SelectMode (late=$late12)"
+    }finally{$g.Dispose()}
+}
+$g=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+try{
+    [void]$prepareRebuild.Invoke($g,@())
+    $issueRebuild.Invoke($g,@(1000L,$true))
+    $ticket=$rebuildField.GetValue($g)
+    foreach($field12 in 0..6){
+        $selected.Invoke($ticket,$valid12)
+        $old12=$frames.GetValue($ticket)
+        $change12=$valid12.Clone()
+        $change12[$field12]=@($false,[IntPtr]8,1280u,720u,2560u,1440u,3)[$field12]
+        $selected.Invoke($ticket,$change12)
+        if($frames.GetValue($ticket) -eq $old12){throw "#12 carried frames across change $field12"}
+        foreach($t in 1500L,1510L,1520L){$presented.Invoke($old12,@([IntPtr]1,$true,$t))}
+        $endRebuild.Invoke($g,@(1530L,$false))
+        if(!$barrier.GetValue($g)){throw '#12 resumed with stale frames'}
+    }
+    $request.Invoke($g,@([Enum]::Parse($modes,'Fsr'),$false))
+    $endRebuild.Invoke($g,@(11001L,$false))
+    $request.Invoke($g,@([Enum]::Parse($modes,'Native'),$false))
+    if($rebuildField.GetValue($g) -or $pending.GetValue($g).ToString() -ne 'Native'){throw '#12 manual stop lost'}
+    'PASS: #12 rejection, manager, input/output size or mode change resets confirmation, manual stop wins'
+}finally{$g.Dispose()}
 $missingBridge=[IO.Directory]::CreateTempSubdirectory('SodiumNoBridge-')
 $g=$ctor.Invoke(@($missingBridge.FullName,[Action[string]]{param($line)}))
 try{
@@ -1254,7 +1326,7 @@ try{
     # Change from DLSS to FSR. The old selection cannot authorize the new chain.
     $oldRequest=$rebuildField.GetValue($g)
     $observeRebuild.Invoke($g,@(21500L,$true,$true,$false,[IntPtr]1,$true))
-    $selected.Invoke($oldRequest,@($false))
+    $selected.Invoke($oldRequest, $failed12)
     $observeRebuild.Invoke($g,@(22000L,$true,$true,$false,[IntPtr]1,$false))
     foreach($t in 23000L,24000L){$observeRebuild.Invoke($g,@($t,$true,$true,$false,[IntPtr]1,$true))}
     if(!$barrier.GetValue($g)){throw 'Missing Present hook bypassed device readiness'}

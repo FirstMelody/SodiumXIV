@@ -221,7 +221,7 @@ internal sealed unsafe partial class FrameGeneration
     private bool pendingTrial;
     internal OutputMode ActiveMode=>Combined ? DlssActive ? NvMode : IntelActive ? OutputMode.IntelFlip : OutputMode.FsrFlip
         : Flip ? OutputMode.Flip : Enabled ? OutputMode.Fsr : OutputMode.Native;
-    internal OutputMode SelectedMode=>pendingMode??ActiveMode;
+    internal OutputMode SelectedMode=>pendingMode??Rebuild?.Deferred??ActiveMode;
     // Translate saved engines, commands and reconnects through the same adapter policy.
     internal OutputMode RouteEngine(OutputMode mode)=>!AdapterReady?mode:mode switch{
         OutputMode.IntelFlip when Rtx=>OutputMode.CudaFlip,

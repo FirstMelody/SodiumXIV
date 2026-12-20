@@ -378,7 +378,7 @@ public sealed partial class Plugin
             if(!ShowOutputError(gen)||ImGui.CalcTextSize(gen.DlssError).X>Space-Em*9)
                 ImGui.TextWrapped(gen.DlssError);
         }
-        else if(!gen.Changing&&gen.SelectedMode==OutputMode.Native){
+        else if(!gen.Changing&&(gen.SelectedMode==OutputMode.Native||gen.Rebuild is { Late:true })){
             var note=gen.LastRequest switch{
                 OutputMode.Flip=>gen.FlipStatus,
                 OutputMode.Fsr=>gen.Status,
@@ -455,6 +455,7 @@ public sealed partial class Plugin
             return;
         }
         var status=outputDraft.HasValue?"待应用":gen.Changing?"正在应用":gen.ExclusiveOutput?(gen.Enabled?"独占全屏 · FSR FG":"独占全屏 · 原生输出"):gen.Paused?"后台暂停，切回自动恢复":
+            gen.Rebuild is { Late:true, Deferred:not null }?"等待画面稳定后恢复":
             gen.SettingsMode(quality)!=gen.SelectedMode?"等待前台窗口":gen.WaitingForWorld?"进入游戏后补帧":
             gen.WaitingForXeScene?FrameGeneration.XeSceneWaitLabel:gen.Preparing?"正在准备":gen.RemainingSeconds>0?$"试用剩余 {gen.RemainingSeconds} 秒":
             gen.Combined?gen.ComboHud.Length>0?gen.ComboHud:"联合输出采样中":
