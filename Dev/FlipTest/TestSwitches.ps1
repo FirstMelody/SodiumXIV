@@ -115,7 +115,7 @@ if([Runtime.InteropServices.Marshal]::SizeOf([type]$stepType) -ne 24){throw 'XeS
 $xeHash=(Get-Content "$($emptyRoot.FullName)/XeSS/bridge.sha256" -Raw).Trim()
 $xeBridge=[Runtime.InteropServices.NativeLibrary]::Load("$($emptyRoot.FullName)/XeSS/$xeHash.dll")
 try{
-    foreach($symbol in 'observeSpatial','observeSpatialV2','replaceSpatialV2','replaceSpatialV3','replaceSpatialV4','replaceSpatialV5','observeSpatialV3','observeSpatialV4','observeSpatialV5','replaceSpatialV6','captureEasuV1','captureSpatialChainV1','applyEasuV1','resetEasuV1'){
+    foreach($symbol in 'observeSpatial','observeSpatialV2','replaceSpatialV2','replaceSpatialV3','replaceSpatialV4','replaceSpatialV5','observeSpatialV3','observeSpatialV4','observeSpatialV5','replaceSpatialV6','captureEasuV1','captureSpatialChainV1','captureSpatialChainV2','readFsrRouteV1','inspectFsrV1','captureFsrV1','applyEasuV1','resetEasuV1'){
         [void][Runtime.InteropServices.NativeLibrary]::GetExport($xeBridge,$symbol)
     }
     'PASS: XeSS EASU, V6 trail ABI and legacy bridge exports'
@@ -179,6 +179,102 @@ try{
     Test-SceneChainBind Rebound $false $false 480 270 Idle
     Test-SceneChainBind Prepared $true $false 3840 2160 Idle
     'PASS: #4/#8 post-output quarter-size effect, second backbuffer and interruptions'
+    $routeType=$type.GetNestedType('FsrRoute',[Reflection.BindingFlags]::NonPublic)
+    $dispatchType=$type.GetNestedType('FsrDispatch',[Reflection.BindingFlags]::NonPublic)
+    if([Runtime.InteropServices.Marshal]::SizeOf([type]$routeType) -ne 48 -or
+       [Runtime.InteropServices.Marshal]::SizeOf([type]$dispatchType) -ne 24){throw 'FSR entry ABI mismatch'}
+    $record=[Activator]::CreateInstance($routeType)
+    $dispatch=[Activator]::CreateInstance($dispatchType)
+    $id=90001
+    foreach($key in 'Prepare','Easu','Rcas','Source','Temp','Result'){
+        $routeType.GetField($key,$flags).SetValue($record,[IntPtr]$id)
+        $id++
+    }
+    function Set-FsrDispatch([int]$shader,[int]$src,[int]$dst){
+        $dispatchType.GetField('Shader',$flags).SetValue($dispatch,[IntPtr]$shader)
+        $dispatchType.GetField('Src',$flags).SetValue($dispatch,[IntPtr]$src)
+        $dispatchType.GetField('Dst',$flags).SetValue($dispatch,[IntPtr]$dst)
+    }
+    $match=$type.GetMethod('MatchesFsr',$static)
+    $pending=$type.GetField('fsrPending',$flags)
+    $confirmed=$type.GetField('fsrConfirmed',$flags)
+    $continueFsr=$type.GetMethod('ContinueFsr',$flags)
+    $traceFsr=$type.GetMethod('TraceFsr',$flags)
+    $resetFsr=$type.GetMethod('ResetEasu',$flags)
+    $type.GetField('fsrTrace',$flags).SetValue($uiTest,$true)
+    Set-FsrDispatch 90001 90004 90005
+    if(!$match.Invoke($null,@($record,$dispatch,$true))){throw 'Prepare rejected'}
+    $traceFsr.Invoke($uiTest,@($dispatch,[uint32]240,[uint32]135,[uint32]1,'Prepare'))
+    $pending.SetValue($uiTest,$record)
+    Set-FsrDispatch 90009 90007 90008
+    if(!$continueFsr.Invoke($uiTest,@($dispatch,$true,$false)) -or $confirmed.GetValue($uiTest)){throw 'Unrelated dispatch stole pending Prepare'}
+    Set-FsrDispatch 90002 90005 90004
+    $traceFsr.Invoke($uiTest,@($dispatch,[uint32]240,[uint32]135,[uint32]1,'EASU'))
+    if($continueFsr.Invoke($uiTest,@($dispatch,$true,$false)) -or $confirmed.GetValue($uiTest)){throw 'Wrong EASU write target accepted'}
+    $pending.SetValue($uiTest,$record)
+    Set-FsrDispatch 90002 90005 90006
+    if($continueFsr.Invoke($uiTest,@($dispatch,$false,$false))){throw 'Wrong EASU grid accepted'}
+    $type.GetMethod('LogFsrTrace',$flags).Invoke($uiTest,@([int]5))
+    if($traceLines[-1] -notmatch '首次拒绝 #2 EASU 读写' -or $traceLines[-1] -notmatch 't0=T2→u0=T3.*t0=T3→u0=T2' -or
+       $traceLines[-1] -match '9000[0-9]'){throw "FSR first rejection or anonymous trace invalid $($traceLines[-1])"}
+    $traceLines.Clear()
+    $pending.SetValue($uiTest,$record)
+    if(!$continueFsr.Invoke($uiTest,@($dispatch,$true,$false)) -or !$confirmed.GetValue($uiTest)){throw 'Two-pass FSR needs RCAS'}
+    $resetFsr.Invoke($uiTest,@($false))
+    if($confirmed.GetValue($uiTest) -or $continueFsr.Invoke($uiTest,@($dispatch,$true,$false))){throw 'FSR snapshot crossed Present'}
+    $pending.SetValue($uiTest,$record)
+    Set-FsrDispatch 90009 90007 90005
+    if($continueFsr.Invoke($uiTest,@($dispatch,$true,$false))){throw 'FSR scratch overwrites must reject'}
+    'PASS: #4 FSR entry, two-pass confirmation, overwrite, grid, first rejection, anonymous texture IDs and Present reset'
+    $queueFsr=$type.GetMethod('QueueFsr',$flags)
+    $findFsr=$type.GetMethod('FindFsr',$flags)
+    $consumeFsr=$type.GetMethod('ConsumeFsr',$flags)
+    $countFsr=$type.GetField('fsrCount',$flags)
+    $legacyShader=$type.GetField('easuShader',$flags)
+    $pending.SetValue($uiTest,$record)
+    $legacyShader.SetValue($uiTest,[IntPtr]90123)
+    Set-FsrDispatch 90123 90005 90006
+    if($continueFsr.Invoke($uiTest,@($dispatch,$true,$false))){throw 'Legacy shader fallback swallowed'}
+    $legacyShader.SetValue($uiTest,[IntPtr]::Zero)
+    Set-FsrDispatch 90001 90004 90005
+    foreach($tick in 1..6){$queueFsr.Invoke($uiTest,@($record,[uint32]1920,[uint32]1080,[long]$tick))}
+    if($countFsr.GetValue($uiTest) -ne 4 -or $findFsr.Invoke($uiTest,@($dispatch,[long]7)) -ne 0){throw 'Recorded FSR bounded FIFO'}
+    $consumeFsr.Invoke($uiTest,@([int]1))
+    if($countFsr.GetValue($uiTest) -ne 2){throw 'Earlier entries not retired'}
+    $queueFsr.Invoke($uiTest,@($record,[uint32]1919,[uint32]1080,[long]8))
+    if($countFsr.GetValue($uiTest) -ne 1){throw 'Same dispatch grid retained a different resolution'}
+    if($findFsr.Invoke($uiTest,@($dispatch,[long]509)) -ne -1){throw 'Old FSR route reused after expiry'}
+    $queueFsr.Invoke($uiTest,@($record,[uint32]1920,[uint32]1080,[long]9))
+    foreach($round in 1..4){$resetFsr.Invoke($uiTest,@($false))}
+    if($findFsr.Invoke($uiTest,@($dispatch,[long]10)) -ne -1){throw 'Old FSR route reused after four frames'}
+    $queueFsr.Invoke($uiTest,@($record,[uint32]1920,[uint32]1080,[long]11))
+    $pending.SetValue($uiTest,$record)
+    $type.GetMethod('InvalidateFsr',$flags).Invoke($uiTest,@())
+    Set-FsrDispatch 90002 90005 90006
+    if($countFsr.GetValue($uiTest) -ne 0 -or $continueFsr.Invoke($uiTest,@($dispatch,$true,$false))){throw 'FSR resize retained a snapshot'}
+    $finishTrace=$type.GetMethod('FinishFsrTrace',$flags)
+    $traceEnabled=$type.GetField('fsrTrace',$flags)
+    $deadlineFsr=$type.GetField('nextFsrTrace',$flags)
+    $deadlineFsr.SetValue($uiTest,[long]0)
+    foreach($rc in 1,2){
+        $traceEnabled.SetValue($uiTest,$true)
+        $finishTrace.Invoke($uiTest,@([int]$rc,$true))
+        if($traceLines.Count -or $deadlineFsr.GetValue($uiTest)){throw 'Transient XeSS status consumed trace'}
+    }
+    $traceEnabled.SetValue($uiTest,$true)
+    $finishTrace.Invoke($uiTest,@([int]0,$false))
+    if($traceLines.Count){throw 'Full scale trace spam'}
+    $finishTrace.Invoke($uiTest,@([int]5,$true))
+    $traceEnabled.SetValue($uiTest,$true)
+    $confirmed.SetValue($uiTest,$true)
+    $finishTrace.Invoke($uiTest,@([int]0,$true))
+    $finishTrace.Invoke($uiTest,@([int]0,$true))
+    if($traceLines.Count -ne 1 -or !$type.GetField('healthyFsrPath',$flags).GetValue($uiTest)){throw 'Healthy FSR trace repeated'}
+    $finishTrace.Invoke($uiTest,@([int]5,$true))
+    if($type.GetField('healthyFsrPath',$flags).GetValue($uiTest) -or $deadlineFsr.GetValue($uiTest)){throw 'Miss did not re-arm trace'}
+    $resetFsr.Invoke($uiTest,@($true))
+    $traceLines.Clear()
+    'PASS: #4 legacy fallback, route consumption, resize, expiry, busy and healthy trace gating'
     $delay=$type.GetMethod('EasuRetryDelay',$static)
     if(((1..6|ForEach-Object {$delay.Invoke($null,@([int]$_))}) -join ',') -ne '500,1000,2000,4000,0,0'){throw 'EASU retry not bounded'}
     $misses=$type.GetField('easuMisses',$flags)

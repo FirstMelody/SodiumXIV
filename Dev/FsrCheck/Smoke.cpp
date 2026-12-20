@@ -1,5 +1,7 @@
+#define FPCN_SMOKE_TEST
 #include "Bridge.cpp"
 int main(int argc,char** argv){
+    testLegacyDevice=argc>1&&std::string_view(argv[1])=="--issue11";
     const bool rgb10=argc>1&&std::string_view(argv[1])=="rgb10";
     const bool ultrawide=argc>1&&std::string_view(argv[1])=="--uw2160";
     const UINT W=ultrawide?5120:1920,H=ultrawide?2160:1080;
@@ -115,6 +117,27 @@ int main(int argc,char** argv){
     }
     printf("asynchronous pairs %d/46\n",generated);
     if(!e->wait(e->frame*2))return 10;
+    if(testLegacyDevice){
+        // A stalled recorder must not leave the game GPU waiting on a
+        // future worker signal. Read the current original before it wakes.
+        if(!e->recorded||e->busy)return 30;
+        ComPtr<IUnknown> proxy;
+        if(SUCCEEDED(e->queue->QueryInterface(unwrapped,reinterpret_cast<void**>(proxy.GetAddressOf()))))return 31;
+        float green[]={0,1,0,1};
+        ctx->ClearRenderTargetView(color.Get(),green);
+        if(capture(&e,path,z.Get(),v.Get(),W,H,0,0,W,H,0)!=0||saveScene(e,sc.Get())!=1)return 32;
+        e->stallRecording=true;
+        auto start=GetTickCount64();
+        if(e->present(sc.Get(),true)!=-3123||e->fault!=-3123)return 33;
+        ctx->CopyResource(read.Get(),back.Get());
+        D3D11_MAPPED_SUBRESOURCE map{};
+        CHECK(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&map));
+        auto pixel=*static_cast<UINT*>(map.pData);
+        ctx->Unmap(read.Get(),0);
+        auto elapsed=GetTickCount64()-start;
+        if(pixel!=0xff00ff00||elapsed>=900||!e->busy)return 34;
+        printf("PASS: #11 stalled FSR worker, native frame readable after %llu ms\n",elapsed);
+    }
     HANDLE worker=unifiedCloseAsync(standalone);
     if(!worker)return 17;
     DWORD exited=WaitForSingleObject(worker,3000);

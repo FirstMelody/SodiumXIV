@@ -20,7 +20,7 @@ int main(int argc,char** argv){
     if(spatial&&!strcmp(argv[1],"issue4")){
         for(auto size:{std::pair{960u,505u},std::pair{1130u,594u}})
             if(int rc=testSpatialInputs(dev.Get(),ctx.Get(),1920,1009,size.first,size.second,true,true))return rc;
-        for(auto size:{std::pair{1973u,1110u},std::pair{2259u,1271u},std::pair{2954u,1662u}})
+        for(auto size:{std::pair{1973u,1110u},std::pair{2560u,1440u},std::pair{2259u,1271u},std::pair{2954u,1662u}})
             if(int rc=testSpatialInputs(dev.Get(),ctx.Get(),3840,2160,size.first,size.second,true,true))return rc;
         if(int rc=testSpatialInputs(dev.Get(),ctx.Get(),3840,2160,1920,1080,true,true))return rc;
         if(int rc=testSpatialInputs(dev.Get(),ctx.Get(),2560,1440,1706,960,true,true))return rc;

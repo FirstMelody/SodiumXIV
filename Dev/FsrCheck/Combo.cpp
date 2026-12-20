@@ -7,6 +7,12 @@
 #undef API
 #include "../Xe/Xe.cpp"
 static std::atomic<int> stage{},tick{};
+static DWORD gameThread;
+static std::atomic<UINT> gameEffects{},secondaryEffects{};
+static void observeRuntime(void*){
+    if(GetCurrentThreadId()==gameThread)++gameEffects;
+    else ++secondaryEffects;
+}
 static std::atomic<ULONGLONG> heartbeat{};
 // Substitute only the driver endpoint. The real FSR swap chain must call
 // the SDK for each original and interpolated present.
@@ -286,6 +292,7 @@ int main(int argc,char** argv){
         printf("PASS: 100 focus cycles, stale frame suppression and foreground timeout\n");
         return 0;
     }
+    testLegacyDevice=argc>1&&std::string_view(argv[1])=="issue11";
     const bool issue10=argc>1&&std::string_view(argv[1])=="issue10";
     const UINT W=issue10?3840:1920,H=issue10?2160:1080;
     HWND window=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"Test",WS_POPUP,0,0,W,H,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
@@ -550,7 +557,7 @@ int main(int argc,char** argv){
     bool coldIntel=argc>1&&std::string_view(argv[1])=="cold-intel";
     bool toggleIntel=coldIntel||(argc>1&&std::string_view(argv[1])=="toggle-intel");
     bool cold=coldIntel||(argc>1&&std::string_view(argv[1])=="cold-flip");
-    bool toggle=issue10||cold||toggleIntel||(argc>1&&std::string_view(argv[1])=="toggle");
+    bool toggle=issue10||testLegacyDevice||cold||toggleIntel||(argc>1&&std::string_view(argv[1])=="toggle");
     if(toggle || (argc>1 && std::string_view(argv[1])=="handoff")){
         // Keep both popups hidden. Exercise actual DX12 shutdown and DX11
         // submission on the same game device without taking desktop focus.
@@ -561,6 +568,15 @@ int main(int argc,char** argv){
                 TranslateMessage(&msg);DispatchMessageW(&msg);
             }
         };
+        // #11 needs an external ReShade host next to Combo.exe. A game
+        // Present must run its overlay, but no SDK output should run another.
+        if(testLegacyDevice){
+            if(!layers::connect(sc.Get()))return 228;
+            gameThread=GetCurrentThreadId();
+            auto add=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(layers::host,"ReShadeRegisterEvent"));
+            if(!add)return 229;
+            add(75,reinterpret_cast<void*>(&observeRuntime));
+        }
         for(int cycle=0;cycle<5;cycle++){
             auto ref=new UnifiedRef(std::make_shared<UnifiedSession>());
             auto& s=**ref;
@@ -569,7 +585,7 @@ int main(int argc,char** argv){
                 GetFullPathNameW(L"..\\XeSS\\bin\\libxess_fg.dll",MAX_PATH,path,nullptr);
                 for(int i=0;i<16;i+=5)s.e->camera[i]=s.e->camera[16+i]=1;
             }
-            if(issue10)s.e->hasLayers=layers::connect(sc.Get());
+            if(issue10||testLegacyDevice)s.e->hasLayers=layers::connect(sc.Get());
             HWND popup=s.popup=makeComboWindow(window,rect);
             if(!popup)return 70;
             CHECK(launchUnified(*ref,a.Get(),W,H,path));
@@ -614,7 +630,7 @@ int main(int argc,char** argv){
                         if(submit&&!plain)e->saveScene(sc.Get());
                         // Mirror PresentCore: hold the layer scope around a real
                         // game-chain Present, submit, and close it before retiring.
-                        bool layers=issue10&&submit&&e->beginLayers(sc.Get(),plain,true);
+                        bool layers=(issue10||testLegacyDevice)&&submit&&e->beginLayers(sc.Get(),plain,true);
                         if(layers){
                             stageLayers(0);
                             CHECK(sc->Present(0,0));
@@ -651,6 +667,43 @@ int main(int argc,char** argv){
             CloseHandle(worker);
             pump();
             if(IsWindow(popup))return 76;
+            if(testLegacyDevice){
+                // Switch from the visible output to FSR compatibility mode
+                // on the same D3D11 swap chain, then back to native.
+                UnifiedRef* standalone=nullptr;
+                Engine* fg=nullptr;
+                CHECK(standaloneOpenColor(&standalone,&fg,z.Get(),path,sc.Get(),nullptr));
+                int pairs=0;
+                for(int i=0;i<400&&pairs<10;i++){
+                    heartbeat=GetTickCount64();
+                    pump();
+                    ctx->ClearRenderTargetView(color.Get(),bg);
+                    int rc=fg->capture(z.Get(),v.Get(),W,H,0,0,W,H,false);
+                    if(rc<0)return 230;
+                    if(!rc){
+                        if(!fg->recorded||fg->saveScene(sc.Get())!=1)return 231;
+                        int presented=fg->present(sc.Get(),true);
+                        if(presented<0)return 232;
+                        pairs+=presented==2;
+                    }
+                    CHECK(sc->Present(0,0));
+                    Sleep(8);
+                }
+                auto handle=unifiedCloseAsync(standalone);
+                if(!handle||pairs!=10)return 233;
+                auto end=GetTickCount64()+3000;
+                while(WaitForSingleObject(handle,0)!=WAIT_OBJECT_0){
+                    if(GetTickCount64()>end)return 234;
+                    pump();Sleep(2);
+                }
+                CloseHandle(handle);
+                CHECK(sc->Present(0,0));
+                printf("#11 cycle %d: game callbacks %u, secondary callbacks %u, FSR pairs %d\n",
+                       cycle,gameEffects.load(),secondaryEffects.load(),pairs);
+                if(!gameEffects.exchange(0)||secondaryEffects)return 235;
+                heartbeat=GetTickCount64();
+                continue;
+            }
             if(issue10){
                 // A ratio change rebuilds the game targets even at unchanged output size.
                 // The old popup and worker must both be gone before the first resize.
@@ -685,6 +738,12 @@ int main(int argc,char** argv){
             if(!accepted)return 78;
             heartbeat=GetTickCount64();
             printf("handoff %d: Flip accepted %d/40\n",cycle+1,accepted);
+        }
+        if(testLegacyDevice){
+            auto remove=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(layers::host,"ReShadeUnregisterEvent"));
+            remove(75,reinterpret_cast<void*>(&observeRuntime));
+            layers::detach();
+            puts("PASS: #11 single ReShade runtime through Flip, FG, compatibility and native output");
         }
         return 0;
     }

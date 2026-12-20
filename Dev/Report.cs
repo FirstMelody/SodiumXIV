@@ -162,6 +162,7 @@ public sealed partial class Plugin
                 report.AppendLine($"{bundle.Description} · {string.Join(", ",bundle.Versions)} · {bundle.Status}");
             report.AppendLine(generation.BudgetStatus);
             report.AppendLine(generation.OutputResources());
+            if(generation.FsrInputReport.Length!=0)report.AppendLine(generation.FsrInputReport);
             if(generation.Rtx)report.AppendLine($"DLSSG 运行库 {generation.PrimaryFg.Status} · CUDA XeFG 运行库 {generation.Installer(true).Status} · CUDA 内核 {generation.Installer(true).CudaInstalled}");
         }
         // Only scalar graphics preferences. No config files, paths or arbitrary strings.

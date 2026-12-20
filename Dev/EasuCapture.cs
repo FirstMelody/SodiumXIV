@@ -18,6 +18,7 @@ internal sealed unsafe partial class FrameGeneration
     private delegate* unmanaged<nint*,int,void> resetEasu;
     private ResourceHandle* easuResource;
     private delegate* unmanaged<nint*,nint,nint,uint,uint,uint,void*,void*,void*,uint,uint,uint,int> captureChain;
+    private delegate* unmanaged<nint*,nint,nint,uint,uint,uint,void*,void*,void*,uint,uint,uint,nint*,int> traceChain;
     private volatile nint chainTarget;
     private uint chainWidth,chainHeight;
     private enum ChainStep:uint { Idle,Prepared,Upscaled,Sharpened,Output,Auxiliary,Rebound,Ready }
@@ -32,7 +33,8 @@ internal sealed unsafe partial class FrameGeneration
     private bool easuReported;
     private int easuDispatches,easuGrids;
     private void BindEasu(){
-        captureChain=null;captureEasu=null;applyEasu=null;resetEasu=null;
+        BindFsrInput();
+        traceChain=null;captureChain=null;captureEasu=null;applyEasu=null;resetEasu=null;
         if(!NativeLibrary.TryGetExport(xeModule,"captureEasuV1",out var capture)||
            !NativeLibrary.TryGetExport(xeModule,"applyEasuV1",out var apply)||
            !NativeLibrary.TryGetExport(xeModule,"resetEasuV1",out var reset))return;
@@ -40,12 +42,15 @@ internal sealed unsafe partial class FrameGeneration
         applyEasu=(delegate* unmanaged<nint,nint*,char*,void*,void*,void*,uint,uint,int,int,float,int>)apply;
         if(NativeLibrary.TryGetExport(xeModule,"captureSpatialChainV1",out var chain))
             captureChain=(delegate* unmanaged<nint*,nint,nint,uint,uint,uint,void*,void*,void*,uint,uint,uint,int>)chain;
+        if(NativeLibrary.TryGetExport(xeModule,"captureSpatialChainV2",out var trace))
+            traceChain=(delegate* unmanaged<nint*,nint,nint,uint,uint,uint,void*,void*,void*,uint,uint,uint,nint*,int>)trace;
         resetEasu=(delegate* unmanaged<nint*,int,void>)reset;
     }
     private void ResetEasu(bool release){
         lock(easuGate){
-            if(easuFrame!=0&&(release||easuResult==1||chainStep!=ChainStep.Idle))
+            if(easuFrame!=0)
                 fixed(nint* frame=&easuFrame)resetEasu(frame,release?1:0);
+            ResetFsrInput(release);
             chainStep=ChainStep.Idle;chainTarget=0;
             easuResult=easuDispatches=easuGrids=0;
         }
@@ -62,9 +67,10 @@ internal sealed unsafe partial class FrameGeneration
     private void StopEasu(){
         Volatile.Write(ref easuContext,0);
         try{
+            if(fsrHook?.IsEnabled==true)fsrHook.Disable();
             if(easuHook?.IsEnabled==true)easuHook.Disable();
         }catch(Exception e){log($"XeSS · 停用 EASU 观察失败 · {e.Message}");}
-        if(easuResource!=null||easuFrame!=0||easuMisses!=0)lock(gate)ReleaseEasu();
+        if(easuResource!=null||easuFrame!=0||easuMisses!=0||fsrRead!=0)lock(gate)ReleaseEasu();
     }
     private static bool WantsEasu(bool want,byte channel)=>want&&channel==1;
     private static int EasuRetryDelay(int misses)=>misses switch{
@@ -82,6 +88,7 @@ internal sealed unsafe partial class FrameGeneration
                 StopEasu();
                 return;
             }
+            if(dev->RequestResolutionChange!=0)lock(easuGate)InvalidateFsr();
             if(now<nextEasuProbe)return;
             nextEasuProbe=now+2000;
             // The three-pass path does not depend on Fsr1Easu.shcd being
@@ -107,6 +114,7 @@ internal sealed unsafe partial class FrameGeneration
             var context=(ID3D11DeviceContext*)dev->D3D11DeviceContext;
             if((identity==0&&captureChain==null)||context==null){
                 Volatile.Write(ref easuContext,0);
+                if(fsrHook?.IsEnabled==true)fsrHook.Disable();
                 if(easuHook?.IsEnabled==true)easuHook.Disable();
                 lock(gate)ResetEasu(true);
                 return;
@@ -118,6 +126,7 @@ internal sealed unsafe partial class FrameGeneration
                 easuAddress=address;
             }else if(easuAddress!=address)throw new InvalidOperationException("计算上下文已更换");
             if(!easuHook.IsEnabled)easuHook.Enable();
+            EnableFsrInput();
             if(easuShader==identity&&Volatile.Read(ref easuContext)==(nint)context)return;
             lock(gate){
                 if(disposed||!UseXe||easuDisabled)return;
@@ -155,12 +164,13 @@ internal sealed unsafe partial class FrameGeneration
         var image=target==null?0:(nint)target->D3D11Texture2D;
         bool output=image!=0&&sc!=null&&sc->BackBuffer!=null&&image==(nint)sc->BackBuffer->D3D11Texture2D;
         lock(easuGate){
-            if(processed||disposed||easuResult==1)return;
+            if(processed||disposed||easuResult==1||fsrPending.Prepare!=0)return;
             chainTarget=0;
             if(chainStep!=ChainStep.Idle){
                 chainStep=ChainAfterBind(chainStep,output,cmd!=null&&cmd->DepthBuffer!=null,
                     image==0?0:target->ActualWidth,image==0?0:target->ActualHeight,chainWidth,chainHeight);
                 if(chainStep!=ChainStep.Idle)return;
+                if(fsrTrace)legacyReject??="三阶段目标切换不匹配";
             }
             if(!output&&image!=0&&cmd->DepthBuffer==null&&dev!=null&&
                target->ActualWidth<dev->Width&&target->ActualHeight<dev->Height){
@@ -175,18 +185,32 @@ internal sealed unsafe partial class FrameGeneration
         if(!lease.Entered){easuHook!.OriginalDisposeSafe(context,x,y,z);return;}
         if(context==Volatile.Read(ref easuContext)&&UseXe){
             try{
-                if(z==1)easuDispatches++;
                 var dev=Device.Instance();
                 bool grid=dev!=null&&EasuGrid(x,y,z,dev->Width,dev->Height);
-                if(grid||chainTarget!=0){
+                if(z==1)Interlocked.Increment(ref easuDispatches);
+                bool resizing=dev!=null&&dev->RequestResolutionChange!=0;
+                bool candidate=z==1&&x!=0&&y!=0&&Volatile.Read(ref fsrGrid)==DispatchKey(x,y);
+                if(resizing||fsrTrace||(!Volatile.Read(ref processed)&&Volatile.Read(ref easuResult)!=1&&
+                    (grid||chainTarget!=0||candidate||Volatile.Read(ref fsrPending.Prepare)!=0))){
                     lock(easuGate){
-                        if(!disposed&&UseXe&&context==Volatile.Read(ref easuContext)&&!processed&&chainStep<ChainStep.Output){
-                            bool chain=chainTarget!=0&&(chainStep==ChainStep.Idle
-                                ?ChainGrid(x,y,z,chainWidth,chainHeight)
-                                :grid&&chainStep<=ChainStep.Upscaled);
-                            if(dev==null||dev->RequestResolutionChange!=0||(!grid&&!chain)||
-                               !CaptureEasu(dev,context,x,y,z,grid,chain)){
-                                chainTarget=0;chainStep=ChainStep.Idle;
+                        bool active=!disposed&&UseXe&&context==Volatile.Read(ref easuContext);
+                        if(active&&resizing){
+                            InvalidateFsr();
+                            if(!processed){
+                                chainStep=ChainStep.Idle;chainTarget=0;easuResult=0;
+                                RejectFsr("分辨率重建");
+                            }
+                        }else if(active&&!processed){
+                            if(grid)easuGrids++;
+                            if(!ObserveFsr(dev,context,x,y,z,grid)&&chainStep<ChainStep.Output&&(grid||chainTarget!=0)){
+                                bool chain=chainTarget!=0&&(chainStep==ChainStep.Idle
+                                    ?ChainGrid(x,y,z,chainWidth,chainHeight)
+                                    :grid&&chainStep<=ChainStep.Upscaled);
+                                if(dev==null||dev->RequestResolutionChange!=0||(!grid&&!chain)||
+                                   !CaptureEasu(dev,context,x,y,z,grid,chain)){
+                                    if(fsrTrace&&chainStep!=ChainStep.Idle)legacyReject??=$"三阶段中断 {chainStep}";
+                                    chainTarget=0;chainStep=ChainStep.Idle;
+                                }
                             }
                         }
                     }
@@ -201,7 +225,6 @@ internal sealed unsafe partial class FrameGeneration
         easuHook!.Original(context,x,y,z);
     }
     private bool CaptureEasu(Device* dev,nint context,uint x,uint y,uint z,bool grid,bool chain){
-        if(grid)easuGrids++;
         var sc=dev->SwapChain;
         var cfg=GraphicsConfig.Instance();
         var rt=RenderTargetManager.Instance();
@@ -215,12 +238,20 @@ internal sealed unsafe partial class FrameGeneration
             var motion=rt->Velocity->D3D11Texture2D;
             int rc=grid&&easuShader!=0?captureEasu(frame,context,easuShader,x,y,z,back,depth,motion,w,h):0;
             if(rc==0&&chain&&easuResult!=1&&w==chainWidth&&h==chainHeight){
-                rc=captureChain(frame,context,chainTarget,x,y,z,back,depth,motion,w,h,(uint)chainStep);
+                nint reason=0;
+                rc=fsrTrace&&traceChain!=null
+                    ?traceChain(frame,context,chainTarget,x,y,z,back,depth,motion,w,h,(uint)chainStep,&reason)
+                    :captureChain(frame,context,chainTarget,x,y,z,back,depth,motion,w,h,(uint)chainStep);
+                if(reason!=0){
+                    if(chainStep==ChainStep.Idle)legacyCandidate??=$"候选 #{fsrEventCount} {Marshal.PtrToStringAnsi(reason)}";
+                    else legacyReject??=$"#{fsrEventCount} {chainStep} {Marshal.PtrToStringAnsi(reason)}";
+                }
                 if(rc is >=1 and <=3){
                     chainStep=(ChainStep)rc;
                     return true;
                 }
             }
+            if(fsrTrace&&rc<0)legacyReject??=$"快照 rc={rc}";
             if(rc!=0)easuResult=rc;
             if(rc==-8){
                 // Do not retry a failed full-size allocation on every frame.

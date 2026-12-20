@@ -75,7 +75,11 @@ static int snapshotScene(EasuFrame** ref,ID3D11DeviceContext* ctx,ID3D11Texture2
     }
     f.w=w;f.h=h;
     D3D11_BOX box{0,0,0,w,h,1};
-    ctx->CopySubresourceRegion(f.image.Get(),0,0,0,0,color.Get(),0,&box);
+    // Copy using the immediate context of the resource owner. VIDEO_SUPPORT
+    // proxies may not track private textures created on the underlying device.
+    ComPtr<ID3D11DeviceContext> owner;dev->GetImmediateContext(&owner);
+    if(!owner)return -3;
+    owner->CopySubresourceRegion(f.image.Get(),0,0,0,0,color.Get(),0,&box);
     f.output=back;f.depth=z;f.motion=motion;
     return 1;
 }
@@ -96,41 +100,104 @@ API int captureEasuV1(EasuFrame** ref,ID3D11DeviceContext* ctx,ID3D11ComputeShad
     return snapshotScene(ref,ctx,back,z,motion,w,h,input.Get(),output.Get());
 }
 
-// Some clients use three distinct compute shaders instead of Fsr1Easu.shcd.
+// Opaque IDs only. Never dereference a game object after the recording callback.
+// CN 2026.11.25: manager +08/10/18 = shader handles, +20 = scene,
+// +30/38 = ping-pong textures. The producer can run ahead of D3D11.
+struct FsrRoute {
+    void *prepare,*easu,*rcas,*source,*temp,*result;
+};
+struct FsrDispatch {
+    void *shader,*src,*dst;
+};
+static_assert(sizeof(FsrRoute)==48 && sizeof(FsrDispatch)==24);
+static void* fsrField(void* p,size_t offset){
+    return p?*reinterpret_cast<void**>(static_cast<unsigned char*>(p)+offset):nullptr;
+}
+static void* fsrProgram(void* p,size_t offset){
+    auto handle=static_cast<unsigned char*>(fsrField(p,offset));
+    if(!handle||handle[0xa9]!=7||handle[0xa8]==3)return nullptr;
+    return fsrField(fsrField(handle,0xb0),0x60);
+}
+API int readFsrRouteV1(void* manager,FsrRoute* out){
+    if(!manager||!out)return 0;
+    *out={};
+    __try{
+        auto src=fsrField(manager,0x20);
+        auto a=fsrField(manager,0x30),b=fsrField(manager,0x38);
+        FsrRoute r{fsrProgram(manager,8),fsrProgram(manager,16),fsrProgram(manager,24),
+                   fsrField(src,0x68),fsrField(src==b?a:b,0x68),fsrField(src==b?b:a,0x68)};
+        if(!r.prepare||!r.easu||r.prepare==r.easu||
+           (r.rcas&&(r.prepare==r.rcas||r.easu==r.rcas)))return -1;
+        if(!r.source||!r.temp||!r.result||r.source==r.temp||r.temp==r.result)return -2;
+        *out=r;
+        return 1;
+    }__except(GetExceptionCode()==EXCEPTION_ACCESS_VIOLATION?EXCEPTION_EXECUTE_HANDLER:EXCEPTION_CONTINUE_SEARCH){
+        return -3;
+    }
+}
+API void inspectFsrV1(ID3D11DeviceContext* ctx,FsrDispatch* out){
+    if(!out)return;
+    *out={};
+    if(!ctx)return;
+    ComPtr<ID3D11ComputeShader> shader;ctx->CSGetShader(&shader,nullptr,nullptr);
+    ComPtr<ID3D11ShaderResourceView> input;ctx->CSGetShaderResources(0,1,&input);
+    ComPtr<ID3D11UnorderedAccessView> output;ctx->CSGetUnorderedAccessViews(0,1,&output);
+    ComPtr<ID3D11Resource> src,dst;
+    if(input)input->GetResource(&src);
+    if(output)output->GetResource(&dst);
+    *out={shader.Get(),src.Get(),dst.Get()};
+}
+// The managed detour inspects t0/u0 immediately before this call, without
+// executing any graphics commands in between. Only the actual bound views are used.
+API int captureFsrV1(EasuFrame** ref,ID3D11DeviceContext* ctx,const FsrRoute* route,
+    ID3D11Texture2D* back,ID3D11Texture2D* z,ID3D11Texture2D* motion,UINT w,UINT h){
+    if(!ref||!ctx||!route||!route->prepare||!route->source||!route->temp)return -1;
+    ComPtr<ID3D11ComputeShader> shader;ctx->CSGetShader(&shader,nullptr,nullptr);
+    if(shader.Get()!=route->prepare)return -9;
+    ComPtr<ID3D11ShaderResourceView> input;ctx->CSGetShaderResources(0,1,&input);
+    ComPtr<ID3D11UnorderedAccessView> output;ctx->CSGetUnorderedAccessViews(0,1,&output);
+    if(!input||!output)return -4;
+    ComPtr<ID3D11Resource> src,dst;input->GetResource(&src);output->GetResource(&dst);
+    if(src.Get()!=route->source||dst.Get()!=route->temp||dst.Get()==back)return -10;
+    return snapshotScene(ref,ctx,back,z,motion,w,h,input.Get(),output.Get());
+}
+
+// Compatibility fallback when the manager cannot be identified.
 // The first dispatch covers the active rect in 8x8 groups; the next two use
 // 16x16 output groups. At 50% these grids coincide. Only trust the complete
 // A -> B -> A -> B sequence rooted at the game's last scaled colour target.
 // A is overwritten by the second dispatch, so copy it before the first.
 // All identities are non-owning and compared only within this frame.
-API int captureSpatialChainV1(EasuFrame** ref,ID3D11DeviceContext* ctx,ID3D11Texture2D* anchor,
+API int captureSpatialChainV2(EasuFrame** ref,ID3D11DeviceContext* ctx,ID3D11Texture2D* anchor,
     UINT gx,UINT gy,UINT gz,ID3D11Texture2D* back,ID3D11Texture2D* z,ID3D11Texture2D* motion,
-    UINT w,UINT h,UINT step){
+    UINT w,UINT h,UINT step,const char** reason){
+    if(reason)*reason=nullptr;
     if(!ref||!ctx)return 0;
     auto f=*ref;
-    auto reject=[&](){if(f)f->reset();return 0;};
-    if(!back||!anchor||!z||!motion||step>2||gz!=1)return reject();
+    auto reject=[&](const char* why){if(reason)*reason=why;if(f)f->reset();return 0;};
+    if(!back||!anchor||!z||!motion||step>2||gz!=1)return reject("invalid input or step");
     if(step&&(!f||f->pending!=step||f->a!=anchor||f->output!=back||f->depth!=z||
-             f->motion!=motion||f->w!=w||f->h!=h))return reject();
+             f->motion!=motion||f->w!=w||f->h!=h))return reject("frame identity changed");
     D3D11_TEXTURE2D_DESC o{};back->GetDesc(&o);
-    if(gx!=(step?(o.Width+15)/16:(w+7)/8)||gy!=(step?(o.Height+15)/16:(h+7)/8))return reject();
+    if(gx!=(step?(o.Width+15)/16:(w+7)/8)||gy!=(step?(o.Height+15)/16:(h+7)/8))return reject("grid mismatch");
     ComPtr<ID3D11ComputeShader> shader;ctx->CSGetShader(&shader,nullptr,nullptr);
-    if(!shader||(step&&shader.Get()==f->first)||(step==2&&shader.Get()==f->second))return reject();
+    if(!shader||(step&&shader.Get()==f->first)||(step==2&&shader.Get()==f->second))return reject("missing or repeated shader");
     ComPtr<ID3D11Buffer> cb;ctx->CSGetConstantBuffers(0,1,&cb);
     ComPtr<ID3D11SamplerState> sampler;ctx->CSGetSamplers(0,1,&sampler);
-    if(!cb||!sampler)return reject();
+    if(!cb||!sampler)return reject("missing b0 or s0");
     D3D11_BUFFER_DESC constants{};cb->GetDesc(&constants);
-    if(constants.ByteWidth!=128)return reject();
+    if(constants.ByteWidth!=128)return reject("b0 size != 128");
     ComPtr<ID3D11ShaderResourceView> input;ctx->CSGetShaderResources(0,1,&input);
     ComPtr<ID3D11UnorderedAccessView> output;ctx->CSGetUnorderedAccessViews(0,1,&output);
-    if(!input||!output)return reject();
+    if(!input||!output)return reject("missing t0 or u0");
     D3D11_SHADER_RESOURCE_VIEW_DESC srv{};input->GetDesc(&srv);
     D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};output->GetDesc(&uav);
     if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D||srv.Texture2D.MostDetailedMip||
        uav.ViewDimension!=D3D11_UAV_DIMENSION_TEXTURE2D||uav.Texture2D.MipSlice||
-       srv.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT||uav.Format!=srv.Format)return reject();
+       srv.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT||uav.Format!=srv.Format)return reject("not FP16 2D mip0");
     ComPtr<ID3D11Resource> src,dst;input->GetResource(&src);output->GetResource(&dst);
     if(!step){
-        if(src.Get()!=anchor||dst.Get()==back)return reject();
+        if(src.Get()!=anchor||dst.Get()==back)return reject("t0 not anchor or u0 is backbuffer");
         int rc=snapshotScene(ref,ctx,back,z,motion,w,h,input.Get(),output.Get());
         if(rc!=1)return rc;
         f=*ref;
@@ -138,13 +205,19 @@ API int captureSpatialChainV1(EasuFrame** ref,ID3D11DeviceContext* ctx,ID3D11Tex
         return f->pending=1;
     }
     if(step==1){
-        if(src.Get()!=f->b||dst.Get()!=f->a)return reject();
+        if(src.Get()!=f->b||dst.Get()!=f->a)return reject("expected B to A");
         f->second=shader.Get();
         return f->pending=2;
     }
-    if(src.Get()!=f->a||dst.Get()!=f->b)return reject();
+    if(src.Get()!=f->a||dst.Get()!=f->b)return reject("expected A to B");
     f->pending=0;
     return 3;
+}
+
+API int captureSpatialChainV1(EasuFrame** ref,ID3D11DeviceContext* ctx,ID3D11Texture2D* anchor,
+    UINT gx,UINT gy,UINT gz,ID3D11Texture2D* back,ID3D11Texture2D* z,ID3D11Texture2D* motion,
+    UINT w,UINT h,UINT step){
+    return captureSpatialChainV2(ref,ctx,anchor,gx,gy,gz,back,z,motion,w,h,step,nullptr);
 }
 
 // Consume at most once. Code 3 asks the caller to try the older spatial path.

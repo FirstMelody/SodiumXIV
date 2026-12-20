@@ -264,6 +264,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             try{rc=present(engine,sc->DXGISwapChain);}finally{inside=false;}
             presentTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(!Enabled)return; // UI can disable FG inside the extra DXGI Present.
+            if(rc==-3123){Fail("FSR FG 兼容模式提交超时，已恢复游戏原始帧");return;}
             if(rc<0){Fail(ColorError(rc) is {Length:>0} reason?reason:$"呈现 {rc} / 0x{detail(engine):X8}");return;}
             if(rc==0 && ++misses>=5){Limiter.ResetSample();Rate="";Status="暂停 · 等待前台超分输入";sample=0;return;}
             if(rc!=0)misses=0;
@@ -318,7 +319,8 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         cleanup.Release(Limiter);
         Volatile.Write(ref easuContext,0);
         if(easuHook!=null)cleanup.Run(easuHook.Disable);
-        easuCallbacks.Close(()=>cleanup.Release(easuHook));
+        if(fsrHook!=null)cleanup.Run(fsrHook.Disable);
+        easuCallbacks.Close(()=>{cleanup.Release(fsrHook);cleanup.Release(easuHook);});
         if(targetHook!=null)cleanup.Run(targetHook.Disable);
         targetCallbacks.Close(()=>cleanup.Release(targetHook));
         lock(gate){

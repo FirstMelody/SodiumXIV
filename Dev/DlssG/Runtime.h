@@ -194,6 +194,7 @@ struct Runtime {
     bool initialized{};
     LUID adapterId{};
     int failure{};
+    ComPtr<ID3D12Device> deviceOwner;
     ComPtr<ID3D12Device> boundDevice;
     ComPtr<IDXGIFactory2> proxy;
     unsigned sdkResult{};

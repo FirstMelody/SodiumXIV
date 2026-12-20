@@ -321,7 +321,90 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
                     (step?(W+15)/16:(w+7)/8)+offset,step?(H+15)/16:(h+7)/8,1,
                     output.Get(),z.Get(),v.Get(),w,h,step);
             };
+            // Use the real D3D bindings with a mock recording object. Both
+            // ping-pong directions and a third scene texture are legal.
+            {
+                void* manager[8]{};
+                void* handles[3][24]{};void* shaders[3][14]{};void* textures[3][14]{};
+                for(int i=0;i<3;++i){
+                    manager[1+i]=handles[i];
+                    reinterpret_cast<BYTE*>(handles[i])[0xa9]=7;
+                    handles[i][0xb0/8]=shaders[i];shaders[i][0x60/8]=programs[i].Get();
+                    textures[i][0x68/8]=i<2?tex[i].Get():scene.Get();
+                }
+                manager[6]=textures[0];manager[7]=textures[1];
+                FsrRoute route{};
+                if(readFsrRouteV1(manager,&route)!=-2)return 131;
+                manager[4]=textures[0];manager[3]=nullptr;
+                if(readFsrRouteV1(manager,&route)!=1||route.rcas)return 143;
+                manager[3]=handles[2];manager[2]=handles[0];
+                if(readFsrRouteV1(manager,&route)!=-1||route.prepare)return 144;
+                manager[2]=handles[1];
+                auto state=reinterpret_cast<BYTE*>(handles[1]);
+                state[0xa9]=6;if(readFsrRouteV1(manager,&route)!=-1)return 145;
+                state[0xa9]=7;state[0xa8]=3;if(readFsrRouteV1(manager,&route)!=-1)return 146;
+                state[0xa8]=0;
+                auto guard=VirtualAlloc(nullptr,4096,MEM_COMMIT|MEM_RESERVE,PAGE_NOACCESS);
+                if(!guard)return 147;
+                int invalid=readFsrRouteV1(guard,&route);
+                VirtualFree(guard,0,MEM_RELEASE);
+                if(invalid!=-3||route.source)return 148;
+                manager[3]=nullptr; // drive the full two-pass test with no RCAS handle
+                for(int i:{2,1,0}){
+                    manager[4]=textures[i];
+                    if(readFsrRouteV1(manager,&route)!=1||route.source!=textures[i][0x68/8]||
+                       route.temp!=tex[i==1?0:1].Get()||route.result!=tex[i==1?1:0].Get())return 132;
+                }
+                ctx->ClearState();ctx->ClearUnorderedAccessViewFloat(outs[0].Get(),red);
+                ctx->CSSetShader(programs[0].Get(),nullptr,0);
+                ctx->CSSetShaderResources(0,1,ins[0].GetAddressOf());
+                ctx->CSSetUnorderedAccessViews(0,1,outs[1].GetAddressOf(),nullptr);
+                FsrDispatch d{};inspectFsrV1(ctx,&d);
+                if(d.shader!=route.prepare||d.src!=route.source||d.dst!=route.temp)return 133;
+                auto takeFsr=[&](){return captureFsrV1(&frame,ctx,&route,output.Get(),z.Get(),v.Get(),w,h);};
+                route.source=route.temp;if(takeFsr()!=-10)return 134;
+                if(readFsrRouteV1(manager,&route)!=1||takeFsr()!=1)return 135;
+                ctx->ClearState();
+                ctx->CSSetShader(programs[1].Get(),nullptr,0);
+                ctx->CSSetShaderResources(0,1,ins[1].GetAddressOf());
+                ctx->CSSetUnorderedAccessViews(0,1,outs[0].GetAddressOf(),nullptr);
+                ctx->ClearUnorderedAccessViewFloat(outs[0].Get(),green);
+                inspectFsrV1(ctx,&d);
+                if(d.shader!=route.easu||d.src!=route.temp||d.dst!=route.result||takeFsr()!=-9)return 136;
+                ctx->ClearState();
+                auto desc=sample;desc.Format=fp.Format;
+                ComPtr<ID3D11Texture2D> readback;HR(device->CreateTexture2D(&desc,nullptr,&readback));
+                D3D11_BOX box{0,0,0,1,1,1};
+                ctx->CopySubresourceRegion(readback.Get(),0,0,0,0,frame->image.Get(),0,&box);
+                D3D11_MAPPED_SUBRESOURCE data{};HR(ctx->Map(readback.Get(),0,D3D11_MAP_READ,0,&data));
+                auto p=static_cast<const UINT16*>(data.pData);bool ok=p[0]>0x3900&&p[1]<0x3400;
+                ctx->Unmap(readback.Get(),0);
+                if(!ok)return 137;
+                const auto until=GetTickCount64()+20000;
+                for(;;){
+                    ctx->ClearRenderTargetView(outRtv.Get(),green);
+                    bind(outRtv.Get(),nullptr);
+                    int rc=use(w);
+                    if(use(w)!=3)return 139;
+                    if(rc==0)break;
+                    if(rc<0||rc>2||GetTickCount64()>until)return 140;
+                    Sleep(5);
+                    ctx->ClearState();ctx->ClearUnorderedAccessViewFloat(outs[0].Get(),red);
+                    ctx->CSSetShader(programs[0].Get(),nullptr,0);
+                    ctx->CSSetShaderResources(0,1,ins[0].GetAddressOf());
+                    ctx->CSSetUnorderedAccessViews(0,1,outs[1].GetAddressOf(),nullptr);
+                    if(takeFsr()!=1)return 141;
+                    ctx->ClearState();ctx->ClearUnorderedAccessViewFloat(outs[0].Get(),green);
+                }
+                auto actual=pixel();
+                if((actual&255)<150||((actual>>8)&255)>80||((actual>>16)&255)>100)return 142;
+                resetEasuV1(&frame,1);
+                printf("PASS #4 FSR manager %ux%u -> %ux%u EASU without RCAS, single-use XeSS pixel=%08x\n",w,h,W,H,actual);
+            }
             if(chain(0,-1,-1,0,true)!=0||chain(0,-1,-1,1)!=0||chain(1)!=0)return 114;
+            const char* rejection=nullptr;
+            if(captureSpatialChainV2(&frame,ctx,tex[0].Get(),1,1,1,output.Get(),z.Get(),v.Get(),w,h,0,&rejection)
+               ||!rejection||strcmp(rejection,"grid mismatch"))return 138;
             if(chain(0)!=1||chain(2)!=0||chain(0)!=1||chain(1,0)!=0)return 115;
             if(chain(0)!=1||chain(1,1,0)!=0||chain(0)!=1||chain(1)!=2||chain(2,1)!=0)return 116;
             if(chain(0)!=1||chain(1)!=2)return 117;

@@ -1,7 +1,8 @@
 // Offline DX11 -> DX12 test. Run from the native build directory.
-// ColorSmoke [rgb10|pq|scrgb|sdr] [fsr|xe|cuda|dlss] [--foreground] [--plates|--plates-low|--issue3|--issue4|--issue4-padded|--issue5|--issue10].
+// ColorSmoke [rgb10|pq|scrgb|sdr] [fsr|xe|cuda|dlss] [--foreground] [--plates|--plates-low|--issue3|--issue4|--issue4-padded|--issue5|--issue10|--issue11].
 // Resolution scenarios: --uw1440, --uw2160, --5k, --8k, --8k-direct.
 // The desktop HDR setting is never changed.
+#define FPCN_COLOR_TEST
 #include "Bridge.cpp"
 #include <DirectXMath.h>
 #include <DirectXPackedVector.h>
@@ -56,6 +57,8 @@ int main(int argc,char** argv){
     if(issue3){w=2560;h=1600;}
     if(issue4){w=1080;h=1920;}
     if(issue5){w=1920;h=1080;}
+    testLegacyDevice=scenario=="--issue11";
+    if(testLegacyDevice){w=1920;h=1080;}
     const bool issue10=scenario=="--issue10";
     if(issue10){w=3840;h=2160;}
     if(padded){w=2560;h=1440;}
@@ -201,6 +204,11 @@ int main(int argc,char** argv){
             return 12;
         }
         e.initialized=true;
+        if(testLegacyDevice){
+            ComPtr<IUnknown> proxy;
+            if(!e.outputProxy||SUCCEEDED(e.queue->QueryInterface(unwrapped,reinterpret_cast<void**>(proxy.GetAddressOf()))))return 71;
+            puts("PASS: #11 ReShade proxy detected, native DX12 output queue");
+        }
         if(issue10){
             // Kernel::SwapChain::Present can resize between beginLayers and
             // stageLayers(2), including when only the render scale changed.

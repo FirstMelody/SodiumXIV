@@ -24,10 +24,19 @@ using Microsoft::WRL::ComPtr;
 #include <thread>
 #include <string>
 using namespace std::chrono;
+// ReShade's IID_UnwrappedObject (com_utils.hpp). The returned object owns
+// a reference but is not guaranteed to expose the requested interface version.
+static constexpr GUID unwrapped={0x7f2c9a11,0x3b4e,0x4d6a,{0x81,0x2f,0x5e,0x9c,0xd3,0x7a,0x1b,0x42}};
+#if defined(FPCN_COMBO_TEST) || defined(FPCN_SMOKE_TEST) || defined(FPCN_COLOR_TEST)
+static bool testLegacyDevice=false;
+#endif
 // Keep the secondary presentation device independent of the game's
 // D3D11 effect runtime. Never change the process-wide SDK configuration.
 static HRESULT createOutputDevice(IDXGIAdapter* adapter,ID3D12Device** out){
 #ifdef __ID3D12DeviceFactory_INTERFACE_DEFINED__
+#if defined(FPCN_COMBO_TEST) || defined(FPCN_SMOKE_TEST) || defined(FPCN_COLOR_TEST)
+    if(testLegacyDevice)return D3D12CreateDevice(adapter,D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(out));
+#endif
     auto getInterface=reinterpret_cast<decltype(&D3D12GetInterface)>(
         GetProcAddress(GetModuleHandleW(L"d3d12.dll"),"D3D12GetInterface"));
     ComPtr<ID3D12DeviceFactory> factory;
@@ -107,6 +116,8 @@ struct SubmitBudget {
     }
 };
 struct Engine {
+    // Release last, after the native queues, devices and vendor swap chains.
+    ComPtr<ID3D12Device> outputProxy;
     fgcolor::Color color;
     fgcolor::Display display;
     SubmitBudget budget;
@@ -243,6 +254,10 @@ struct Engine {
     unsigned W{},H{};
     std::thread worker;
     HANDLE wake=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    HANDLE recorded{};
+#ifdef FPCN_SMOKE_TEST
+    std::atomic<bool> stallRecording{};
+#endif
     std::atomic<bool> stopping{},initialized{},busy{};
     std::atomic<int> fault{};
     bool skipped{};
@@ -376,7 +391,7 @@ struct Engine {
         return true;
     }
     ~Engine(){
-        for(auto h:{wake,completed,timer})if(h)CloseHandle(h);
+        for(auto h:{wake,completed,timer,recorded})if(h)CloseHandle(h);
     }
     void cleanup(){
         closeEvents();
@@ -419,7 +434,6 @@ struct Engine {
         if(hasLayers){
             // ReShade's IID_UnwrappedObject (com_utils.hpp). Its draw events
             // expose the real D3D11 context even when the game owns a proxy.
-            constexpr GUID unwrapped={0x7f2c9a11,0x3b4e,0x4d6a,{0x81,0x2f,0x5e,0x9c,0xd3,0x7a,0x1b,0x42}};
             if(FAILED(immediate->QueryInterface(unwrapped,reinterpret_cast<void**>(gameContext.GetAddressOf()))))
                 gameContext=immediate;
         }
@@ -444,10 +458,38 @@ struct Engine {
             nvReused=b!=nullptr;
         }
 #endif
+        const bool reusedDevice=b!=nullptr;
         if(!b)CHECK(createOutputDevice(adapter.Get(),b.GetAddressOf()));
+        {
+            // D3D12CreateDevice on older Windows may return a ReShade proxy.
+            // A proxy queue makes ReShade attach another effect runtime even
+            // to the hidden FSR chain. Use the original device consistently
+            // for all queues, resources and SDKs, leaving the game D3D11 path alone.
+            ComPtr<IUnknown> original;
+            if(SUCCEEDED(b->QueryInterface(unwrapped,reinterpret_cast<void**>(original.GetAddressOf())))&&original){
+                // An older resident Streamline host may already be bound to a
+                // proxy. It cannot switch identities without a game restart.
+                if(reusedDevice)return -3118;
+                ComPtr<ID3D12Device> native;
+                CHECK(original.As(&native));
+                outputProxy=std::move(b);
+                b=std::move(native);
+            }
+        }
 #ifdef FPCN_COMBO_TEST
         printf(" device %.1f",duration<double,std::milli>(steady_clock::now()-startTime).count());
 #endif
+        if(!unified){
+            ComPtr<IUnknown> gameDevice;
+            bool guarded=outputProxy||SUCCEEDED(a->QueryInterface(unwrapped,reinterpret_cast<void**>(gameDevice.GetAddressOf())));
+#ifdef FPCN_SMOKE_TEST
+            guarded|=testLegacyDevice;
+#endif
+            if(guarded){
+                recorded=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+                if(!recorded){error=GetLastError();return -__LINE__;}
+            }
+        }
         D3D12_COMMAND_QUEUE_DESC qd{};
         CHECK(b->CreateCommandQueue(&qd,IID_PPV_ARGS(&queue)));
         const DXGI_FORMAT formats[]={color.format,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R16G16_FLOAT,color.format,color.format,color.format};
@@ -519,8 +561,18 @@ struct Engine {
         if(useNv){
             if(nvCancelled()||stopping)return -3119;
             UINT detail{};
+            using KeepOwner=void(*)(ID3D12Device*,ID3D12Device*);
+            KeepOwner keepOwner=nullptr;
+            if(outputProxy){
+                HMODULE host{};
+                if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                        reinterpret_cast<LPCWSTR>(nv),&host))
+                    keepOwner=reinterpret_cast<KeepOwner>(GetProcAddress(host,"sodiumStreamlineKeepOwnerV1"));
+                if(!keepOwner)return -3118;
+            }
             auto start=GetTickCount64();
             int rc=nv->create(b.Get(),queue.Get(),fac.Get(),window,W,H,color.format,chain.GetAddressOf(),&nvOpening,&detail);
+            if(keepOwner)keepOwner(b.Get(),outputProxy.Get());
             nvBindMs=UINT(GetTickCount64()-start);
             if(rc)error=detail;
             if(inputs.joinable())inputs.join();
@@ -1081,12 +1133,23 @@ struct Engine {
     }
     int submit(ID3D11Texture2D* back){
         CHECK(ctx->Signal(sharedFence.Get(),frame*2-1));
-        // The game's following Present submits Signal and Wait in order.
-        // Avoid a separate immediate-context submission for every real frame.
+        // A hooked Present can hold a lock the worker needs. Publish the
+        // input first and never queue a game GPU wait for an unrecorded pair.
+        // Without a proxy, Present batches Signal and Wait as before.
+        if(recorded)ctx->Flush();
         const bool warmup=reset;
         const UINT64 target=frame*2;
         busy=true;
         SetEvent(wake);
+        if(recorded){
+            DWORD result=WaitForSingleObject(recorded,500);
+            if(result!=WAIT_OBJECT_0){
+                error=result==WAIT_FAILED?GetLastError():WAIT_TIMEOUT;
+                fault=-3123;
+                return -3123;
+            }
+            if(int rc=fault.load())return rc;
+        }
         CHECK(ctx->Wait(sharedFence.Get(),target));
         if(!warmup){
             CHECK(ctx->Wait(displayGate.Get(),target));
@@ -1774,6 +1837,9 @@ struct Engine {
                 hudRequest=DXGI_FORMAT_UNKNOWN;
             }
             if(busy){
+#ifdef FPCN_SMOKE_TEST
+                if(stallRecording)Sleep(900);
+#endif
                 try{rc=generate();}catch(...){rc=-__LINE__;}
                 if(unified){
                     if(rc)fault=rc;
@@ -1792,6 +1858,7 @@ struct Engine {
                 const auto interval=std::max(1.f,dt-6.5f);
                 const bool warmup=reset;
                 busy=false;
+                if(recorded)SetEvent(recorded);
                 if(!rc)pace(interval,warmup);
                 displayFence->Signal(value);
             }

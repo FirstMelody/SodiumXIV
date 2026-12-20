@@ -89,3 +89,11 @@ extern "C" __declspec(dllexport) const sodium::HostApi* sodiumStreamlineHost(UIN
     if(version!=sodium::HostVersion||apiSize!=sizeof(api)||frameSize!=sizeof(sodium::Frame)||statsSize!=sizeof(sodium::PresentStats))return nullptr;
     try{host();return &api;}catch(...){return nullptr;}
 }
+
+// The renderer can unload between sessions while Streamline retains its
+// device. Keep the corresponding ReShade owner for exactly that binding.
+// Separate export so resident v2 hosts retain their original ABI.
+extern "C" __declspec(dllexport) void sodiumStreamlineKeepOwnerV1(ID3D12Device* device,ID3D12Device* owner){
+    if(occupied&&device&&owner&&host().boundDevice.Get()==device)
+        host().deviceOwner=owner;
+}

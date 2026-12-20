@@ -426,6 +426,7 @@ internal sealed unsafe partial class FrameGeneration
         }
         log($"XeSS 空间通道 · {w}×{h} → {outWidth}×{outHeight} · rc={rc?.ToString()??"未调用"} · {reason} · PS={probe.Slot} · 连续={consecutiveSpatial} · EASU={easuResult} 三阶段={chainStep} 调度 {easuDispatches} 尺寸命中 {easuGrids} · {route}{details}");
         LogSpatialEvents();
+        if(!rc.HasValue)LogFsrTrace(null);
     }
     private uint lastInputWidth,lastInputHeight,lastOutputWidth,lastOutputHeight;
     private bool ReportXe(int code,uint w,uint h,bool fromSpatial){
@@ -603,17 +604,21 @@ internal sealed unsafe partial class FrameGeneration
                 if((chained||easuResult==1)&&paired&&dev->RequestResolutionChange==0){
                     rc=applyEasu(easuFrame,sessionPtr,file,depth,motion,target->D3D11Texture2D,
                         w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness);
+                    if(fsrTrace&&(rc==3||rc<0)){
+                        if(fsrConfirmed)RejectFsr($"UI 提交 rc={rc}");
+                        else legacyReject??=$"UI 提交 rc={rc}";
+                    }
                     if(rc<0){
                         // A failed Xe session is sticky. Retire it before trying
                         // the legacy source, and never retry EASU in a loop.
                         easuDisabled=true;
                         Volatile.Write(ref easuContext,0);
                         if(xeSession!=0){closeXe(xeSession);xeSession=0;}
-                        log($"XeSS · {(chained?"三阶段":"EASU")} 提交失败 {rc}，继续空间追踪");
+                        log($"XeSS · {(fsrConfirmed?"FSR 入口":chained?"三阶段":"EASU")} 提交失败 {rc}，继续空间追踪");
                         rc=3;
                     }
                     if(rc==0&&!easuReported){
-                        log($"XeSS · {(chained?"三阶段":"EASU")} 放大前输入 {w}×{h} → {dev->Width}×{dev->Height}");
+                        log($"XeSS · {(fsrConfirmed?"FSR 入口":chained?"三阶段":"EASU")} 放大前输入 {w}×{h} → {dev->Width}×{dev->Height}");
                         easuReported=true;
                     }
                 }
@@ -636,6 +641,7 @@ internal sealed unsafe partial class FrameGeneration
                     capturingSpatialGame=route.Length==0;
                     LogSpatialMiss(w,h,rc,probe,capturingSpatialGame?"使用游戏画面补帧":route);
                 }else if(rc==3)LogSpatialMiss(w,h,rc,probe,"无法验证游戏画面");
+                FinishFsrTrace(rc,w<dev->Width&&h<dev->Height);
                 if(!ReportXe(rc==5?3:rc,w,h,true)&&!capturingSpatialGame){
                     if(rc<0){UseXe=false;xeUnavailable=true;}
                     return;
