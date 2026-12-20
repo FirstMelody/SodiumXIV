@@ -103,16 +103,16 @@ internal static class Zh
     private static Dictionary<string,string> Load()
     {
         var result=new Dictionary<string,string>(StringComparer.Ordinal);
-        foreach(var name in new[]{"zh.tsv","manual.tsv"}){
+        foreach(var name in new[]{"zh.tsv","manual.tsv","tips.tsv"}){
             using var reader=new StreamReader(typeof(Zh).Assembly.GetManifestResourceStream("Lightwarden."+name)!);
             while(reader.ReadLine() is {} line){
                 int tab=line.IndexOf('\t');
-                if(tab>0)result[line[..tab].Replace("\\n","\n")]=line[(tab+1)..];
+                if(tab>0)result[line[..tab].Replace("\\n","\n")]=line[(tab+1)..].Replace("\\n","\n");
             }
         }
         return result;
     }
-    internal static string Text(string s)
+    private static string TextSingle(string s)
     {
         if(string.IsNullOrEmpty(s))return s;
         if(words.TryGetValue(s.Trim(),out var zh))return zh;
@@ -124,6 +124,22 @@ internal static class Zh
         if(s.StartsWith("The key for \"The game's own picture\"",StringComparison.Ordinal))return "设置原画对比快捷键。关闭面板后仍有效，建议搭配组合键避免输入时误触。";
         if(s.StartsWith("Options marked \"(experimental)\"",StringComparison.Ordinal))return "显示所有页面中尚未启用的实验选项。";
         if(s.StartsWith("On: every setting, in tabs",StringComparison.Ordinal))return "打开后显示全部分类，关闭后只显示常用设置。";
+        return s;
+    }
+    internal static string Text(string s)
+    {
+        if(string.IsNullOrEmpty(s))return s;
+        var single=TextSingle(s);
+        if(!ReferenceEquals(single,s))return single;
+        if(s.Contains("\n\n",StringComparison.Ordinal)){
+            var parts=s.Split("\n\n");
+            var changed=false;
+            for(int i=0;i<parts.Length;i++){
+                var t=TextSingle(parts[i]);
+                if(!ReferenceEquals(t,parts[i])){parts[i]=t;changed=true;}
+            }
+            if(changed)return string.Join("\n\n",parts);
+        }
         return s;
     }
     internal static string Label(string s)
