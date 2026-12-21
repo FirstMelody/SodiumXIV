@@ -211,7 +211,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             }
             if(!first&&!Combined)captureTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(rc==-3122)Interlocked.Exchange(ref budgetFault,1);
-            else if(DlssActive&&(rc is -3104 or -3105))Fail(RecordSupportFailure(rc));
+            else if(DlssActive&&(rc is -3104 or -3105 or -3118))Fail(RecordSupportFailure(rc));
             else if(rc<0&&ColorError(rc) is {Length:>0} issue){
                 if(session!=0&&rc!=OutputSizeMismatch)flipBlocked=true;
                 Fail($"{issue} · {ColorReport} · 0x{detail(engine):X8}");

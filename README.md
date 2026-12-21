@@ -26,7 +26,7 @@ https://raw.githubusercontent.com/FirstMelody/DalamudPlugins/main/pluginmaster.j
 | --- | --- | --- |
 | GeForce RTX 20 / 30 系 | DLSS · Preset K | CUDA XeFG |
 | GeForce RTX 40 系 | DLSS · Preset M / L | CUDA XeFG |
-| GeForce RTX 50 系 | DLSS · Preset M / L | CUDA XeFG |
+| GeForce RTX 50 系 | DLSS · Preset M / L | DLSS FG |
 | 非 RTX 显卡 | XeSS | XeFG + XeLL |
 
 > CUDA XeFG 与兼容版 DLSSG 需要 **NVIDIA R580+** 驱动（无需安装 CUDA Toolkit）；驱动版本不足时可选 FSR FG。

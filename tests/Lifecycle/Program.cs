@@ -110,22 +110,30 @@ class Program
         var output=type.Assembly.GetType("FramePerfect.OutputSettings")!;
         var current=gt.GetProperty("ActiveMode",flags)!.GetValue(gen);
         var on=output.GetMethod("Command",BindingFlags.NonPublic|BindingFlags.Static)!.Invoke(null,["on",config,current]);
-        if(plan.GetType().GetProperty("Cuda")!.GetValue(plan) is not true||on?.ToString()!="CudaFlip"||
+        if(plan.GetType().GetProperty("Cuda")!.GetValue(plan) is true||on?.ToString()!="DlssFlip"||
            Read("UseAutomaticOutput") is not true||gt.GetProperty("Changing",flags)!.GetValue(gen) is true)
-            throw new Exception("RTX 50 must preselect CUDA XeFG without starting it");
+            throw new Exception("RTX 50 must preselect official DLSS FG without starting it");
+        var checkedEngine=type.GetField("checkedStartupEngine",flags)!;
+        checkedEngine.SetValue(plugin,false);
+        var priorGeneration=Read("PreferGeneration");
+        Set("DlssEngine",Enum.Parse(Read("DlssEngine")!.GetType(),"XeSS"));
+        Tick();Tick();
+        if(saves!=2||Read("DlssEngine")?.ToString()!="Dlss"||!Equals(Read("PreferGeneration"),priorGeneration))
+            throw new Exception("0.17.15 automatic engine migration");
+        checkedEngine.SetValue(plugin,false);
         Set("UseAutomaticOutput",false);
         Set("StartupScaleApplied",false);
         Set("PreferStreamline",false);
-        Set("DlssEngine",Enum.Parse(Read("DlssEngine")!.GetType(),"Dlss"));
+        Set("DlssEngine",Enum.Parse(Read("DlssEngine")!.GetType(),"XeSS"));
         Tick();
-        if(Read("PreferStreamline") is true||Read("DlssEngine")?.ToString()!="Dlss")throw new Exception("Changed manual engine");
+        if(Read("PreferStreamline") is true||Read("DlssEngine")?.ToString()!="XeSS")throw new Exception("Changed manual engine");
         Set("UseAutomaticOutput",true);
         gt.GetProperty("Rtx",flags)!.SetValue(gen,false);
         type.GetField("mode",flags)!.SetValue(plugin,0);
         type.GetField("preset",flags)!.SetValue(plugin,0);
         type.GetMethod("ApplyQualityChanges",flags)!.Invoke(plugin,null);
         Tick();
-        if(saves!=2||Read("Mode")?.ToString()!="GameDefault"||Read("XeSpatialMode") is not 0)throw new Exception("User opt-out lost");
+        if(saves!=3||Read("Mode")?.ToString()!="GameDefault"||Read("XeSpatialMode") is not 0)throw new Exception("User opt-out lost");
     }
     static void TestPresetSwitch(object plugin){
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
@@ -510,7 +518,7 @@ class Program
                 }
                 if(weak.IsAlive)throw new Exception($"Plugin retained at round {i}");
             }
-            Console.WriteLine("PASS startup scale, delayed hook readiness, RTX 50 XeFG routing and manual opt-out");
+            Console.WriteLine("PASS startup scale, delayed hook readiness, RTX 50 DLSS FG routing and manual opt-out");
             Console.WriteLine("PASS personal NR/LW save, overwrite, delayed apply, undo and GPose window transitions");
             Console.WriteLine("PASS DTR native, Flip, FG, standalone, pause, expiry, GPU, command, visibility, relog and cleanup");
             Console.WriteLine("PASS 12 plugin unloads with normal disposal, failed startup and command conflict");

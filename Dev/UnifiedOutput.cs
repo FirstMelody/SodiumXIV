@@ -45,6 +45,7 @@ internal sealed unsafe partial class FrameGeneration
     };
 
     private static string SupportMessage(int rc,uint code,bool cuda){
+        if(rc==-3118)return "Streamline 设备或运行库已改变，请重启游戏";
         var feature=rc==-3105?"Streamline Reflex":cuda?"CUDA XeFG":"DLSS FG";
         return $"{feature} 不可用 · {SupportFailure(code)}";
     }
@@ -484,7 +485,8 @@ internal sealed unsafe partial class FrameGeneration
     internal GpuLoad? GpuMonitor;
     internal float QueueCap=>pressure.Cap;
     internal float GpuCap=>pressure.Gpu.Cap;
-    private float UpdateScheduleStats(int missed,int locked,out double? presentMs,out double workerMs,out double? producerWaitMs){
+    private float UpdateScheduleStats(int missed,int locked,out double? presentMs,out double workerMs,out double? producerWaitMs,out ulong nvAttempts){
+        nvAttempts=0;
         producerWaitMs=DlssActive?0:null;
         presentMs=null;
         uint peak;
@@ -498,6 +500,7 @@ internal sealed unsafe partial class FrameGeneration
         if(DlssActive&&nvTiming!=null&&engine!=0){
             ulong* data=stackalloc ulong[5];
             nvTiming(engine,data);
+            nvAttempts=data[0]; // Worker completions excluding intentional plain presents.
             StreamlineLimit=(int)data[4];
             if(data[0]>0){
                 double scale=0.001/data[0];
@@ -729,6 +732,27 @@ internal sealed unsafe partial class FrameGeneration
         Limiter.ResetSample();
         FlipStatus=plain?"保留 Flip · 仅提交原始帧":"跟随游戏原生输出";
         ComboNote(plain?"保留交换链，切至原始帧":"保留交换链，恢复补帧");
+        return true;
+    }
+    private int emptyGenerationWindows;
+    // A working proxy can submit exactly one original per input indefinitely.
+    // Count only sustained SDK work. HUD protection and intentional passthrough
+    // must not time out a pending settings change.
+    private bool CheckEmptyGeneration(bool eligible,bool guarded,long elapsed,long completed,ulong attempts,long generated){
+        bool pending=PendingSettings is { Generation:true };
+        if(!eligible||guarded||!DlssActive||(!pending&&!stopSlow)||elapsed>2000||
+            completed<10||attempts<(ulong)completed/2||generated!=0){
+            emptyGenerationWindows=0;
+            return false;
+        }
+        if(++emptyGenerationWindows<5)return false;
+        emptyGenerationWindows=0;
+        string reason=$"{NvLabel} 未生成帧";
+        if(!FallBackToFlip(reason))return false;
+        DlssError=DlssXefg&&HasOptionalFg
+            ?reason+"，请重启游戏后选 DLSSG"
+            :reason+"，已保留 Flip";
+        log(DlssError);
         return true;
     }
     private bool FallBackToFlip(string reason="连续两秒提交帧数低于游戏输入"){
@@ -973,9 +997,8 @@ internal sealed unsafe partial class FrameGeneration
                     -3101=>"其他组件已加载 Streamline，无法创建第二个输出会话",
                     -3102=>"Streamline 运行库加载失败",
                     -3103=>$"Streamline 初始化失败 0x{detail(engine):X}，重启游戏前请使用其他引擎",
-                    -3104 or -3105=>RecordSupportFailure(rc),
+                    -3104 or -3105 or -3118=>RecordSupportFailure(rc),
                     -3106=>$"Streamline 设备绑定失败 0x{detail(engine):X}，重启游戏前请使用其他引擎",
-                    -3118=>"Streamline 设备或运行库已改变，请重启游戏",
                     -3121=>$"DLSSG GPU 围栏等待超时（{detail(engine)} ms）",
                     -3120=>"Streamline 资源未安全释放，请切换其他引擎或重启游戏",
                     -3119=>"旧 Streamline 会话尚未退出，请稍后重试",
@@ -1005,6 +1028,7 @@ internal sealed unsafe partial class FrameGeneration
                 frameBudget.Hold();
                 outputSample=null;
                 showing=true;
+                emptyGenerationWindows=0;
                 congestion.Start(now);
                 if(trialRequested&&combinedDeadline==0)combinedDeadline=now+15000;
                 combinedSample=now;lastReal=info[0];lastGenerated=info[1];lastDisplay=info[2];
@@ -1030,6 +1054,7 @@ internal sealed unsafe partial class FrameGeneration
                 bool eligible=Combined&&!trialRequested&&lastDisplay!=0&&InWorld&&!Paused&&
                     combinedSample>=Volatile.Read(ref AreaReadyAt)&&!pendingMode.HasValue&&GameForeground();
                 if(PlainFrames){
+                    emptyGenerationWindows=0;
                     pressure.Reset();
                     FlipStatus=$"Flip · 原始帧 {submissions*1000.0/(now-combinedSample):F1}/s · 跳过 {missed}";
                     if(frameBudget.Bypass){
@@ -1052,7 +1077,7 @@ internal sealed unsafe partial class FrameGeneration
                 bool guarded=SeparateHud&&ReportUiStatus();
                 int busy=busySkips;
                 int offered=submittedInputs+missed;
-                float service=UpdateScheduleStats(missed,locked,out double? presentMs,out double workerMs,out double? producerWaitMs);
+                float service=UpdateScheduleStats(missed,locked,out double? presentMs,out double workerMs,out double? producerWaitMs,out ulong nvAttempts);
                 if(frameCount!=0)ScheduleStats+=$" · Reflex 帧首 {earlyCount}/{frameCount}";
                 earlyCount=frameCount=0;
                 bool protect=balanceFsrQueue&&lastDisplay!=0&&InWorld&&!Paused&&submissions>completed;
@@ -1081,7 +1106,7 @@ internal sealed unsafe partial class FrameGeneration
                 int factor=IntelActive?ActiveXe:activeMultiplier;
                 Limiter.ProbeCapacity(!guarded&&GpuCap==0&&pressure.Cap==0&&adaptive,factor,adaptiveTarget,missed,now);
                 Rate=DlssActive&&submittedInputs>0&&info[1]==lastGenerated
-                    ?$"{NvLabel} +0/s · {(hudCaptured==0?"缺底图，补帧暂停":"未生成")}"
+                    ?$"{NvLabel} +0/s · {(SeparateHud&&hudCaptured==0?"缺底图，补帧暂停":"未生成")}"
                     :$"{(DlssActive?NvLabel+$" ×{activeMultiplier}":IntelActive?$"XeFG ×{ActiveXe}":"FSR FG")} +{(info[1]-lastGenerated)*k:F0}/s";
                 ActualRate=$"实际 {(info[2]-lastDisplay)*k:F0} FPS";
                 ComboHud=$"{ActualRate}  ·  {Rate}";
@@ -1090,6 +1115,8 @@ internal sealed unsafe partial class FrameGeneration
                 if(IntelActive&&(requestedXe>2||requestedXe==0)&&XeFallback.Length>0)ComboStatus+=" · "+XeFallback;
                 if(DlssActive&&StreamlineLimit>0&&requestedMultiplier>StreamlineLimit)
                     ComboStatus+=$" · 请求 ×{requestedMultiplier}，当前后端上限 ×{StreamlineLimit}";
+                if(DlssActive&&completed>=10&&info[1]!=lastGenerated&&Math.Abs(submissions/(double)completed-factor)>.25)
+                    ScheduleStats+=$" · SDK 提交倍率 {submissions/(double)completed:F2}（引擎 ×{factor}）";
                 if(SeparateHud)ComboStatus+=$" · 底图 {hudCaptured}/{submittedInputs}";
                 else if(!IntelActive&&!DlssActive)ComboStatus+=" · 完整插值";
                 hudCaptured=submittedInputs=0;hudWindow.Reset();
@@ -1103,6 +1130,7 @@ internal sealed unsafe partial class FrameGeneration
                 if(pressure.Cap>0)ScheduleStats+=$" · 队列限速 {pressure.Cap:F1}";
                 if(Relief>0)ScheduleStats+=$" · 过载保护 {Relief}";
                 if(trialRequested || DlssActive || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · XeSS 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')} · 原帧完成 {completed}/{offered}");
+                if(CheckEmptyGeneration(eligible,guarded,now-combinedSample,completed,nvAttempts,info[1]-lastGenerated))return;
                 // A frame accepted late in this window may complete in the next.
                 // Compare submissions against actual offers, not completions + misses.
                 if(SlowGeneration(lastDisplay!=0&&submissions<offered)){
@@ -1196,7 +1224,7 @@ internal sealed unsafe partial class FrameGeneration
             if(rc==-3122)Interlocked.Exchange(ref budgetFault,1);
             else if(rc==ColorChanged)pendingColorChange=true;
             else if(rc==-1001)return; // Owner poll handles bounded stall recovery.
-            else if(DlssActive&&(rc is -3104 or -3105))ComboFail(RecordSupportFailure(rc));
+            else if(DlssActive&&(rc is -3104 or -3105 or -3118))ComboFail(RecordSupportFailure(rc));
             else if(rc<0)ComboFail($"取帧失败 {rc}");
             else if(rc==0){
                 if(captureBusy)busySkips++;

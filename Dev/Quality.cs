@@ -140,16 +140,21 @@ public sealed partial class Plugin
         }
         catch(Exception e){qualityInfo=e.Message;Write("画质更新 "+e);DisposeQuality();}
     }
+    private bool checkedStartupEngine;
     private void ApplyStartupDefaults(FrameGeneration gen)
     {
-        if(quality.StartupScaleApplied)return;
-        // Automatic output still starts in plain Flip. Preselect the engine for
-        // the first FG request without replacing a confirmed output choice.
+        if(checkedStartupEngine&&quality.StartupScaleApplied)return;
         var device=DeviceForPreset(gen);
-        if(quality.UseAutomaticOutput&&device.Gpu==PresetGpu.Rtx50){
+        // Also repair the automatic 0.17.15 choice after scale setup. Explicit
+        // output settings opt out of automatic routing in OutputSettings.Write.
+        if(!checkedStartupEngine&&quality.UseAutomaticOutput&&device.Gpu==PresetGpu.Rtx50&&
+            (!quality.PreferStreamline||quality.DlssEngine!=DlssFgEngine.Dlss)){
             quality.PreferStreamline=true;
-            quality.DlssEngine=DlssFgEngine.XeSS;
+            quality.DlssEngine=DlssFgEngine.Dlss;
+            if(quality.StartupScaleApplied)quality.Save();
         }
+        checkedStartupEngine=true;
+        if(quality.StartupScaleApplied)return;
         if(!device.HasSize||(gen.Rtx&&dlss?.HooksOk!=true)||pendingPreset!=null||QualityEdited)return;
         if(device.ApplyStartupScale(quality)){
             var current=CurrentPreset(gen);

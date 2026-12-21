@@ -19,6 +19,7 @@ foreach($model in 'NVIDIA GeForce RTX 4090','NVIDIA GeForce RTX 5090','NVIDIA RT
 $support=$type.GetMethod('SupportMessage',$static)
 foreach($cuda in $true,$false){
     $label=if($cuda){'CUDA XeFG'}else{'DLSS FG'}
+    if($support.Invoke($null,@(-3118,[uint32]0,$cuda)) -notmatch '重启游戏'){throw 'Missing Streamline restart guidance'}
     $hint=$support.Invoke($null,@(-3104,[uint32]4,$cuda))
     if(!$hint.StartsWith($label) -or $hint -notmatch '硬件加速 GPU 计划.*HAGS.*重启电脑'){throw "Missing HAGS instructions: $hint"}
     $hint=$support.Invoke($null,@(-3104,[uint32]7,$cuda))
@@ -647,6 +648,54 @@ foreach($name in 'CudaFlip','DlssFlip'){
     $nv.Dispose()
 }
 'PASS: no expiration on Streamline modes'
+# Replay the RTX 5070 Laptop's 57 originals / 57 SDK attempts / 0 generated.
+# Use only the managed state machine with sentinel native handles.
+$emptyCheck=$type.GetMethod('CheckEmptyGeneration',$flags)
+$empty=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+try{
+    $type.GetField('AdapterName',$flags).SetValue($empty,'NVIDIA GeForce RTX 5070 Laptop GPU')
+    $type.GetField('hasAdapter',$flags).SetValue($empty,$true)
+    $type.GetProperty('Rtx',$flags).SetValue($empty,$true)
+    $type.GetField('DlssActive',$flags).SetValue($empty,$true)
+    $type.GetField('DlssXefg',$flags).SetValue($empty,$true)
+    $active.SetValue($empty,$true)
+    $type.GetField('session',$flags).SetValue($empty,[IntPtr]101)
+    $type.GetField('engine',$flags).SetValue($empty,[IntPtr]102)
+    $emptySaved=[Activator]::CreateInstance($settings.GetType())
+    $emptySaved.PreferGeneration=$false
+    $emptySaved.PreferStreamline=$true
+    $emptySaved.DlssEngine='XeSS'
+    $emptySample=@($true,$false,1000L,57L,57UL,0L)
+    $type.GetField('stopSlow',$flags).SetValue($empty,$false)
+    foreach($i in 1..6){
+        if($emptyCheck.Invoke($empty,$emptySample)){throw 'Ignored protection opt-out'}
+    }
+    $pendingOutput=$type.GetProperty('PendingSettings',$flags)
+    $pendingOutput.SetValue($empty,$readOptions.Invoke($null,@($emptySaved,[Enum]::Parse($modes,'CudaFlip'))))
+    foreach($interrupt in @(
+        @($false,$false,1000L,57L,57UL,0L), @($true,$true,1000L,57L,57UL,0L),
+        @($true,$false,1000L,57L,0UL,0L), @($true,$false,1000L,57L,57UL,1L),
+        @($true,$false,3100L,57L,57UL,0L), @($true,$false,1000L,4L,4UL,0L)
+    )){
+        foreach($i in 1..4){
+            if($emptyCheck.Invoke($empty,$emptySample)){throw 'Premature zero-generation fallback'}
+        }
+        if($emptyCheck.Invoke($empty,$interrupt)){throw 'Counted protected or recovering input'}
+    }
+    foreach($i in 1..5){
+        if($emptyCheck.Invoke($empty,$emptySample) -ne ($i -eq 5)){throw 'Wrong zero-generation timeout'}
+    }
+    if($type.GetMethod('FinishOutput',$flags).Invoke($empty,@($emptySaved)) -ne $false -or
+       $pendingOutput.GetValue($empty) -or $emptySaved.PreferGeneration -or $emptySaved.DlssEngine.ToString() -ne 'XeSS' -or
+       $actualMode.GetValue($empty).ToString() -ne 'Flip' -or $type.GetProperty('DlssError',$flags).GetValue($empty) -notmatch '重启游戏后选 DLSSG'){
+        throw 'Failed to retain Flip, settings or restart advice on zero generation'
+    }
+}finally{
+    $type.GetField('engine',$flags).SetValue($empty,[IntPtr]::Zero)
+    $type.GetField('session',$flags).SetValue($empty,[IntPtr]::Zero)
+    $empty.Dispose()
+}
+'PASS: RTX 5070 Laptop zero-generation timeout, interruptions, draft rejection and retained Flip'
 foreach($backend in 'FsrFlip','IntelFlip','DlssFlip','CudaFlip'){
     $probe=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
     $type.GetField('session',$flags).SetValue($probe,[IntPtr]101)

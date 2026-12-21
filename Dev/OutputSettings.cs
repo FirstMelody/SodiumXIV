@@ -286,6 +286,7 @@ internal sealed unsafe partial class FrameGeneration
         if(verifyManualFlip){flipBlocked=false;colorRestarts=resizeRetries=0;}
         DlssError="";
         LastRequest=mode;
+        emptyGenerationWindows=0;
         resizeAfter=0;
         if(OutputSettings.IsStreamline(mode)){
             test=false;
