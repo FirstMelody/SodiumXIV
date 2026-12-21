@@ -105,12 +105,18 @@ if($unknown.Output.Generation -or $unknown.Model.ToString() -ne 'NvidiaDefault')
 $optOut=Get-BuiltInPreset 2 240 -Flip $false
 if($optOut.Output.Flip -or $optOut.Output.Generation){throw 'Flip opt-out lost'}
 if(!$original.ForceXeSS -or $original.Percent -ne 73){throw 'Personal options changed'}
+if($null -ne $original.Nr -or $null -ne $original.Light){throw 'Implicit effects'}
+$original.Nr=[Activator]::CreateInstance($Assembly.GetType('FramePerfect.NrProfile'),@($true,"[SodiumNR]`nNRStyle=1",$false))
+$original.Light=[Activator]::CreateInstance($Assembly.GetType('FramePerfect.LightProfile'),@($true,'LWPRESET1:test',3))
+$recommended=Get-BuiltInPreset 1 144
+if($null -ne $recommended.Nr -or $null -ne $recommended.Light){throw 'Built-in preset inherited personal effects'}
 $settings.GraphicsPresets.Add($original)
 $settings.PreviousPreset=$smooth
 $json=[Text.Json.JsonSerializer]::Serialize($settings,$config,[Text.Json.JsonSerializerOptions]::Default)
 $copy=[Text.Json.JsonSerializer]::Deserialize($json,$config,[Text.Json.JsonSerializerOptions]::Default)
 if(!$original.Equals($copy.GraphicsPresets[0]) -or !$smooth.Equals($copy.PreviousPreset)){throw 'Preset roundtrip'}
 $normal=$forDevice.Invoke($copy.GraphicsPresets[0],@($true,$true,165))
+if(!$normal.Nr.Equals($original.Nr) -or !$normal.Light.Equals($original.Light)){throw 'Effects lost on monitor change'}
 if($normal.Output.Target -ne 165 -or $normal.Output.Original -ne 95){throw 'Preset monitor change'}
 if(!$normal.Output.LimitBackground -or $normal.Output.BackgroundLimit -ne 18){throw 'Preset lost background frame cap'}
 'PASS: quality, balanced, smooth and latency presets, 13 refresh rates, VRAM, opt-outs and JSON'

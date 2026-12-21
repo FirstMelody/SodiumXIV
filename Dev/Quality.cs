@@ -91,11 +91,7 @@ public sealed partial class Plugin
             // Earliest framework callback available here, before plugin rendering work.
             if(Condition[ConditionFlag.BetweenAreas]||Condition[ConditionFlag.BetweenAreas51])
                 Volatile.Write(ref fg.AreaReadyAt,Environment.TickCount64+3000);
-            var pose=ClientState.IsGPosing;
-            if(inGPose!=pose){
-                inGPose=pose;
-                Write(pose?"GPose · 进入":"GPose · 退出");
-            }
+            var pose=inGPose;
             fg.UpdateGameplay(ClientState.IsLoggedIn,PlayerState.IsLoaded,quality.StopSlowGeneration,pose);
             UpdateNameplates(fg);
             OutputSettings.SampleRefresh();

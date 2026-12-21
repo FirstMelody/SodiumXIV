@@ -50,8 +50,9 @@ internal readonly record struct PresetScale(DlssMode Mode,int XeMode,float Ratio
     internal static readonly PresetScale Ultra=new(DlssMode.UltraPerformance,7,1f/3);
 }
 
-// Only settings controlled by the graphics pages belong in a preset. In
-// particular a preset must never enable NR, install a DLL or opt into Flip.
+// Null leaves the corresponding module untouched, including on older profiles.
+public sealed record NrProfile(bool Enabled,string Settings,bool RenoDx=false);
+public sealed record LightProfile(bool Enabled,string Settings,int Mix);
 public sealed record GraphicsPreset
 {
     public string Name {get;init;}="";
@@ -70,6 +71,8 @@ public sealed record GraphicsPreset
     public bool AntiLag {get;init;}
     public ReflexMode Reflex {get;init;}
     public OutputSettings Output {get;init;}
+    public NrProfile? Nr {get;init;}
+    public LightProfile? Light {get;init;}
     // Restore the first-run startup policy only when undoing a preset.
     public bool? AutomaticGeneration {get;init;}
     public bool RestoreResolutionOnly {get;init;}
@@ -116,7 +119,7 @@ public sealed record GraphicsPreset
         output.SelectEngine(engine switch{OutputMode.DlssFlip=>2,OutputMode.Native=>0,_=>1},device.Rtx);
         if(output.Cuda)output.Flow=device.SmallMemory?0:3; // coarse on small cards, otherwise automatic 4K reduction
         return this with {
-            Name=Names[index],Mode=device.Rtx?scale.Mode:DlssMode.GameDefault,Model=model,
+            Name=Names[index],Nr=null,Light=null,Mode=device.Rtx?scale.Mode:DlssMode.GameDefault,Model=model,
             Percent=scale.Ratio*100,XeMode=scale.XeMode,XePercent=scale.Ratio*100,
             ForceXeSS=false,XeLocked=true,Locked=true,Motion=MotionVectorScale.Game,
             Sharpness=0,XeSharpness=0,EarlyWait=true,

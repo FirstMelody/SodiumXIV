@@ -114,6 +114,9 @@ if(args.Length==3)HookCheck.Run(assembly,lib,args[2]);
 var panel=assembly.GetType("Lightwarden.Plugin",true)!;
 var create=panel.GetMethod("CreatePanel")!.GetParameters();
 Check(create.Length==9&&create[7].ParameterType==typeof(Action<string>)&&create[8].ParameterType==typeof(Func<(int,int)>),"embedded performance reporting contract");
+Check(panel.GetMethod("CaptureGraphicsPreset",Type.EmptyTypes)?.ReturnType==typeof(string)&&
+      panel.GetMethod("LoadGraphicsPreset",[typeof(string),typeof(bool)])?.ReturnType==typeof(void)&&
+      panel.GetMethod("TickGraphicsPreset",[typeof(bool)])?.ReturnType==typeof(void),"graphics preset integration contract");
 var zh=assembly.GetType("Lightwarden.Zh",true)!;
 const BindingFlags flags=BindingFlags.Static|BindingFlags.NonPublic;
 {

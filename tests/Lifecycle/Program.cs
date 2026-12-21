@@ -145,6 +145,81 @@ class Program
         if(saves!=4||Read("XeSpatialMode") is not 0||Read("UseAutomaticOutput") is not true||
            gt.GetProperty("Changing",flags)!.GetValue(gen) is true)throw new Exception("SR undo depended on missing FG");
     }
+    static void TestPersonalEffects(object plugin){
+        const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
+        var type=plugin.GetType();
+        object? Get(string key)=>type.GetField(key,fields)!.GetValue(plugin);
+        void Set(string key,object? value)=>type.GetField(key,fields)!.SetValue(plugin,value);
+        object? Call(string name,params object?[] args)=>type.GetMethod(name,fields)!.Invoke(plugin,args);
+        var gen=Get("fg")!;
+        var cfg=Get("quality")!;
+        var list=(System.Collections.IList)cfg.GetType().GetProperty("GraphicsPresets")!.GetValue(cfg)!;
+        Set("includeNr",true);
+        Call("SavePersonalPreset",gen,"拍照",-1);
+        if(list.Count!=0||Get("presetWarning") is not true)throw new Exception("Missing NR saved");
+        // Simulate a connected host. Use equal control values so only the route is queued.
+        var bridge=RuntimeHelpers.GetUninitializedObject(type.GetField("standalone",fields)!.FieldType);
+        bridge.GetType().GetField("Failure",fields)!.SetValue(bridge,"");
+        Set("standalone",bridge);
+        var snapshot=Get("snapshot")!;
+        var desired=snapshot.GetType().GetField("Desired")!;
+        void Route(uint enabled,float scale){
+            var c=desired.GetValue(snapshot)!;
+            c.GetType().GetField("Enabled")!.SetValue(c,enabled);
+            c.GetType().GetField("Scale")!.SetValue(c,scale);
+            desired.SetValue(snapshot,c);
+            snapshot.GetType().GetField("Running")!.SetValue(snapshot,1u);
+            Set("snapshot",snapshot);
+        }
+        Route(1,.75f);
+        var rows=(System.Collections.IList)Get("nrSettings")!;
+        var row=Activator.CreateInstance(rows.GetType().GetGenericArguments()[0],["NRStyle",1f,0f,2f,1u,true])!;
+        rows.Add(row);
+        var look=Get("lightLook");
+        string live="LWPRESET1:portrait";
+        if(look!=null){
+            var setup=Get("lwSetup")!.GetType();
+            var count=((Array)setup.GetField("Resources",BindingFlags.Static|BindingFlags.NonPublic)!.GetValue(null)!).Length;
+            var mode=Enum.Parse(setup.GetNestedType("Host",BindingFlags.NonPublic)!,"SodiumLight");
+            var host=Activator.CreateInstance(type.Assembly.GetType("FramePerfect.LightwardenHost")!,[1,"",false,false]);
+            Set("lwStatus",Activator.CreateInstance(type.GetField("lwStatus",fields)!.FieldType,[count,true,true,"","",mode,host,false]));
+            look.GetType().GetProperty("MasterEnabled")!.SetValue(look,true);
+            Set("capturePanel",(Func<string>)(()=>live));
+            Set("loadPanel",(Action<string,bool>)((s,apply)=>{if(apply)live=s;}));
+            Set("includeLight",true);
+        }
+        Call("SavePersonalPreset",gen,"拍照",-1);
+        if(list.Count!=1)throw new Exception("Save effects: "+Get("presetMessage"));
+        var profile=list[0]!;
+        row.GetType().GetField("Edit",fields)!.SetValue(row,2f);
+        Call("SavePersonalPreset",gen,"拍照",0);
+        if(list[0]!=profile||Get("presetWarning") is not true)throw new Exception("Dirty NR overwrote profile");
+        row.GetType().GetField("Edit",fields)!.SetValue(row,1f);
+        Route(0,1f);
+        live="LWPRESET1:game";
+        Call("HandleCommand","/sodium","preset 拍照");
+        if(Get("pendingPreset")==null||Get("pendingNr")!=null||live!="LWPRESET1:game")
+            throw new Exception("Premature effects change: "+Get("presetMessage"));
+        void Commit(uint enabled,float scale,string expected){
+            gen.GetType().GetMethod("ApplyPending",fields)!.Invoke(gen,null);
+            gen.GetType().GetField("showing",fields)!.SetValue(gen,true);
+            Call("FinishSettings",gen);
+            Call("ApplyQualityChanges");
+            var pending=Get("pendingNr")??throw new Exception("Missing NR route: "+Get("presetMessage"));
+            if(!Equals(pending.GetType().GetField("Enabled")!.GetValue(pending),enabled)||
+               !Equals(pending.GetType().GetField("Scale")!.GetValue(pending),scale)||
+               (look!=null&&live!=expected))throw new Exception("Wrong profile effects");
+            Set("pendingNr",null);Route(enabled,scale);
+        }
+        Commit(1,.75f,"LWPRESET1:portrait");
+        Call("StartPreset",gen,cfg.GetType().GetProperty("PreviousPreset")!.GetValue(cfg));
+        Commit(0,1f,"LWPRESET1:game");
+        Call("SavePersonalPreset",gen,"拍照",0);
+        if(ReferenceEquals(list[0],profile))throw new Exception("Overwrite failed");
+        Set("standalone",null);rows.Clear();
+        Set("lwStatus",null);Set("capturePanel",null);Set("loadPanel",null);
+        look?.GetType().GetProperty("MasterEnabled")!.SetValue(look,false);
+    }
     static void TestDtr(object plugin,object row){
         const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
         var type=plugin.GetType();
@@ -277,6 +352,7 @@ class Program
             const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
             type.GetProperty("PluginInterface",BindingFlags.Static|BindingFlags.NonPublic)!.SetValue(null,args[0]);
             TestPresetSwitch(plugin);
+            TestPersonalEffects(plugin);
             TestFilterOutput(plugin);
             // Collapsed ImGui windows keep the open flag and the last selected tab.
             foreach(var name in new[]{"GameGui","ClientState","Condition","DtrBar"}){
@@ -296,11 +372,28 @@ class Program
                     gameUiHidden=true;
                     if(!hidden())throw new Exception($"UI leaked on tab {tab}");
                     gameUiHidden=false;
-                    if(hidden()!=(pose&&tab!=3))throw new Exception($"UI did not restore on tab {tab}");
+                    if(hidden())throw new Exception($"UI did not restore on tab {tab}");
                 }
             }
-            gposing=false;
             panel.SetValue(plugin,null);
+            var poseChange=type.GetMethod("UpdatePoseWindow",fields)!.CreateDelegate<Action<bool>>(plugin);
+            void Pose(bool value){gposing=value;poseChange(value);}
+            page.SetValue(plugin,0);
+            Pose(true);Pose(false);
+            if(visible.GetValue(plugin) is not true||page.GetValue(plugin) is not 0)throw new Exception("Changed existing window");
+            visible.SetValue(plugin,false);
+            gameUiHidden=true;
+            Pose(true);
+            if(!hidden())throw new Exception("Hidden UI ignored on GPose entry");
+            gameUiHidden=false;
+            if(hidden()||visible.GetValue(plugin) is not true||page.GetValue(plugin) is not 4)throw new Exception("No GPose preset window");
+            visible.SetValue(plugin,false);
+            Pose(true);
+            if(visible.GetValue(plugin) is true||!hidden())throw new Exception("Reopened during GPose");
+            Pose(false);Pose(true);
+            if(hidden())throw new Exception("GPose re-entry");
+            Pose(false);
+            if(visible.GetValue(plugin) is true)throw new Exception("GPose window left open");
             page.SetValue(plugin,0);
             visible.SetValue(plugin,false);
             var history=(Array)type.GetField("timeline",fields)!.GetValue(plugin)!;
@@ -368,6 +461,7 @@ class Program
                 }
                 if(weak.IsAlive)throw new Exception($"Plugin retained at round {i}");
             }
+            Console.WriteLine("PASS personal NR/LW save, overwrite, delayed apply, undo and GPose window transitions");
             Console.WriteLine("PASS DTR native, Flip, FG, standalone, pause, expiry, GPU, command, visibility, relog and cleanup");
             Console.WriteLine("PASS 12 plugin unloads with normal disposal, failed startup and command conflict");
         }finally{temp.Delete(true);}

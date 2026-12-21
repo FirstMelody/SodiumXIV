@@ -89,7 +89,9 @@ public sealed partial class Plugin
             }
             if(LwBlock!=""){StopLightLink(LwBlock);return;}
             if(master!=null&&(!FullPanelAvailable||externalPanel!=SharedHost))ReleaseLightingPanel();
-            if(!LightEnabled&&fullPanel!=null)ReleaseLightingPanel(keepControl:true);
+            if(!LightEnabled&&fullPanel!=null&&pendingPreset?.Desired.Light?.Enabled!=true)
+                ReleaseLightingPanel(keepControl:true);
+            tickPanelPreset?.Invoke(visible&&page==PresetPage);
             if(lightProbe is {IsCompleted:true} check){
                 lightProbe=null;
                 var (single,valid,window)=check.GetAwaiter().GetResult();

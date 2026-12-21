@@ -48,6 +48,10 @@ public sealed partial class Plugin
     }
     private void DrawWindow()
     {
+        if(expandPoseWindow){
+            ImGui.SetNextWindowCollapsed(false);
+            expandPoseWindow=false;
+        }
         float unit=Em;
         ImGui.SetNextWindowSize(new Vector2(36,30)*unit,ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSizeConstraints(new Vector2(31,21)*unit,new Vector2(float.MaxValue));
@@ -170,7 +174,8 @@ public sealed partial class Plugin
         try
         {
             if(!open)return;
-            if(page==3)DrawLightingTab();
+            if(page==3&&pendingPreset?.Desired.Light!=null)ImGui.TextWrapped("正在切换光照预设，可在预设页取消。");
+            else if(page==3)DrawLightingTab();
             else if(page==2)DrawLibrary();
             else if(fg==null)ImGui.TextWrapped("画面模块不可用  "+qualityInfo);
             else if(page==PresetPage)DrawPresets(fg);

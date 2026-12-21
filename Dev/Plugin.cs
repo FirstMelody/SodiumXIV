@@ -187,7 +187,22 @@ public sealed partial class Plugin : IDalamudPlugin
     }
 
     private void Toggle() { visible = !visible; confirmRestore=false; lwConfirm=null; if (visible&&page==2) Refresh(); }
+    private bool poseOpenedWindow,expandPoseWindow;
+    private void UpdatePoseWindow(bool pose){
+        if(inGPose==pose)return;
+        inGPose=pose;
+        Write(pose?"GPose · 进入":"GPose · 退出");
+        expandPoseWindow=pose;
+        if(pose){
+            poseOpenedWindow=!visible;
+            if(poseOpenedWindow){page=PresetPage;Toggle();}
+        }else if(poseOpenedWindow){
+            visible=false;
+            poseOpenedWindow=false;
+        }
+    }
     private void UpdateTrial(Dalamud.Plugin.Services.IFramework _) {
+        UpdatePoseWindow(ClientState.IsGPosing);
         trial.Tick();
         UpdateQuality();
         UpdateDtr(Environment.TickCount64);
@@ -200,6 +215,8 @@ public sealed partial class Plugin : IDalamudPlugin
         PollCatalog();
         PollLibraries();
         if (HidePluginUi()) { HideLightingTab(); return; }
+        // Keep performance overlays and installation prompts out of photos.
+        if(ClientState.IsGPosing){DrawSettingsWindow();return;}
         if (visible && page==2 && Environment.TickCount64 >= nextChainRead && !presentation.Busy)
         {
             nextChainRead = Environment.TickCount64 + 5000;
@@ -224,6 +241,9 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         if(restartNotice)DrawRestartNotice();
         if(offerRuntimes&&fg!=null)DrawRuntimePrompt(fg.Runtimes);
+        DrawSettingsWindow();
+    }
+    private void DrawSettingsWindow(){
         panelDrawn=false;
         if (visible)DrawWindow();
         if(!panelDrawn)HideLightingTab();
@@ -261,8 +281,9 @@ public sealed partial class Plugin : IDalamudPlugin
         // A collapsed window still has visible=true. Manual hide always wins,
         // including when the lighting editor can stay open in GPose/cutscenes.
         if (GameGui.GameUiHidden) return true;
+        if (ClientState.IsGPosing) return !visible;
         if (visible && page==3 && fullPanel!=null) return false;
-        return ClientState.IsGPosing || Condition[ConditionFlag.OccupiedInCutSceneEvent] ||
+        return Condition[ConditionFlag.OccupiedInCutSceneEvent] ||
             Condition[ConditionFlag.WatchingCutscene] || Condition[ConditionFlag.WatchingCutscene78];
     }
     private bool openDiagnostics;

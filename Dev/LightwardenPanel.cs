@@ -9,6 +9,9 @@ public sealed partial class Plugin
 {
     private IDisposable? fullPanel;
     private Action<bool>? panelDraw;
+    private Func<string>? capturePanel;
+    private Action<string,bool>? loadPanel;
+    private Action<bool>? tickPanelPreset;
     private Func<bool>? panelEnabled;
     private Action<bool>? setUserOnly;
     private bool externalPanel,legacyControls;
@@ -57,6 +60,9 @@ public sealed partial class Plugin
         panelEnabled=null;
         setUserOnly=null;
         panelDraw=null;
+        capturePanel=null;
+        loadPanel=null;
+        tickPanelPreset=null;
         fullPanel=null;
         panelVisible=false;
         try{
@@ -80,7 +86,7 @@ public sealed partial class Plugin
     private bool SharedHost=>lwStatus is {Mode:LightwardenSetup.Host.ReShade,Live:{External.Length:>0,Multiple:false,Limited:false}};
     private bool FullPanelAvailable=>HavePanel&&(lwStatus is {Mode:LightwardenSetup.Host.SodiumLight,Live.Route:1}
         ||(SharedHost&&!legacyControls));
-    private void AttachLightingPanel(){
+    private void AttachLightingPanel(bool preparePreset=false){
         if(fullPanel!=null||panelFailure!=""||lwLoaded||!FullPanelAvailable)return;
         try{
             var shared=SharedHost;
@@ -97,7 +103,7 @@ public sealed partial class Plugin
                 master.Write(32,lightWindow);
                 UpdateMaster();
             }
-            if(!LightEnabled)return;
+            if(!LightEnabled&&!preparePreset)return;
             var host=typeof(Plugin).Assembly;
             if(panelAssembly==null){
                 using var stream=host.GetManifestResourceStream(PanelResource)!;
@@ -107,6 +113,10 @@ public sealed partial class Plugin
             object?[] args=[pi,(Action)OpenLighting,null,null,(Func<(float,int)>)LightPerformanceSample,shared,null,
                 (Action<string>)ReportLightBudget,(Func<(int,int)>)(()=>fg is {} gen?(gen.Relief,gen.LightingMemory):default)];
             fullPanel=(IDisposable)create.Invoke(null,args)!;
+            var type=fullPanel.GetType();
+            capturePanel=type.GetMethod("CaptureGraphicsPreset")!.CreateDelegate<Func<string>>(fullPanel);
+            loadPanel=type.GetMethod("LoadGraphicsPreset")!.CreateDelegate<Action<string,bool>>(fullPanel);
+            tickPanelPreset=type.GetMethod("TickGraphicsPreset")!.CreateDelegate<Action<bool>>(fullPanel);
             panelDraw=(Action<bool>)args[2]!;
             panelEnabled=(Func<bool>)args[3]!;
             setUserOnly=(Action<bool>)args[6]!;

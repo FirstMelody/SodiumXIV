@@ -27,11 +27,10 @@ public sealed partial class Plugin
         presetWarning=warning;
     }
 
-    private void RequestOutput(FrameGeneration gen,OutputSettings settings,GraphicsPreset? profile=null){
+    private void RequestOutput(FrameGeneration gen,OutputSettings settings,
+        (GraphicsPreset Desired,GraphicsPreset Previous)? change=null){
         PresetStatus(pendingPreset!=null?"已取消上一次预设切换。":"");
-        pendingPreset=profile==null?null:(profile,CurrentPreset(gen) with{
-            AutomaticGeneration=quality.UseAutomaticOutput?quality.PreferGeneration:null
-        });
+        pendingPreset=change;
         outputDraft=null;
         gen.StageOutput(settings,quality);
     }
@@ -60,7 +59,7 @@ public sealed partial class Plugin
         // a single save of both halves of the profile.
         applyNrDlss=false;
         applyQuality=true;
-        PresetStatus("已应用 · "+p.Name);
+        ApplyEffects(p);
     }
 
     private void LoadQualityDraft(GraphicsPreset p){
@@ -86,10 +85,12 @@ public sealed partial class Plugin
         if(trial.Owned||!resolutionOnly&&gen.ExclusiveOutput&&p.Output.Flip)return "请先退出独占全屏。";
         if(applyQuality||QualityEdited||outputDraft!=null)return "超分或补帧页有未应用的改动，请先应用或撤销。";
         if(gen.Rtx&&dlss?.HooksOk!=true)return "当前客户端无法调整 DLSS 参数。";
-        if(nrRouted&&p.ForceXeSS&&!quality.ForceXeSS)return "NR 正在接管 DLSS，请先停用 NR。";
+        if(!resolutionOnly&&EffectBlock(p.Nr!=null,p.Light!=null) is {Length:>0} block)return block;
+        bool usesNr=resolutionOnly?nrRouted:p.Nr?.Enabled??nrRouted;
+        if(usesNr&&p.Nr==null&&p.ForceXeSS&&!quality.ForceXeSS)return "NR 正在接管 DLSS，请先停用 NR。";
         if(!resolutionOnly&&gen.BudgetBlocked&&p.Output.Generation)return "显存保护中，暂不能开启补帧。";
         library=true;
-        if(FrameGeneration.ChooseXe(p.ForceXeSS,gen.Rtx)&&!nrRouted&&!gen.Runtimes.XeSr.Installed)
+        if(FrameGeneration.ChooseXe(p.ForceXeSS,gen.Rtx)&&!usesNr&&!gen.Runtimes.XeSr.Installed)
             return "需要 XeSS 超分运行库。";
         if(resolutionOnly){library=false;return "";}
         var target=p.Output.Mode;
@@ -103,8 +104,8 @@ public sealed partial class Plugin
         return "";
     }
 
-    private bool PresetMatches(FrameGeneration gen,GraphicsPreset p)=>
-        gen.ActiveMode==p.Output.Mode && CurrentPreset(gen)==(p with{Name="切换前",AutomaticGeneration=null})&&
+    private bool PresetMatches(FrameGeneration gen,GraphicsPreset p,GraphicsPreset? current=null)=>
+        gen.ActiveMode==p.Output.Mode && (current??CurrentPreset(gen))==(p with{Name="切换前",AutomaticGeneration=null})&&
         (p.AutomaticGeneration!=null)==quality.UseAutomaticOutput;
 
     private void StartPreset(FrameGeneration gen,GraphicsPreset p){
@@ -112,7 +113,20 @@ public sealed partial class Plugin
         if(gen.PendingSettings==null&&PresetMatches(gen,p)){PresetStatus("已在使用 · "+p.Name);return;}
         string reason=PresetBlock(gen,p,out _);
         if(reason!=""){PresetStatus(reason,true);visible=true;page=PresetPage;return;}
-        RequestOutput(gen,p.Output,p);
+        GraphicsPreset before;
+        try{
+            // Read live effects only on a user action, never serialize the panel every frame.
+            before=CaptureEffects(CurrentPreset(gen),p.Nr!=null,p.Light!=null);
+            if(PresetMatches(gen,p,before)){PresetStatus("已在使用 · "+p.Name);return;}
+            if(p.Nr is {} nr)ParseNrProfile(nr);
+            if(p.Light is {} light)LoadLightProfile(light,false);
+        }catch(Exception e){
+            PresetStatus("无法切换预设 · "+e.Message,true);visible=true;page=PresetPage;
+            return;
+        }
+        RequestOutput(gen,p.Output,(p,before with{
+            AutomaticGeneration=quality.UseAutomaticOutput?quality.PreferGeneration:null
+        }));
         PresetStatus("");
         confirmPreset=null;
     }
@@ -144,7 +158,9 @@ public sealed partial class Plugin
             }
             if(index>=0){
                 selectedPreset=index;
-                StartPreset(gen,SelectedPreset(gen,DeviceForPreset(gen)));
+                var profile=SelectedPreset(gen,DeviceForPreset(gen));
+                SelectEffects(profile);
+                StartPreset(gen,profile);
                 return;
             }
             PresetStatus("找不到这个预设。",true);
@@ -204,6 +220,7 @@ public sealed partial class Plugin
                     for(int i=0;i<personal.Count;i++)
                         if(ImGui.Selectable(personal[i].Name,selectedPreset==count+i)){
                             selectedPreset=count+i;
+                            SelectEffects(personal[i]);
                             confirmPreset=null;PresetStatus("");
                         }
                 }finally{ImGui.EndCombo();}
@@ -216,10 +233,12 @@ public sealed partial class Plugin
         bool matches=PresetMatches(gen,p);
         ImGui.Spacing();
         ImGui.TextColored(matches?Mint:Subtle,$"{(matches?"使用中":"预览")} · {p.Name}");
-        Row("超分模型");ImGui.TextColored(Mint,PresetResolution(nrRouted?p with{ForceXeSS=false}:p,gen.Rtx));
+        Row("超分模型");ImGui.TextColored(Mint,PresetResolution((p.Nr?.Enabled??nrRouted)?p with{ForceXeSS=false}:p,gen.Rtx));
         Row("渲染比例");ImGui.TextUnformatted(PresetSize(p,device));
         Row("补帧");ImGui.TextUnformatted(PresetGeneration(o,builtIn&&device.Gpu!=PresetGpu.OtherRtx));
         Row("帧率");ImGui.TextUnformatted(PresetCap(o));
+        if(p.Nr is {} nr){Row("DLSS NR");ImGui.TextUnformatted(nr.Enabled?"开启":"关闭");}
+        if(p.Light is {} light){Row("Lightwarden");ImGui.TextUnformatted(light.Enabled?"开启":"关闭");}
         if(o.Generation&&o.FollowRefresh){
             int factor=o.Streamline?o.Multiplier:o.Intel&&gen.Radeon?o.XeMultiplier:2;
             Row("预计原帧上限");
@@ -269,9 +288,17 @@ public sealed partial class Plugin
         if(presetMessage!="")ImGui.TextColored(presetWarning?Warn:Mint,presetMessage);
 
         Section("个人预设");
-        ImGui.TextColored(Subtle,"不含 NR 与光照");
+
         ImGui.BeginDisabled(gen.PendingSettings!=null||gen.Changing);
         try{
+            if(Switch("保存 NR",ref includeNr))confirmPreset=null;
+            ImGui.SameLine();
+            if(Switch("保存 Lightwarden",ref includeLight))confirmPreset=null;
+            if(includeNr||includeLight){
+                var reason=EffectBlock(includeNr,includeLight);
+                if(reason!="")ImGui.TextColored(Warn,reason);
+                else ImGui.TextDisabled(includeLight&&!LightEnabled?"Lightwarden 仅记录关闭状态":"保存已应用的参数及开关状态");
+            }
             ImGui.SetNextItemWidth(Math.Max(Em*5,Space-Em*8));
             if(ImGui.InputTextWithHint("##presetName","名称（最多 24 字）",ref newPresetName,100))confirmPreset=null;
             ImGui.SameLine();
@@ -280,12 +307,7 @@ public sealed partial class Plugin
                 if(!GraphicsPreset.ValidName(name))PresetStatus("名称无效（1～24 字）",true);
                 else if(personal.Any(x=>x.Name.Equals(name,StringComparison.OrdinalIgnoreCase)))
                     PresetStatus("名称已存在",true);
-                else{
-                    personal.Add(CurrentPreset(gen) with{Name=name});
-                    selectedPreset=count+personal.Count-1;
-                    newPresetName="";confirmPreset=null;
-                    quality.Save();PresetStatus("已保存 · "+name);
-                }
+                else SavePersonalPreset(gen,name);
             }
             if(selectedPreset>=count){
                 int i=selectedPreset-count;
@@ -297,10 +319,11 @@ public sealed partial class Plugin
                 }else{
                     ImGui.TextWrapped($"确认{confirmPreset}「{name}」？");
                     if(ImGui.SmallButton("确认")){
-                        if(confirmPreset=="删除"){personal.RemoveAt(i);selectedPreset=1;}
-                        else personal[i]=CurrentPreset(gen) with{Name=name};
-                        PresetStatus("已"+confirmPreset+" · "+name);
-                        confirmPreset=null;quality.Save();
+                        if(confirmPreset=="删除"){
+                            personal.RemoveAt(i);selectedPreset=1;
+                            PresetStatus("已删除 · "+name);
+                            confirmPreset=null;quality.Save();
+                        }else SavePersonalPreset(gen,name,i);
                     }
                     ImGui.SameLine();
                     if(ImGui.SmallButton("取消"))confirmPreset=null;

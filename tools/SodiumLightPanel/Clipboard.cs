@@ -45,6 +45,59 @@ public sealed partial class Plugin
         return p;
     }
 
+    private string ExportLook(out Preset p){
+        lock(settingsLock){
+            var lifted=Quality.Lift(config,config.QualityPicked,config.QualityLook);
+            try {p=PresetCore.Capture(config,Defaults,"剪贴板","",true,true,PresetWrittenBy);}
+            finally {Quality.Unlift(config,lifted);}
+        }
+        p.Reshade=PresetFxCapture(true);
+        p.SodiumPerformance=BudgetSnapshot();
+        PortableLook(p);
+        var text=PresetCore.ToText(p);
+        if(text.Length>ClipboardLimit)throw new InvalidDataException();
+        return text;
+    }
+
+    // The host's preset tab and slash command run outside DrawPresetBar.
+    // Keep the FX connection alive until queued loads and recompiles finish.
+    private long initialFxReadUntil=Environment.TickCount64+5000;
+    public void TickGraphicsPreset(bool watch){
+        if(!loaded||(!watch&&presetFxPending==null&&presetFxAgain==null&&Environment.TickCount64>=initialFxReadUntil))return;
+        if(AddonMinorNow<FxControls.AddonMinor)return;
+        fx.Watch();
+        fx.SetSaveMode(FxDefaults.AutoSave);
+        fx.Tick();
+        // Looking up defaults starts an asynchronous shader scan on first use.
+        if((watch||initialFxReadUntil!=0)&&PresetFxReady)initialFxReadUntil=0;
+        PresetFxTick();
+    }
+
+    public string CaptureGraphicsPreset(){
+        if(SweepRunning||presetPlan!=null||presetFxPending!=null||presetFxAgain!=null)
+            throw new InvalidOperationException("请先完成 Lightwarden 当前操作");
+        TickGraphicsPreset(true);
+        var text=ExportLook(out var p);
+        if(p.Reshade==null)throw new InvalidOperationException("正在连接 Lightwarden 后期，请稍后重试");
+        return text;
+    }
+
+    public void LoadGraphicsPreset(string text,bool apply){
+        if(SweepRunning||presetPlan!=null)throw new InvalidOperationException("请先完成 Lightwarden 当前操作");
+        var p=ReadClipboardPreset(text);
+        p.Name="SodiumXIV";
+        if(!apply){
+            lock(settingsLock)PresetCore.Plan(p,config,Defaults);
+            return;
+        }
+        PresetBeginLoad(p);
+        presetPlanOpen=false;
+        if(presetPlan==null)throw new InvalidDataException("Lightwarden 预设无效");
+        presetPlan.ZonesTick=presetPlan.HasZones;
+        PresetCommit();
+        if(presetMsgBad)throw new InvalidOperationException("Lightwarden 预设应用失败");
+    }
+
     private void DrawClipboard(){
         if(ImGui.GetItemRectMax().X+ImGui.GetFontSize()*12<ImGui.GetWindowPos().X+ImGui.GetWindowWidth())
             ImGui.SameLine();
@@ -52,17 +105,7 @@ public sealed partial class Plugin
         try{
             if(ImGui.Button("导出配置##lw")){
                 try{
-                    Preset p;
-                    lock(settingsLock){
-                        var lifted=Quality.Lift(config,config.QualityPicked,config.QualityLook);
-                        try {p=PresetCore.Capture(config,Defaults,"剪贴板","",true,true,PresetWrittenBy);}
-                        finally {Quality.Unlift(config,lifted);}
-                    }
-                    p.Reshade=PresetFxCapture(true);
-                    p.SodiumPerformance=BudgetSnapshot();
-                    PortableLook(p);
-                    var text=PresetCore.ToText(p);
-                    if(text.Length>ClipboardLimit)throw new InvalidDataException();
+                    var text=ExportLook(out var p);
                     ImGui.SetClipboardText(text);
                     PresetSay(p.Reshade==null?"已复制 · 后期未连接":
                         presetFxNotLoaded.Count>0?"已复制 · 部分特效未加载":"Lightwarden 配置已复制");
@@ -80,7 +123,7 @@ public sealed partial class Plugin
         }finally{ImGui.EndDisabled();}
     }
 
-    // Called only by the built-in preset confirmation / undo path.
+    // Both imports and graphics profiles use the built-in commit / undo path.
     private void CommitClipboard(Preset p){
         if(presetPlanKind=="undo"){
             if(presetPlanUndo?["sodiumPerformance"] is JObject previous){

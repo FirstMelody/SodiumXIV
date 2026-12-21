@@ -163,9 +163,33 @@ public sealed partial class Plugin
         }catch(Exception e){Write("NR 权重槽位 · "+e.Message);nrMessage="权重槽位读写失败";}
     }
 
+    private bool EnsureNrSettings(StandaloneBridge bridge){
+        if(nrSettings.Count!=0)return true;
+        if(!bridge.Settings(nrSettings))return false;
+        Write($"SodiumNR · 已读取 {nrSettings.Count} 项画质参数");
+        nrMessage="";
+        nrPasses=nrSettings.Find(x=>x.Key=="NRPasses");
+        for(int i=2;i<=4;i++)nrFollow[i]=nrSettings.Find(x=>x.Key==$"NRPass{i}FollowPass1");
+        // Keep the wire order intact. Only the presentation list groups model
+        // response and gain controls by their localized labels.
+        nrDisplay=nrSettings.OrderBy(x=>x.Model?x.Label.Order+1:0).ToArray();
+        return true;
+    }
+
+    private string ExportNr(SodiumNR.Config c)=>NrPreset.Export(nrSettings.Select(x=>(x.Key,x.Edit))
+        .Append(("NRHookPoint",(float)c.Before)).Append(("NRFollowInputRes",(float)c.Follow))
+        .Append(("NRResolutionScale",c.Scale)));
+
+    private Dictionary<string,float> ReadNrValues(string text){
+        bool extended=(snapshot.Capabilities&32)!=0;
+        return NrPreset.Parse(text,nrSettings.Select(x=>(x.Key,x.Low,x.High,x.Kind!=0))
+            .Append(("NRHookPoint",0f,extended?2f:1f,true))
+            .Append(("NRFollowInputRes",0f,1f,true))
+            .Append(("NRResolutionScale",extended ? .33f : .5f,1f,false)));
+    }
+
     private void DrawNrSharing()
     {
-        bool extended=(snapshot.Capabilities&32)!=0;
         if(ImGui.SmallButton("RenoDX 经典")){
             var classic=NrPreset.Classic();
             if(classic.Keys.Any(key=>!NrPreset.Routing(key)&&!nrSettings.Exists(x=>x.Key==key)))
@@ -176,22 +200,14 @@ public sealed partial class Plugin
         ImGui.SameLine();
         if(ImGui.SmallButton("导出配置##nr")){
             try{
-                var c=DisplayRoute;
-                var fields=nrSettings.Select(x=>(x.Key,x.Edit))
-                    .Append(("NRHookPoint",(float)c.Before)).Append(("NRFollowInputRes",(float)c.Follow))
-                    .Append(("NRResolutionScale",c.Scale));
-                ImGui.SetClipboardText(NrPreset.Export(fields));
+                ImGui.SetClipboardText(ExportNr(DisplayRoute));
                 nrMessage="NR 配置已复制";
             }catch(Exception){nrMessage="剪贴板不可用";}
         }
         ImGui.SameLine();
         if(ImGui.SmallButton("导入配置##nr")){
             try{
-                var allowed=nrSettings.Select(x=>(x.Key,x.Low,x.High,x.Kind!=0))
-                    .Append(("NRHookPoint",0f,extended?2f:1f,true))
-                    .Append(("NRFollowInputRes",0f,1f,true))
-                    .Append(("NRResolutionScale",extended ? .33f : .5f,1f,false));
-                var values=NrPreset.Parse(ImGui.GetClipboardText()??"",allowed);
+                var values=ReadNrValues(ImGui.GetClipboardText()??"");
                 if(values.Count==0)nrMessage="未找到 NR 配置";
                 else StageNrPreset(values,false);
             }catch(Exception){nrMessage="NR 配置无效，未导入";}
@@ -265,18 +281,9 @@ public sealed partial class Plugin
             else if(snapshot.Applied.Enabled==0)ImGui.TextColored(Subtle,"神经渲染已关闭");
         }
         if(snapshot.Running==0)return;
-        if(nrSettings.Count==0){
-            if(!bridge.Settings(nrSettings)){
-                ImGui.TextColored(Subtle,"等待读取 NR 参数，请确认独立库已更新");
-                return;
-            }
-            Write($"SodiumNR · 已读取 {nrSettings.Count} 项画质参数");
-            nrMessage="";
-            nrPasses=nrSettings.Find(x=>x.Key=="NRPasses");
-            for(int i=2;i<=4;i++)nrFollow[i]=nrSettings.Find(x=>x.Key==$"NRPass{i}FollowPass1");
-            // Keep the wire order intact. Only the presentation list groups model
-            // response and gain controls by their localized labels.
-            nrDisplay=nrSettings.OrderBy(x=>x.Model?x.Label.Order+1:0).ToArray();
+        if(!EnsureNrSettings(bridge)){
+            ImGui.TextColored(Subtle,"等待读取 NR 参数，请确认独立库已更新");
+            return;
         }
         DrawNrSharing();
         var modelLow=nrSettings.Find(x=>x.Key=="NRModelSliderMin");
