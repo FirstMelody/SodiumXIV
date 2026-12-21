@@ -45,6 +45,7 @@ internal sealed unsafe partial class FrameGeneration
     };
 
     private static string SupportMessage(int rc,uint code,bool cuda){
+        if(rc==-3123)return "NGX 补帧运行库冲突，请关闭帧生成覆盖后重启游戏";
         if(rc==-3118)return "Streamline 设备或运行库已改变，请重启游戏";
         var feature=rc==-3105?"Streamline Reflex":cuda?"CUDA XeFG":"DLSS FG";
         return $"{feature} 不可用 · {SupportFailure(code)}";
@@ -750,7 +751,7 @@ internal sealed unsafe partial class FrameGeneration
         string reason=$"{NvLabel} 未生成帧";
         if(!FallBackToFlip(reason))return false;
         DlssError=DlssXefg&&HasOptionalFg
-            ?reason+"，请重启游戏后选 DLSSG"
+            ?reason+"，请检查 NVIDIA App 帧生成覆盖"
             :reason+"，已保留 Flip";
         log(DlssError);
         return true;
@@ -997,7 +998,7 @@ internal sealed unsafe partial class FrameGeneration
                     -3101=>"其他组件已加载 Streamline，无法创建第二个输出会话",
                     -3102=>"Streamline 运行库加载失败",
                     -3103=>$"Streamline 初始化失败 0x{detail(engine):X}，重启游戏前请使用其他引擎",
-                    -3104 or -3105 or -3118=>RecordSupportFailure(rc),
+                    -3104 or -3105 or -3118 or -3123=>RecordSupportFailure(rc),
                     -3106=>$"Streamline 设备绑定失败 0x{detail(engine):X}，重启游戏前请使用其他引擎",
                     -3121=>$"DLSSG GPU 围栏等待超时（{detail(engine)} ms）",
                     -3120=>"Streamline 资源未安全释放，请切换其他引擎或重启游戏",
@@ -1035,7 +1036,7 @@ internal sealed unsafe partial class FrameGeneration
                 if(nvStarted!=0&&nvStartup!=null){
                     uint* ms=stackalloc uint[2];
                     int route=nvStartup(engine,ms);
-                    if(route>0)log($"Streamline · {(route==2?"复用设备":"首次绑定")} · 初始化 {ms[0]} ms · 绑定与交换链 {ms[1]} ms · 含后台等待 {now-nvStarted} ms");
+                    if(route>0)log($"Streamline · {((route&3)==2?"复用设备":"首次绑定")}{((route&4)!=0?" · XeFG 绑定 NGX 模型库":"")} · 初始化 {ms[0]} ms · 绑定与交换链 {ms[1]} ms · 含后台等待 {now-nvStarted} ms");
                     nvStarted=0;
                 }
                 if(PlainFrames)FlipNote("DX12 Flip 已开始提交原始帧");
@@ -1224,7 +1225,7 @@ internal sealed unsafe partial class FrameGeneration
             if(rc==-3122)Interlocked.Exchange(ref budgetFault,1);
             else if(rc==ColorChanged)pendingColorChange=true;
             else if(rc==-1001)return; // Owner poll handles bounded stall recovery.
-            else if(DlssActive&&(rc is -3104 or -3105 or -3118))ComboFail(RecordSupportFailure(rc));
+            else if(DlssActive&&(rc is -3104 or -3105 or -3118 or -3123))ComboFail(RecordSupportFailure(rc));
             else if(rc<0)ComboFail($"取帧失败 {rc}");
             else if(rc==0){
                 if(captureBusy)busySkips++;

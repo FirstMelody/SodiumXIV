@@ -152,7 +152,7 @@ struct Engine {
     UINT64 lastInputValue{};
     ID3D12Fence* lastInputFence{};
     bool quarantine{};
-    std::atomic<bool> nvReused{};
+    std::atomic<bool> nvReused{},nvModel{};
     std::atomic<bool> refreshCuda{};
     std::atomic<unsigned> nvPolicy{2},nvActual{2},nvLimit{};
     unsigned acceptedMax=2;
@@ -458,6 +458,7 @@ struct Engine {
             nvInitMs=UINT(GetTickCount64()-start);
             if(rc){error=detail;return rc;}
             if(stopping||nvCancelled())return -3119;
+            nvModel=detail==1;
             nvReused=b!=nullptr;
         }
 #endif

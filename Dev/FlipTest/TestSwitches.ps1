@@ -19,6 +19,7 @@ foreach($model in 'NVIDIA GeForce RTX 4090','NVIDIA GeForce RTX 5090','NVIDIA RT
 $support=$type.GetMethod('SupportMessage',$static)
 foreach($cuda in $true,$false){
     $label=if($cuda){'CUDA XeFG'}else{'DLSS FG'}
+    if($support.Invoke($null,@(-3123,[uint32]0,$cuda)) -notmatch 'NGX.*帧生成覆盖'){throw 'Missing NGX conflict diagnosis'}
     if($support.Invoke($null,@(-3118,[uint32]0,$cuda)) -notmatch '重启游戏'){throw 'Missing Streamline restart guidance'}
     $hint=$support.Invoke($null,@(-3104,[uint32]4,$cuda))
     if(!$hint.StartsWith($label) -or $hint -notmatch '硬件加速 GPU 计划.*HAGS.*重启电脑'){throw "Missing HAGS instructions: $hint"}
@@ -687,8 +688,8 @@ try{
     }
     if($type.GetMethod('FinishOutput',$flags).Invoke($empty,@($emptySaved)) -ne $false -or
        $pendingOutput.GetValue($empty) -or $emptySaved.PreferGeneration -or $emptySaved.DlssEngine.ToString() -ne 'XeSS' -or
-       $actualMode.GetValue($empty).ToString() -ne 'Flip' -or $type.GetProperty('DlssError',$flags).GetValue($empty) -notmatch '重启游戏后选 DLSSG'){
-        throw 'Failed to retain Flip, settings or restart advice on zero generation'
+       $actualMode.GetValue($empty).ToString() -ne 'Flip' -or $type.GetProperty('DlssError',$flags).GetValue($empty) -notmatch '请检查 NVIDIA App 帧生成覆盖'){
+        throw 'Failed to retain Flip, settings or override advice on zero generation'
     }
 }finally{
     $type.GetField('engine',$flags).SetValue($empty,[IntPtr]::Zero)

@@ -29,7 +29,7 @@ int openRuntime(const wchar_t* path,LUID adapter,UINT flags,UINT flow,ID3D12Devi
     auto& runtime=host();
     try{
         int result=runtime.open(path,adapter);
-        *detail=runtime.sdkResult;
+        *detail=result?runtime.sdkResult:(runtime.modelBound?1u:0u);
         if(!result)runtime.boundDevice.CopyTo(device);
         return result;
     }catch(...){return runtime.failure=-3102;}

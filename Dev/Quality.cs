@@ -145,12 +145,12 @@ public sealed partial class Plugin
     {
         if(checkedStartupEngine&&quality.StartupScaleApplied)return;
         var device=DeviceForPreset(gen);
-        // Also repair the automatic 0.17.15 choice after scale setup. Explicit
+        // Also repair the automatic 0.17.16 choice after scale setup. Explicit
         // output settings opt out of automatic routing in OutputSettings.Write.
         if(!checkedStartupEngine&&quality.UseAutomaticOutput&&device.Gpu==PresetGpu.Rtx50&&
-            (!quality.PreferStreamline||quality.DlssEngine!=DlssFgEngine.Dlss)){
+            (!quality.PreferStreamline||quality.DlssEngine!=DlssFgEngine.XeSS)){
             quality.PreferStreamline=true;
-            quality.DlssEngine=DlssFgEngine.Dlss;
+            quality.DlssEngine=DlssFgEngine.XeSS;
             if(quality.StartupScaleApplied)quality.Save();
         }
         checkedStartupEngine=true;

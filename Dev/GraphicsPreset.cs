@@ -12,8 +12,7 @@ internal readonly record struct PresetDevice(string Adapter,bool Rtx,bool Flip,i
         FrameGeneration.ModernGpu(Adapter)?PresetGpu.Rtx50:PresetGpu.OtherRtx;
     // Workstation RTX devices may have DLSS SR without a supported CUDA FG route.
     internal OutputMode RecommendedGeneration=>Gpu switch{
-        PresetGpu.Rtx20Or30 or PresetGpu.Rtx40=>OutputMode.CudaFlip,
-        PresetGpu.Rtx50=>OutputMode.DlssFlip,
+        PresetGpu.Rtx20Or30 or PresetGpu.Rtx40 or PresetGpu.Rtx50=>OutputMode.CudaFlip,
         PresetGpu.NonRtx=>OutputMode.IntelFlip,
         _=>OutputMode.Native
     };

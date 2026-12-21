@@ -1,6 +1,10 @@
 @echo off
 call "%~dp0..\NativeToolchain.cmd" || exit /b 1
 cd /d "%~dp0..\obj\FsrCheck"
+if /i "%~1"=="focus" if exist SodiumStreamlineHost.dll (
+    cl /nologo /EHsc /std:c++20 /MT /O2 /DNOMINMAX ..\..\DlssG\TestDiscovery.cpp /Fe:TestDiscovery.exe || exit /b 1
+    .\TestDiscovery.exe SodiumStreamlineHost.dll || exit /b 1
+)
 set opts=/nologo /O2 /MT /std:c++20 /EHsc /D_WINDOWS /DNOMINMAX /I"FFXIVRender-b75ffba246beb16d9c8d3abdb944d2c2fb92560f\external\fsr"
 pwsh.exe -NoProfile -File "%~dp0..\XeMfg\Prepare.ps1" || exit /b 1
 set opts=%opts% /DSODIUM_XEMFG /I"..\XeMfg\src" /I"..\XeSS\inc\xess_fg" /I"..\XeSS\inc\xell" /I"..\sl-probe\include"

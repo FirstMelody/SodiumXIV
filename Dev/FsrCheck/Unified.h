@@ -185,7 +185,7 @@ API int nvStartup(Engine* e,UINT* timings){
         return InterlockedCompareExchange(&e->nvOpening,2,0)==0?1:0;
     }
     timings[0]=e->nvInitMs;timings[1]=e->nvBindMs;
-    return e->nvReused?2:1;
+    return (e->nvReused?2:1)|(e->nvModel?4:0);
 }
 API int nvOptions(Engine* e,int multiplier,int target){
     if(!e||!e->useNv)return 2;

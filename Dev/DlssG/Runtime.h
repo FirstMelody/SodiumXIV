@@ -4,6 +4,7 @@
 #include <sl_reflex.h>
 #include <sl_pcl.h>
 #include "Backend.h"
+#include "NgxRuntime.h"
 #include "Retirement.h"
 #include <intrin.h>
 #include <cwchar>
@@ -186,6 +187,7 @@ inline bool Sm86CurrentXefg(HMODULE backend) {
 
 struct Runtime {
     HMODULE module{};
+    bool modelBound{};
     HMODULE sm86Runtime{};
     HMODULE sm86Backend{};
     PFun_slShutdown* shutdown{};
@@ -348,6 +350,7 @@ struct Runtime {
                     HMODULE loadedRuntime=GetModuleHandleW(L"nvngx_dlssg.dll");
                     wchar_t loadedBackendPath[MAX_PATH]{};
                     wchar_t loadedRuntimePath[MAX_PATH]{};
+                    if(loadedBackend&&!loadedRuntime)return -3118;
                     if(loadedBackend && loadedRuntime &&
                        GetModuleFileNameW(loadedBackend,loadedBackendPath,MAX_PATH) &&
                        GetModuleFileNameW(loadedRuntime,loadedRuntimePath,MAX_PATH) &&
@@ -381,7 +384,14 @@ struct Runtime {
                     goto sm86Ready;
                 }
                 if(!modernAdapter.load()&&!InstallNvArchSpoof())return -3115;
-                g_sm86Runtime=LoadLibraryExW(runtimePath.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
+                // NGX can prefer the NVIDIA model store over the plugin DLL.
+                // Resolve it before installing the process-wide XeFG backend.
+                LibraryRef core(nullptr,FreeLibrary),selected(nullptr,FreeLibrary);
+                if(modernAdapter.load()&&xefgRequested){
+                    if(int r=discovery::resolve(dir,luid,core,selected))return r;
+                }
+                modelBound=bool(selected);
+                g_sm86Runtime=selected?selected.release():LoadLibraryExW(runtimePath.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
                 if(!g_sm86Runtime)return -3112;
                 SetDllDirectoryW(backendDir.c_str());
                 g_sm86Backend=LoadLibraryExW(backendPath.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -415,6 +425,8 @@ struct Runtime {
                 *(uint32_t*)(inst+0x40)=8;
                 *(uint32_t*)(inst+0x44)=8;
                 *(uint32_t*)(inst+0x48)=3;
+                // Backend callbacks and their NGX target share process lifetime.
+                core.release();
                 if(install(inst)!=0)return -3113;
                 memset(info,0,sizeof(info));
                 *(uint32_t*)(info+0)=0x48;
@@ -449,8 +461,8 @@ struct Runtime {
         prefs.flags = F::eUseManualHooking | F::eUseDXGIFactoryProxy |
             F::eUseFrameBasedResourceTagging | F::eDisableCLStateTracking;
         prefs.engine = sl::EngineType::eCustom;
-        prefs.engineVersion = "SodiumXIV-dev";
-        prefs.projectId = "48e01768-e44b-4194-978f-4ff90ab124ef";
+        prefs.engineVersion = discovery::engine;
+        prefs.projectId = discovery::project;
         prefs.renderAPI = sl::RenderAPI::eD3D12;
         auto result=init(prefs,sl::kSDKVersion);
         if(result!=sl::Result::eOk){sdkResult=unsigned(result);return failure=-3103;}

@@ -61,8 +61,8 @@ $gpuCases=@(
     @('GeForce RTX 3070 Laptop GPU','K','CudaFlip'),
     @('NVIDIA GeForce RTX 4070 Ti SUPER','M','CudaFlip'),
     @('NVIDIA GeForce RTX 4090 Laptop GPU','M','CudaFlip'),
-    @('GeForce RTX 5060 Ti','M','DlssFlip'),
-    @('NVIDIA GeForce RTX 5090 D V2','M','DlssFlip'),
+    @('GeForce RTX 5060 Ti','M','CudaFlip'),
+    @('NVIDIA GeForce RTX 5090 D V2','M','CudaFlip'),
     @('AMD Radeon RX 7800 XT','Game','IntelFlip'),
     @('Intel Arc B580','Game','IntelFlip'),
     @('NVIDIA GeForce GTX 1660 SUPER','Game','IntelFlip')
