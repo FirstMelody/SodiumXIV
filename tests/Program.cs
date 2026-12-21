@@ -106,6 +106,39 @@ static void Check(bool ok,string reason)
     Console.WriteLine("PASS GPose DLSS selection, entry, exit, fallback and manual changes");
 }
 {
+    // #14, 23:05:43. The game selected Quality 7 ms before the framework
+    // noticed entry, then again 1 and 222 ms later. No GPose involved.
+    var policy=new PoseDlss();
+    (byte,byte) lobby=(2,0),game=(2,1);
+    (uint,uint) screen=(2560,1440);
+    policy.Selected(1,3,2,true,993,screen);
+    Check(!policy.Rebuild(1000,false,true,3,lobby,game,screen),"#14 login transition");
+    policy.Selected(1,3,2,true,1001,screen);
+    policy.Selected(1,3,2,true,1222,screen);
+    Check(!policy.Rebuild(1535,false,true,3,game,game,screen)&&policy.ReusedOnEntry,"#14 redundant Quality resize");
+    Check(!policy.Rebuild(1600,false,true,3,game,game,screen)&&!policy.ReusedOnEntry,"#14 reuse only once");
+    // The other five entries used native DLAA. The selector can have stayed
+    // unchanged for minutes. Do not extend that exception to scaled presets.
+    foreach(var (native,full,success,same,reuse) in new[]{
+        (true,true,true,true,true),(true,false,true,true,false),(false,true,true,true,false),
+        (true,true,false,true,false),(true,true,true,false,false)}){
+        var dlaa=new PoseDlss();
+        dlaa.Selected(0,1,5,success,0,screen,full);
+        Check(!dlaa.Rebuild(120000,false,true,1,lobby,game,screen,native),"#14 DLAA wait");
+        Check(dlaa.Rebuild(120501,false,true,1,game,game,same?screen:(3840u,2160u),native)!=reuse&&
+              dlaa.ReusedOnEntry==reuse,"#14 DLAA must be native, successful and unchanged");
+    }
+    foreach(var (dynamicFlag,ngx,ok,at) in new[]{(0,2,true,5001),(1,5,true,5001),(1,2,false,5001),(1,2,true,1000)}){
+        var mismatch=new PoseDlss();
+        mismatch.Selected(1,3,2,true,4990,screen);
+        mismatch.Rebuild(5000,false,true,3,lobby,game,screen);
+        mismatch.Selected((byte)dynamicFlag,3,ngx,ok,at,screen);
+        Check(mismatch.Rebuild(5500,false,true,3,game,game,screen)&&
+              !mismatch.Rebuild(5600,false,true,3,game,game,screen),"#14 one fallback on stale or invalid selection");
+    }
+    Console.WriteLine("PASS #14 DLAA and Quality login, failed selection, resize and stale mode fallback");
+}
+{
     var idle=new NrIdleRelease();
     Check(idle.Update(false,false,100)&&idle.Due==5100,"NR idle deadline");
     Check(idle.Update(false,false,800)&&idle.Due==5100,"NR timer cannot drift");

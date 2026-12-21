@@ -310,14 +310,12 @@ internal sealed unsafe class DlssController : IDisposable
 
         try
         {
-            if(rebuild!=null){
-                var display=displaySize!=null?displaySize:(uint*)(dlss+DlssDisplay);
-                rebuild.Selected(result!=0,dlss,*(uint*)(dlss+DlssOptimal),*(uint*)(dlss+DlssOptimal+4),
-                    display[0],display[1],*(int*)(dlss+DlssPerfQuality));
-            }
-            poseDlss.Selected(dynamicBefore,requestedMode,*(int*)(dlss+DlssPerfQuality),
-                active&&result!=0&&*(uint*)(dlss+DlssOptimal)!=0&&*(uint*)(dlss+DlssOptimal+4)!=0,
-                Environment.TickCount64);
+            var display=displaySize!=null?displaySize:(uint*)(dlss+DlssDisplay);
+            uint w=*(uint*)(dlss+DlssOptimal),h=*(uint*)(dlss+DlssOptimal+4);
+            int ngx=*(int*)(dlss+DlssPerfQuality);
+            rebuild?.Selected(result!=0,dlss,w,h,display[0],display[1],ngx);
+            poseDlss.Selected(dynamicBefore,requestedMode,ngx,active&&result!=0&&w!=0&&h!=0,
+                Environment.TickCount64,(display[0],display[1]),w==display[0]&&h==display[1]);
             var line = $"SelectMode -> {(result != 0 ? "ok" : "FAILED")} | display={Dim(displaySize)} cfgMode {modeBefore}->{(cfg != null ? cfg[CfgDlssMode] : 0)} " +
                        $"| NGX mode={PerfQualityName(*(int*)(dlss + DlssPerfQuality))} optimal={Dim((uint*)(dlss + DlssOptimal))} " +
                        $"min={Dim((uint*)(dlss + DlssMin))} max={Dim((uint*)(dlss + DlssMax))} useRezoScale={*(byte*)(dlss + DlssUseRezoScale)} " +
@@ -556,9 +554,13 @@ internal sealed unsafe class DlssController : IDisposable
             {
                 this.log.Info($"game state changed: upscaleType {this.lastWatch.Value.Item1}->{watch.Item1}, dynActive {this.lastWatch.Value.Item2}->{watch.Item2}");
             }
+            var dev=Device.Instance();
             if(poseDlss.Rebuild(Environment.TickCount64,gpose,
-                config.Enabled&&config.Mode!=DlssMode.GameDefault,EffectiveModeCode(),lastWatch,watch))
+                config.Enabled&&config.Mode!=DlssMode.GameDefault,EffectiveModeCode(),lastWatch,watch,
+                dev==null?default:(dev->Width,dev->Height),config.Mode==DlssMode.Dlaa))
                 ApplyNow("game state changed (lobby/zone or upscaler switch)");
+            else if(poseDlss.ReusedOnEntry)
+                log.Info("DLSS 已匹配当前画面，跳过重复入场重建");
 
             this.lastWatch = watch;
         }
