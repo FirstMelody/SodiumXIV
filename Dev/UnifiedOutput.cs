@@ -243,6 +243,12 @@ internal sealed unsafe partial class FrameGeneration
     internal volatile bool DlssXefg;
     private delegate* unmanaged<int,void> dlssgEngine;
     private Task<string>? dlssCheck;
+    private Task<NvidiaFrameProfile>? profileCheck;
+    internal NvidiaFrameProfile? FrameProfile=>profileCheck is {IsCompletedSuccessfully:true} task?task.Result:null;
+    private void CheckFrameProfile(){
+        if(profileCheck is {IsCompleted:false})return;
+        profileCheck=Task.Run(static ()=>NvidiaFrameProfile.Read(Environment.ProcessPath));
+    }
     // Production binaries from the pinned Streamline 2.14.16 archive only.
     private const string OfficialNvngxHash="8D59D49B36410DD6B62FEF2503A5871D347415BD85D943FA0848563A95DD50C7";
     private const string Sm86NvngxHash="CADEE1AA6DB3907BABDC3285DA2AEBC4553D92B89C38BA3EAE8ABD8BBA1BEA72";
@@ -342,6 +348,7 @@ internal sealed unsafe partial class FrameGeneration
     private delegate* unmanaged<nint,uint*,int> nvStartup;
     private long nvStarted;
     private void CheckDlss(OutputMode mode){
+        CheckFrameProfile();
         hostWaitingSince=0;
         DlssError="";checkingMode=mode;
         bool xefg=mode==OutputMode.CudaFlip;

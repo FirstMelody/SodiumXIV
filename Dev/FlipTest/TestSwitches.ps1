@@ -16,6 +16,26 @@ foreach($model in 'NVIDIA GeForce RTX 4090','NVIDIA GeForce RTX 5090','NVIDIA RT
     if($route.Invoke($null,@($model))){throw "Wrong SM86 route $model"}
 }
 'PASS: native and compatibility runtime isolation'
+$profileType=$asm.GetType('FramePerfect.NvidiaFrameProfile',$true)
+$decode=$profileType.GetMethod('Decode',$static)
+$warn=$profileType.GetMethod('Warning',[Reflection.BindingFlags]'NonPublic,Instance')
+foreach($raw in 0,1,2,3,15,16,[uint32]::MaxValue){
+    $profile=$decode.Invoke($null,@([uint32]$raw,[uint32]0,$false))
+    $expected=if($raw -ge 1 -and $raw -le 15){1+$raw}else{0}
+    if($profile.Multiplier -ne $expected -or $profile.Detail -notmatch '游戏'){throw "Wrong NVIDIA count $raw"}
+    foreach($target in 0,2,3,4){
+        $message=$warn.Invoke($profile,@($target))
+        if($expected -and $expected -ne $target){
+            if($message -notmatch "×$expected"){throw "Missing NVIDIA warning $raw -> $target"}
+        }elseif($message){throw "Unexpected NVIDIA warning $raw -> $target"}
+    }
+}
+foreach($globalOnly in $true,$false){
+    $location=if($globalOnly){0}else{1}
+    if($decode.Invoke($null,@([uint32]1,[uint32]$location,$globalOnly)).Detail -notmatch '全局'){throw 'Lost global NVIDIA profile'}
+}
+if($profileType.GetMethod('Read',$static).Invoke($null,@('')).Multiplier){throw 'Missing executable inferred a driver override'}
+'PASS: read-only NVIDIA app/global frame count, adaptive and fixed conflicts, unknown settings'
 $support=$type.GetMethod('SupportMessage',$static)
 foreach($cuda in $true,$false){
     $label=if($cuda){'CUDA XeFG'}else{'DLSS FG'}

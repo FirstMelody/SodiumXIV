@@ -292,6 +292,7 @@ internal sealed unsafe partial class FrameGeneration
         if(OutputSettings.IsStreamline(mode)){
             test=false;
             if(!CanReuseNv(mode))CheckDlss(mode);
+            else CheckFrameProfile();
         }
         pendingMode=mode;
         pendingTrial=test;

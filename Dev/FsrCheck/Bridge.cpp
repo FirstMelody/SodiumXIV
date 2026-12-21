@@ -261,6 +261,8 @@ struct Engine {
     HANDLE recorded{};
 #ifdef FPCN_SMOKE_TEST
     std::atomic<bool> stallRecording{};
+    std::atomic<bool> alignPacing{};
+    std::atomic<unsigned> pacingWakes{};
 #endif
     std::atomic<bool> stopping{},initialized{},busy{};
     std::atomic<int> fault{};
@@ -1850,7 +1852,22 @@ struct Engine {
         if(SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))
         {
             HANDLE events[]={wake,timer};
-            WaitForMultipleObjects(2,events,FALSE,12);
+#ifdef FPCN_SMOKE_TEST
+            // Line up the next submission with this wait. If both handles
+            // are signalled, the auto-reset wake wins over the timer.
+            if(alignPacing&&pacingWakes<8){
+                auto until=GetTickCount64()+40;
+                while(!busy&&!stopping&&GetTickCount64()<until)Sleep(1);
+            }
+#endif
+            if(WaitForMultipleObjects(2,events,FALSE,12)==WAIT_OBJECT_0){
+                // Pacing borrowed the worker's auto-reset event. Return the
+                // notification so run() cannot sleep past a queued frame or HUD.
+                SetEvent(wake);
+#ifdef FPCN_SMOKE_TEST
+                if(alignPacing)++pacingWakes;
+#endif
+            }
         }
     }
     void run(ID3D11Device* dev,const wchar_t* path,UINT width,UINT height){

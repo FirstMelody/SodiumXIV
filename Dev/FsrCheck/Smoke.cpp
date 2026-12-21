@@ -104,18 +104,26 @@ int main(int argc,char** argv){
     if(e->workerId==GetCurrentThreadId())return 6;
     // Repeat without staging Map, which would otherwise force a submission.
     int generated=0;float black[4]{};
+    e->alignPacing=!rgb10&&!ultrawide&&!testLegacyDevice;
     for(int i=0;i<50;i++){
         ctx->ClearRenderTargetView(color.Get(),black);
         auto status=capture(&e,path,z.Get(),v.Get(),W,H,0,0,W,H,i==0||i==25);
         if(status<0)return 8;
         if(!status&&saveScene(e,sc.Get())!=1)return 13;
         int rc=e->present(sc.Get(),true);
-        if(rc<0)return 9;
+        if(rc<0){
+            printf("submission failed %d after %u pacing wakes\n",rc,e->pacingWakes.load());
+            return 9;
+        }
         if(rc==2)generated++;
         CHECK(sc->Present(0,0));
         Sleep(12);
     }
     printf("asynchronous pairs %d/46\n",generated);
+    if(e->alignPacing){
+        printf("#17 submissions waking the pacing timer: %u\n",e->pacingWakes.load());
+        if(!e->pacingWakes)return 35;
+    }
     if(!e->wait(e->frame*2))return 10;
     if(!rgb10&&!ultrawide){
         // A stalled recorder must not leave the game GPU waiting on a

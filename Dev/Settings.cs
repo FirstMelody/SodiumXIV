@@ -286,6 +286,7 @@ public sealed partial class Plugin
                     Row("补帧倍率");
                     int index=draft.Multiplier switch{2=>0,3=>1,4=>2,_=>3};
                     if(Segments("fgmult",["×2","×3","×4","自适应"],ref index))draft.Multiplier=index==3?0:index+2;
+                    if(gen.FrameProfile?.Warning(draft.Multiplier) is string warning)ImGui.TextWrapped(warning);
                 }
             }
             else ImGui.TextUnformatted("FSR FG ×2");

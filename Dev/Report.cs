@@ -146,6 +146,7 @@ public sealed partial class Plugin
             .AppendLine($"XeSS · 模式 {xe.Mode} · 比例 {xeScale} · CAS {xe.Sharpness:P0} · {xeInput}")
             .AppendLine($"NR 工作尺寸 {snapshot.WorkW}×{snapshot.WorkH} · 目标 {snapshot.TargetW}×{snapshot.TargetH} · 交付 {snapshot.Delivered} · 跳过 {snapshot.Skipped} · 模型 {snapshot.ModelUs} us")
             .AppendLine($"{qualityInfo} · {fg?.DlssError} · {fg?.LatencyStats} · {pacing?.ReflexState}")
+            .AppendLine($"NVIDIA DLSS FG 倍率配置 · {fg?.FrameProfile?.Detail??"未检测"} · 插件设置 {quality.FgMultiplier}（0 为自适应）")
             .AppendLine($"{fg?.ComboHud} · {fg?.Rate} · {fg?.UiStatusText}")
             .AppendLine($"后台原帧限制 {quality.LimitBackground} · 上限 {quality.BackgroundLimit} FPS · 当前后台限速 {fg?.Limiter.Background} · 服务器信息栏 {quality.ShowDtr}")
             .AppendLine($"原帧上限 {fg?.Limiter.Current:F1} · 队列保护 {fg?.QueueCap:F1} · GPU 保护 {fg?.GpuCap:F1} · 提交倍率估计 {fg?.Limiter.SubmissionRatio:F2}")
