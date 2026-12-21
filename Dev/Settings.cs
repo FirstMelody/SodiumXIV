@@ -193,11 +193,7 @@ public sealed partial class Plugin
         Row(label);
         ImGui.SetNextItemWidth(Math.Max(Em*2,Space-Em*5.35f));
         ImGui.SliderInt("##"+label,ref value,min,max,"",ImGuiSliderFlags.AlwaysClamp);
-        if(ImGui.IsItemHovered())ImGui.SetTooltip(label switch{
-            "目标提交帧率"=>"按实测提交倍率调整原始帧上限。Ctrl + 点击输入数值。",
-            "后台上限"=>"仅限制游戏在后台时的原始帧率。切回游戏时恢复前台设置。",
-            _=>"仅限制前台游戏的原始帧。与帧率策略同时使用时取较低值。"
-        });
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("Ctrl + 点击可手动输入");
         ImGui.SameLine(0,Em*.5f);
         ImGui.TextUnformatted($"{value} FPS");
         value=Math.Clamp(value,min,max);
@@ -221,23 +217,23 @@ public sealed partial class Plugin
             if(ImGui.IsItemHovered())ImGui.SetTooltip(gen.ColorReport);
             if(gen.ScRgb&&gen.ActiveMode==OutputMode.FsrFlip&&
                gen.LastRequest is OutputMode.IntelFlip or OutputMode.CudaFlip or OutputMode.DlssFlip)
-                ImGui.TextWrapped("当前引擎不支持 scRGB，本次使用 FSR FG。要用原引擎，请将 RenoDX 输出改为 HDR10 后重启游戏。");
+                ImGui.TextWrapped("当前引擎不支持 scRGB，已回退 FSR FG（改用 HDR10 可恢复）");
         }
         if(gen.SawRgb10||draft.Rgb10!=0){
             Row("10 位输入");
             Segments("rgb10",["自动","SDR","HDR10"],ref draft.Rgb10,hints:[
-                "优先读取 RenoDX 等写入的交换链色彩空间，缺少标记时按游戏所在显示器的 Windows HDR 状态判断。仅影响 RGB10A2 输入。",
-                "用于 10 位 SDR 画面，例如 Windows HDR 已开，但游戏没有输出 PQ。",
-                "用于 RenoDX 等输出的 PQ / BT.2020 画面。此选项不会将 SDR 转成 HDR。"]);
+                "自动识别色彩空间",
+                "强制 10 位 SDR",
+                "强制 HDR10 (PQ)"]);
         }
         if(gen.ExclusiveOutput)ImGui.TextWrapped("独占全屏仅支持 FSR FG");
         if(cleanWindow.NeedsUpdate)ImGui.TextColored(Warn,CleanWindowCompat.Warning);
         bool compatibility=!draft.Flip;
         if(Switch("FSR FG 兼容模式",ref compatibility))
             draft=draft.WithFsrCompatibility(compatibility);
-        if(ImGui.IsItemHovered())ImGui.SetTooltip("在游戏原窗口内补帧，适合需要游戏滤镜或窗口捕获的场景。关闭后恢复常驻 Flip 和之前的补帧引擎。");
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("在游戏原窗口内补帧（适合滤镜/录屏），仅支持 FSR FG ×2");
         if(compatibility)
-            ImGui.TextWrapped("游戏原窗口 · 仅支持 FSR FG ×2 · 保留超分设置");
+            ImGui.TextWrapped("原窗口 · 仅 FSR FG ×2");
         Switch("补帧",ref draft.Generation);
         if(gen.WaitingForVram)ImGui.TextColored(Warn,"显存不足 · 正在重试释放 Streamline");
         else if(gen.BudgetBlocked)ImGui.TextColored(Warn,"显存保护中 · 暂停补帧");
@@ -292,9 +288,9 @@ public sealed partial class Plugin
             Row("帧调度");
             int cadence=(int)draft.Cadence;
             if(Segments("cadence",["低延迟","均衡","流畅优先"],ref cadence,hints:[
-                "跳过额外的平滑等待，优先响应操作。帧间隔可能波动。",
-                "根据帧耗时缩短等待，兼顾操作响应与画面平稳。",
-                "适当延后过早到达的帧，减少提交间隔波动。可能增加延迟。"]))
+                "优先低延迟",
+                "兼顾延迟与平稳",
+                "优先平稳，延迟略高"]))
                 draft.Cadence=(FrameCadence)cadence;
             Row("帧率策略");
             int strategy=draft.Adaptive?1:draft.FollowRefresh?2:0;
@@ -313,26 +309,23 @@ public sealed partial class Plugin
             }else if(draft.FollowRefresh){
                 Row("目标刷新率");
                 ImGui.TextColored(Subtle,$"{draft.Target} Hz");
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("按刷新率和实测倍率限制原始帧。例如 144 Hz、×4 时约为 36 FPS。");
             }
             bool fsrFlip=draft.Flip&&!draft.Streamline&&!draft.Intel;
             if(draft.Flip){
                 Switch("GPU 过载保护",ref draft.BalanceQueue);
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("队列忙时限速，持续过载时暂停补帧，负载回落后自动恢复。");
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("满载时自动限速或暂停补帧");
                 if(draft.BalanceQueue&&gen.Rtx)Switch("允许降低 NR 推理分辨率",ref draft.AllowNrRelief);
-                if(draft.BalanceQueue&&gen.Rtx&&!quality.LockResolution){
+                if(draft.BalanceQueue&&gen.Rtx&&!quality.LockResolution)
                     Switch("允许降低 DLSS 动态分辨率",ref draft.AllowDynamicRelief);
-                    if(ImGui.IsItemHovered())ImGui.SetTooltip("在游戏动态范围内降低一次，后续由游戏调节。");
-                }
             }
             if(fsrFlip){
                 Row("UI 处理");
                 int method=draft.FsrUi;
                 if(Segments("fsrui",["自动","AMD 双输入","独立合成","完整插值"],ref method,hints:[
-                    "默认用 AMD 双输入。启用 ReShade 分层或指定识别方式时用独立合成。",
-                    "实验功能。提交完整画面和无 UI 底图，由 AMD 识别界面，缺少底图时使用完整画面。",
-                    "只插值场景，再叠加单独的 UI 图层。",
-                    "仅插值最终画面。关闭 UI 分离，文字或图标可能扭曲。"])){
+                    "自动选择",
+                    "由 AMD 识别界面",
+                    "仅插值场景，再叠加 UI",
+                    "直接插值整帧（UI 可能扭曲）"])){
                     draft.FsrUi=method;
                 }
             }else if(!draft.Flip||!draft.Streamline)Switch("分离游戏 UI",ref draft.Protect);
@@ -340,19 +333,18 @@ public sealed partial class Plugin
                 Row("UI 识别");
                 int detect=draft.UiDetect;
                 if(Segments("uidetect",["自动","兼容模式","原方式"],ref detect,hints:[
-                    "加载 AcrylicXIV 且已接入 ReShade 时自动使用兼容模式。其他情况下检测到画面异常会暂时停用补帧。",
-                    "优先使用 ReShade 绘制事件。",
-                    "仅比较画面差异，不重放 UI 绘制，也不采样覆盖率。"]))
+                    "自动选择",
+                    "使用 ReShade 事件",
+                    "仅对比画面差异"]))
                     draft.UiDetect=detect;
             }
             if(draft.Flip&&draft.Streamline&&draft.Cuda){
                 bool smooth=draft.SmoothNameplates!=false;
                 if(Switch("铭牌平滑",ref smooth))draft.SmoothNameplates=smooth;
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("平滑移动中的铭牌，支持 SDR 和 HDR10。交叉、遮挡或字形变化时保留原有 UI。");
             }
             if(draft.Flip){
                 Switch("补帧降速时停用",ref draft.StopSlow);
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("提交帧率连续 2 秒低于输入时停用。");
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("补帧后更卡时自动停用");
             }
         }
         Section("帧率限制");
@@ -370,7 +362,6 @@ public sealed partial class Plugin
             FpsSlider("手动上限",ref draft.Original,30,360);
         }
         Switch("限制后台原始帧率",ref draft.LimitBackground);
-        if(ImGui.IsItemHovered())ImGui.SetTooltip("后台限帧独立生效，无需开启补帧。");
         if(draft.LimitBackground)FpsSlider("后台上限",ref draft.BackgroundLimit,
             OriginalFrameLimiter.MinBackground,OriginalFrameLimiter.MaxBackground);
         outputDraft=draft==current?null:draft;
@@ -425,8 +416,6 @@ public sealed partial class Plugin
                     quality.Save();
                     outputDraft=null;
                 }
-                ImGui.SameLine();
-                ImGui.TextColored(Subtle,"仅修改后台限帧");
                 return;
             }
         }

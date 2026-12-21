@@ -117,7 +117,7 @@ public sealed partial class Plugin : IDalamudPlugin
             if(dlss?.HooksOk==true)ResumeNrRoute(nrHandoff);
             Refresh();
             mainCommand=commands.AddHandler("/sodium",new CommandInfo(HandleCommand){
-                HelpMessage="打开设置。preset [名称] 打开预设或应用指定方案，compat 启用原窗口 FSR FG ×2，compat off 恢复常驻 Flip，xefg 切换 XeFG（RTX 使用 CUDA），on 开启补帧，off 停止补帧并保留当前输出窗口，combo 切换补帧，flip 仅输出原始帧，fg 切换 FSR 补帧，dlssg 开启 DLSS FG，dlssgxefg 开启 CUDA XeFG，hud 性能浮窗，dtr 服务器信息栏，lw 光照兼容，report 导出诊断包。"
+                HelpMessage="打开设置（常用：preset / on / off / compat / hud / dtr / lw / report）"
             });
             legacyCommand=commands.AddHandler("/fpcn",new CommandInfo(HandleCommand){ShowInHelp=false});
             InitOutputRateFont();
@@ -286,7 +286,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 outputDraft=null;
                 RequestOutput(gen,OutputSettings.Read(quality,keep?OutputMode.Flip:OutputMode.Native));
             }
-            if(ImGui.IsItemHovered())ImGui.SetTooltip("关闭会停止补帧并恢复游戏原窗口输出，重载后保留选择。需要在原窗口补帧时，请在补帧页开启「FSR FG 兼容模式」。");
+            if(ImGui.IsItemHovered())ImGui.SetTooltip("关闭后恢复游戏原窗口输出");
             ImGui.SameLine();
             ImGui.TextColored(Subtle,gen.Changing?"正在切换":gen.ExclusiveOutput?"独占全屏暂停":
                 gen.Paused?"后台暂停":gen.Combined||gen.Flip?"已启用":keep?"等待启动":"已关闭");
@@ -299,7 +299,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 }
             }
         }
-        if(fg?.Combined==true||fg?.Flip==true)ImGui.TextWrapped("关闭上方「常驻 Flip」后可采样游戏主交换链。");
+        if(fg?.Combined==true||fg?.Flip==true)ImGui.TextWrapped("关闭「常驻 Flip」后可采样");
         else if(!presentation.Busy&&ImGui.Button("PresentMon 采样 12 秒"))presentation.Start(Environment.ProcessId,0);
         if(fg?.Enabled!=true&&fg?.Flip!=true&&fg?.Combined!=true&&!presentation.Busy){
             ImGui.SameLine();
@@ -331,7 +331,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private bool offerRuntimes,checkedLibraries,librariesScanned,promptChecked,offerDlss,offerLight,wantLight;
     private int promptFamily;
     private bool wantDlss,wantFsr,wantIntel,wantXeFg,offerStreamline,wantStreamline,promptCuda;
-    private const string ThirdPartyWarning="第三方 NVAPI 适配 · 需要 NVIDIA R580 或更新驱动 · 仅建议离线使用";
+    private const string ThirdPartyWarning="第三方兼容包 · 需 R580+ 驱动";
     private void DrawRuntimePrompt(RuntimeManager manager){
         ImGui.SetNextWindowSize(new System.Numerics.Vector2(30*Em,0),ImGuiCond.Always);
         bool open=true;
@@ -342,10 +342,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 ImGui.TextWrapped($"当前显卡 · {fg!.AdapterName}");
                 if(offerDlss){
                     Switch($"可选更新 DLSS · {original} → {DllUpdater.Compatible}（约 56 MB）",ref wantDlss);
-                    if(wantDlss){
-                        ImGui.TextWrapped("将备份并覆盖游戏目录中的 nvngx_dlss.dll。");
-                        ImGui.TextColored(Warn,"安装后请完全退出并重启游戏。");
-                    }
+                    if(wantDlss)ImGui.TextColored(Warn,"覆盖游戏目录 DLSS，需重启游戏");
                 }
                 var amd=manager.Fsr;
                 var intel=manager.XeSr;
@@ -357,7 +354,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 if(offerStreamline){
                     Switch(promptCuda?sl.CudaDescription:sl.Description,ref wantStreamline);
                     if(sl.Compatible)ImGui.TextWrapped(ThirdPartyWarning);
-                    if(wantStreamline)ImGui.TextWrapped("安装后需重启游戏");
+                    if(wantStreamline)ImGui.TextWrapped("需重启游戏");
                 }
                 if(offerNr){
                     var variant=NrInstaller.Select(fg.AdapterName);
@@ -408,21 +405,12 @@ public sealed partial class Plugin : IDalamudPlugin
     private void DrawLibrary()
     {
         Section("运行库");
-        if(fg is {AdapterReady:true} adapter){
-            ImGui.TextWrapped(DeviceForPreset(adapter).RecommendedGeneration switch{
-                OutputMode.CudaFlip=>"本机预设推荐 DLSS + CUDA XeFG。安装 XeFG 兼容包会一并补齐所需的 DLSSG 组件。",
-                OutputMode.DlssFlip=>"本机预设推荐 DLSS + DLSSG，选择 NVIDIA Streamline 官方包。",
-                OutputMode.IntelFlip=>"本机预设推荐 XeSS + XeFG。补帧需安装 XeFG 和 XeLL。",
-                _=>"本机预设推荐 DLSS 超分，保留原帧。"
-            });
-        }
-        if(changed)ImGui.TextColored(Warn,"DLSS 已更换，请完全退出并重启游戏。");
+        if(changed)ImGui.TextColored(Warn,"DLSS 已更换，需重启游戏");
         var manager=fg?.Runtimes;
         if(!busy&&!cache.Busy&&catalogCheck==null&&manager?.Fsr.Busy!=true&&manager?.Intel.Busy!=true&&manager?.XeSr.Busy!=true){
             if(!checkedLibraries&&!offerRuntimes){checkedLibraries=true;CheckLibraries(false);}
             if(Primary("检查全部"))CheckLibraries();
         }else ImGui.TextColored(Subtle,"正在处理运行库…");
-        ImGui.TextColored(Subtle,"运行库版本清单缓存 6 小时");
         if(fg is {AdapterReady:true,Rtx:true}){
             Row("DLSS");
             ImGui.TextUnformatted(original==""?"未安装":original);
@@ -448,8 +436,8 @@ public sealed partial class Plugin : IDalamudPlugin
             if(!nrInstalling){
                 var nrState=CheckNrFiles().State;
                 if(nrState is NrInstaller.State.NativeUpgrade or NrInstaller.State.Update)
-                    ImGui.TextColored(Subtle,"DLSS NR 有可用更新，请展开下方选项。");
-                else if(nrState==NrInstaller.State.Repair)ImGui.TextColored(Warn,"DLSS NR 需要修复，请展开下方选项。");
+                    ImGui.TextColored(Subtle,"DLSS NR 有可用更新");
+                else if(nrState==NrInstaller.State.Repair)ImGui.TextColored(Warn,"DLSS NR 需要修复");
             }
             if(expandNr){ImGui.SetNextItemOpen(true);expandNr=false;}
             var nr=CheckNrFiles();
@@ -501,19 +489,18 @@ public sealed partial class Plugin : IDalamudPlugin
             if(!bundle.Installed){
                 ImGui.TextWrapped(bundle.Description);
                 if(!bundle.Busy&&ImGui.Button("下载并安装兼容版"))bundle.InstallCompatible();
-                if(bundle.Status.StartsWith("失败"))ImGui.TextWrapped("兼容版直接从厂商仓库下载，可稍后重试。");
                 return;
             }
             if(ImGui.TreeNode("管理 "+labels[0])){
                 try{
                     if(bundle.Busy)return;
                     if(bundle.Pending!=""){
-                        ImGui.TextWrapped("已选择 "+Path.GetFileName(bundle.Pending)+"，重启游戏后生效。");
+                        ImGui.TextWrapped("已选择 "+Path.GetFileName(bundle.Pending)+"（重启生效）");
                         if(ImGui.Button("取消切换"))bundle.Select(bundle.Current);
                         return;
                     }
                     if(bundle.Available){
-                        ImGui.TextWrapped("新版未验证 · 需重启游戏");
+                        ImGui.TextWrapped("需重启游戏");
                         if(ImGui.Button("下载并安装新版"))bundle.Install();
                     }
                     if(bundle.Current!=bundle.Default){
@@ -563,7 +550,7 @@ public sealed partial class Plugin : IDalamudPlugin
         if(message.Length>0)ImGui.TextWrapped(message);
         if(error.Length>0)ImGui.TextWrapped(error);
         if(log.Failure is {} failure)ImGui.TextWrapped("日志写入失败 · "+failure);
-        ImGui.TextColored(changed?Warn:Subtle,changed?"文件已更换，请重启游戏。":"安装或恢复将改写游戏 DLL，重启后生效。");
+        ImGui.TextColored(changed?Warn:Subtle,changed?"文件已更换，需重启游戏":"修改后需重启游戏");
 
     }
     private void DrawRuntimeStatus()
@@ -574,7 +561,6 @@ public sealed partial class Plugin : IDalamudPlugin
         else
         {
             ImGui.TextColored(Subtle,fg.AdapterName+"  ·  "+gpuText);
-            if(ImGui.IsItemHovered())ImGui.SetTooltip("游戏进程在渲染显卡上最忙的 3D 或计算引擎。持续高占用且连续两秒总提交帧率不高于原始输入的 1.5 倍时才提示。");
             if(gpuHint.Length>0)ImGui.TextColored(Warn,gpuHint);
             Row("超分与延迟");
             ImGui.TextUnformatted(hudScale+"   ·   "+hudReflex);

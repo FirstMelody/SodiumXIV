@@ -12,11 +12,11 @@ CUDA XeFG 在首次启动和切换引擎时均启用 `UseHudless=1`。兼容后�
 
 从 0.14.1 起，首次启动或从旧版升级时会按显卡检查插件配置目录，缺件时提示下载。也可以进入「运行库」点击「检查全部」后补装。安装只写入缺失或校验失败的组件，旧文件保留为 .bak。安装完成后请完全重启游戏。
 
-RTX 40 的 DLSS FG 和 CUDA XeFG 均使用 Compatibility/DLSSG 下的第三方兼容包。×2、×3、×4 和自适应共用同一后端，切换倍率不用重启，不回退到官方包。RTX 50 的 DLSS FG 使用官方包，CUDA XeFG 使用第三方兼容包，切换运行库需重启。实际倍率受运行库报告的能力限制。第三方上游仅建议离线使用，尚未在 RTX 40/50 上实机验证。
+RTX 40 的 DLSS FG 和 CUDA XeFG 均使用 Compatibility/DLSSG 下的兼容包。×2、×3、×4 和自适应共用同一后端，切换倍率不用重启，不回退到官方包。RTX 50 的 DLSS FG 使用官方包，CUDA XeFG 使用兼容包，切换运行库需重启。实际倍率受运行库报告的能力限制。
 
 从固定版本发布包分段获取缺失文件，按解压后的 SHA-256 校验。官方 DLSSG 约 4.8 MiB，兼容版 DLSSG 约 11 MiB。在同一兼容目录中，切换至 XeFG 只需补装约 17 MiB 的 CUDA 内核。直接安装 CUDA XeFG 约 28 MiB。以上数字为下载量，不代表落盘大小。服务器不支持分段时回退到完整压缩包。
 
-RTX 20/30 可手动选择第三方兼容组件。上游仅建议在离线环境使用。下载直接来自对应项目的固定版本，按 SHA-256 校验每个目标文件，不安装代理 DLL。
+RTX 20/30 可手动选择兼容组件。下载直接来自对应项目的固定版本，按 SHA-256 校验每个目标文件，不安装代理 DLL。
 
 [单独下载 NVIDIA Streamline 2.14.16 SDK](https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip)。完全退出游戏后，从 `bin/x64` 选取下列六个生产版文件，放入 `%APPDATA%\XIVLauncherCN\pluginConfigs\SodiumXIV\DLSSG`。其他客户端请使用对应的插件配置目录。
 
@@ -24,7 +24,7 @@ RTX 20/30 可手动选择第三方兼容组件。上游仅建议在离线环境�
 
 插件包不包含 NVIDIA 或第三方补帧运行库。官方 Streamline 2.14.16 生产版文件为 sl.interposer.dll、sl.common.dll、sl.reflex.dll、sl.pcl.dll、sl.dlss_g.dll、nvngx_dlssg.dll。使用插件配置目录中的 DLSSG 文件夹。RTX 50 与旧兼容版共存时，将这六个官方文件单独放在 DLSSG/official。设备支持状态由 SDK 按渲染设备 LUID 检查。
 
-GeForce RTX 20/30 的现有兼容目录需要匹配已固定版本的文件摘要。CUDA XeFG 依赖独立的光流内核包。第三方后端会改变进程内的 NVAPI 行为，上游仅建议离线使用。更换运行库请完全退出游戏。不要混合不同版本。首次启用仍需等待 SDK 初始化。初始化或设备绑定失败时请改用 Intel XeFG 或 FSR FG，重启游戏后再尝试 Streamline。
+GeForce RTX 20/30 的现有兼容目录需要匹配已固定版本的文件摘要。CUDA XeFG 依赖独立的光流内核包。更换运行库请完全退出游戏。不要混合不同版本。首次启用仍需等待 SDK 初始化。初始化或设备绑定失败时请改用 Intel XeFG 或 FSR FG，重启游戏后再尝试 Streamline。
 
 ## 倍率切换回归
 

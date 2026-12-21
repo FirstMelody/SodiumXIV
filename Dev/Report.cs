@@ -68,7 +68,7 @@ public sealed partial class Plugin
         ImGui.SameLine();
         if(Volatile.Read(ref exporting)==0){
             if(ImGui.Button("导出诊断包"))StartReport();
-            if(ImGui.IsItemHovered())ImGui.SetTooltip("包含插件、模块、设置、性能与日志，包括 ReShade 和 SodiumLight 的日志及附加组件配置。\n仅保存到本机，不会自动上传。");
+            if(ImGui.IsItemHovered())ImGui.SetTooltip("打包日志与配置（仅存本机）");
             if(reportPath.Length>0){
                 ImGui.SameLine();
                 if(ImGui.SmallButton("打开位置"))RevealReport(reportPath);
@@ -194,7 +194,7 @@ public sealed partial class Plugin
         try{
             var explorer=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe");
             using var process=Process.Start(new ProcessStartInfo(explorer,$"/select,\"{path}\""){UseShellExecute=false});
-            reportStatus="已生成 "+Path.GetFileName(path)+"，请检查后手动发送给开发者。";
-        }catch(Exception){reportStatus="诊断包已保存，无法打开资源管理器，请复制路径。";}
+            reportStatus="已生成 "+Path.GetFileName(path);
+        }catch(Exception){reportStatus="已保存，请复制路径";}
     }
 }

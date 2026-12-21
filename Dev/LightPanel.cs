@@ -165,7 +165,7 @@ public sealed partial class Plugin
             else if(LightEnabled)ImGui.TextWrapped(lightMessage);
         }
         if(!LightEnabled)return;
-        if(lightLink==null)ImGui.TextDisabled("当前未生效，可先编辑预设。");
+        if(lightLink==null)ImGui.TextDisabled("暂未生效");
 
         if(ImGui.Button("自然##lw")){look.Style(0);EditLook();}
         ImGui.SameLine();

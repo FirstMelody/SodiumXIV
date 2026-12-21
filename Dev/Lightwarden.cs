@@ -132,9 +132,7 @@ public sealed partial class Plugin
                 http.DefaultRequestHeaders.Accept.Clear();
                 await lwSetup.Install(http,known,()=>lwLoaded,s=>lwProgress=s,
                     (game,backup)=>QueueReShadeSetup(game,backup,approved==LightwardenSetup.Host.ReShade?"configure":"sodium"),token,approved);
-                lwProgress=lwSetup.BuiltIn?"":approved!=LightwardenSetup.Host.ReShade
-                    ?"请重启游戏，在卫月中启用 Lightwarden，输入 /lightwarden 加载官方预设。"
-                    :"原版文件已就绪。请完整退出游戏，等待配置合并后再启动，在卫月中启用 Lightwarden，首次输入 /lightwarden 加载官方预设。";
+                lwProgress=lwSetup.BuiltIn?"":"已就绪，请完整退出并重启游戏。";
             }catch(OperationCanceledException){lwProgress="下载取消或超时，请重试。";}
             catch(Exception e){lwProgress="未完成 · "+e.Message;}
             finally{scanRequested=true;lwRunning=false;}
@@ -173,7 +171,7 @@ public sealed partial class Plugin
         if(lwRunning)return;
         if(lwResult=="等待退出"){ImGui.TextColored(Warn,"等待退出 · 请重启游戏");return;}
         if(!KeepLight&&status is {Invalid.Length:>0} st)
-            ImGui.TextColored(Warn,st.Invalid=="ReShade.fxh"?"共享文件 ReShade.fxh 内容不同，修复前请确认是否有自定义修改":
+            ImGui.TextColored(Warn,st.Invalid=="ReShade.fxh"?"ReShade.fxh 与默认不同":
                 "校验不符 · "+Path.GetFileName(st.Invalid));
         if(lwResult is "Lightwarden 升级完成" or "Lightwarden 组件已更新"&&status?.Installed==true)ImGui.TextDisabled(lwResult);
         if(lwResult.StartsWith("已解除管理")||lwResult.StartsWith("RenoDX"))ImGui.TextDisabled(lwResult);
@@ -217,15 +215,15 @@ public sealed partial class Plugin
             if(approved.AddonHint!="")ImGui.TextWrapped(approved.AddonHint);
         }
         ImGui.TextColored(Warn,action switch{
-            "upgrade"=>versionChange?"退出游戏后升级至 "+lwSetup.Version+" · 需重启游戏":"退出游戏后备份并修复上述文件 · 需重启游戏",
-            "repair"=>"备份后替换 "+Path.GetFileName(m.Repairable),
-            "configure"=>"退出游戏后备份并配置深度和特效路径",
-            "adopt"=>"登记 ReShade、Lightwarden 和 RenoDX，保留原文件",
-            "legacy"=>"将匹配的专用宿主和控制组件纳入卸载范围",
-            "pause"=>"退出游戏后停用 RenoDX 与桥接组件",
-            "resume"=>"退出游戏后恢复 RenoDX，请先停用 LW",
-            "remove" when m.Restorable>0=>"退出后恢复升级前的文件，保留后续修改"+(m.Paused?" · 恢复 RenoDX":""),
-            _=>m.Paused?"退出后撤销安装并恢复 RenoDX，保留自有文件":"退出后撤销安装，保留自有和已修改文件"
+            "upgrade"=>versionChange?"退出后升级至 "+lwSetup.Version+"（需重启）":"退出后修复上述文件（需重启）",
+            "repair"=>"备份并替换 "+Path.GetFileName(m.Repairable),
+            "configure"=>"退出后配置 ReShade",
+            "adopt"=>"登记现有组件，保留原文件",
+            "legacy"=>"纳入卸载管理",
+            "pause"=>"退出后停用 RenoDX",
+            "resume"=>"退出后恢复 RenoDX",
+            "remove" when m.Restorable>0=>"退出后还原旧版"+(m.Paused?" · 恢复 RenoDX":""),
+            _=>m.Paused?"退出后卸载并恢复 RenoDX":"退出后卸载，保留自有文件"
         });
         if(ImGui.Button("确认##manageLight")){
             lwAction=null;
@@ -312,7 +310,7 @@ public sealed partial class Plugin
             }
         }
         else ImGui.TextWrapped($"卫月端 {lwVersion??"未检测到"} · {lwLive}");
-        if(status?.Warning.Length>0)ImGui.TextWrapped(status.Warning+"。若需自动配置，请先停用卫月端。");
+        if(status?.Warning.Length>0)ImGui.TextWrapped(status.Warning);
         if(LwBlock!="")ImGui.TextWrapped(LwBlock);
         if(lwConflict!="")ImGui.TextWrapped(lwConflict);
         if(lwError!="")ImGui.TextWrapped(lwError);
@@ -339,8 +337,7 @@ public sealed partial class Plugin
                 if(lwConfirm!=status.Mode){
                     if(Primary(status.NeedsHost?"补装 SodiumLight":lwSetup.BuiltIn?(offer?"安装内置光照和 SodiumLight":"安装或修复光照"):offer?"安装 SodiumLight 和原版 Lightwarden":$"安装或修复兼容配置 · {lwSetup.Version}",20))lwConfirm=status.Mode;
                 }else{
-                    ImGui.TextDisabled(offer?"新增 dxgi.dll · 需重启游戏":dedicated?"需重启游戏":"退出游戏后备份并配置 ReShade");
-                    if(!lwSetup.BuiltIn)ImGui.TextDisabled("安装原版插件 · 关闭其超分，保留 HDR 设置");
+                    ImGui.TextDisabled(offer?"新增 dxgi.dll · 需重启游戏":dedicated?"需重启游戏":"退出游戏后配置 ReShade");
                     if(Primary(status.NeedsHost?"确认补装":"确认下载并配置"))StartLightwarden();
                     ImGui.SameLine();
                     if(ImGui.Button("取消##lw"))lwConfirm=null;

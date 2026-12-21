@@ -217,12 +217,6 @@ public sealed partial class Plugin
         ImGui.Spacing();
         ImGui.TextColored(matches?Mint:Subtle,$"{(matches?"使用中":"预览")} · {p.Name}");
         Row("超分模型");ImGui.TextColored(Mint,PresetResolution(nrRouted?p with{ForceXeSS=false}:p,gen.Rtx));
-        if(builtIn&&gen.Rtx&&ImGui.IsItemHovered())ImGui.SetTooltip(p.Model switch{
-            PresetOverride.K=>"RTX 20 / 30 系使用 K，减少模型推理开销。",
-            PresetOverride.L=>"RTX 40 / 50 系在 4K 及以上、约 33% 渲染时使用 L。",
-            PresetOverride.M=>"RTX 40 / 50 系在常规比例使用 M，保留更多输入细节。",
-            _=>"未匹配到消费级 GeForce 型号，由运行库选择模型。"
-        });
         Row("渲染比例");ImGui.TextUnformatted(PresetSize(p,device));
         Row("补帧");ImGui.TextUnformatted(PresetGeneration(o,builtIn&&device.Gpu!=PresetGpu.OtherRtx));
         Row("帧率");ImGui.TextUnformatted(PresetCap(o));
@@ -230,23 +224,16 @@ public sealed partial class Plugin
             int factor=o.Streamline?o.Multiplier:o.Intel&&gen.Radeon?o.XeMultiplier:2;
             Row("预计原帧上限");
             ImGui.TextColored(Subtle,factor==0?$"{o.Target/4f:0.#}～{o.Target/2f:0.#} FPS":$"{o.Target/(float)factor:0.#} FPS");
-            if(ImGui.IsItemHovered())ImGui.SetTooltip("按刷新率和倍率估算，实际以提交倍率、手动上限和过载保护为准。");
         }
         Row("低延迟");ImGui.TextUnformatted(gen.Rtx?
             o.Generation&&o.Streamline?"Reflex · 补帧接管":p.Reflex switch{ReflexMode.Boost=>"Reflex Boost",ReflexMode.On=>"Reflex 开启",_=>"Reflex 关闭"}:
             o.Generation&&o.Intel?"XeLL":gen.Radeon&&(p.AntiLag||o.Generation&&o.Flip)?"Anti-Lag 2":p.EarlyWait?"输入前等待":"跟随游戏");
         if(builtIn){
-            if(device.Gpu==PresetGpu.OtherRtx)ImGui.TextWrapped("当前 RTX 型号未匹配到可用的 CUDA XeFG 后端，保留原帧。");
-            else if(!o.Flip)ImGui.TextWrapped("常驻 Flip 已手动关闭。开启后才可使用推荐的补帧引擎。");
-            else if(!o.Generation)ImGui.TextWrapped(selectedPreset switch{
-                0=>"优先保留画面细节，关闭补帧。",
-                1=>"刷新率低于 100 Hz，保留原帧以兼顾响应。",
-                2=>"刷新率低于 90 Hz，避免双倍补帧压低原帧上限。",
-                _=>"输入前等待，关闭补帧和原帧限制。"
-            });
-            if(gen.Rtx&&changed)ImGui.TextWrapped("DLSS 已更换，请完全重启游戏后再确认模型。");
+            if(device.Gpu==PresetGpu.OtherRtx)ImGui.TextWrapped("当前显卡不支持 CUDA XeFG");
+            else if(!o.Flip)ImGui.TextWrapped("需开启常驻 Flip 才能使用推荐补帧");
+            if(gen.Rtx&&changed)ImGui.TextWrapped("DLSS 已更换，需重启游戏");
             else if(gen.Rtx&&DllUpdater.NeedsUpgrade(original,DllUpdater.Compatible))
-                ImGui.TextWrapped("游戏 DLSS 版本较旧，可能忽略所选模型。可在运行库页检查更新。");
+                ImGui.TextWrapped("游戏 DLSS 较旧，建议在运行库页更新");
         }
         if(o.Generation&&o.Cuda)ImGui.TextWrapped(ThirdPartyWarning);
         ImGui.Spacing();
@@ -259,7 +246,7 @@ public sealed partial class Plugin
             ImGui.BeginDisabled(matches||PresetBlock(gen,p,out _,true)!="");
             if(ImGui.Button("仅应用超分"))ApplyResolutionOnly(gen,p);
             ImGui.EndDisabled();
-            if(ImGui.IsItemHovered())ImGui.SetTooltip("只切换超分引擎、模型和渲染比例。保留补帧、限帧和低延迟设置。");
+            if(ImGui.IsItemHovered())ImGui.SetTooltip("只改超分，不动补帧和限帧");
         }
         if(quality.PreviousPreset is {} previous){
             ImGui.SameLine();
@@ -282,7 +269,7 @@ public sealed partial class Plugin
         if(presetMessage!="")ImGui.TextColored(presetWarning?Warn:Mint,presetMessage);
 
         Section("个人预设");
-        ImGui.TextColored(Subtle,"保存当前已应用的设置，不含 NR、光照和运行库。");
+        ImGui.TextColored(Subtle,"不含 NR 与光照");
         ImGui.BeginDisabled(gen.PendingSettings!=null||gen.Changing);
         try{
             ImGui.SetNextItemWidth(Math.Max(Em*5,Space-Em*8));
@@ -290,9 +277,9 @@ public sealed partial class Plugin
             ImGui.SameLine();
             if(ImGui.Button("保存当前")){
                 string name=newPresetName.Trim();
-                if(!GraphicsPreset.ValidName(name))PresetStatus("请输入 1～24 字的名称，避开内置名称与 ##。",true);
+                if(!GraphicsPreset.ValidName(name))PresetStatus("名称无效（1～24 字）",true);
                 else if(personal.Any(x=>x.Name.Equals(name,StringComparison.OrdinalIgnoreCase)))
-                    PresetStatus("已有同名预设，请选中后使用覆盖。",true);
+                    PresetStatus("名称已存在",true);
                 else{
                     personal.Add(CurrentPreset(gen) with{Name=name});
                     selectedPreset=count+personal.Count-1;

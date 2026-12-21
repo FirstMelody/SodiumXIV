@@ -50,7 +50,6 @@ public sealed partial class Plugin
     {
         var dtr=quality.ShowDtr;
         if(Switch("服务器信息栏",ref dtr))SetDtr(dtr);
-        if(ImGui.IsItemHovered())ImGui.SetTooltip("显示原始 FPS、实际提交 FPS 和 GPU 占用。");
         var show=quality.ShowPerformance;
         if(Switch("性能浮窗",ref show)) SetHud(show);
         if(!show) return;
@@ -71,7 +70,7 @@ public sealed partial class Plugin
         gpuText=load==null?"GPU --":$"GPU {load.Percent}%{(load.Board?"":" · 进程")}";
         gpuHint=fg is {GpuCap:>0,Combined:true,Paused:false}?$"GPU 保护 · 原帧上限 {fg.GpuCap:F1} FPS":load is {High:true,Percent:>=96}&&fg is {InWorld:true,Paused:false,GenerationBehind:true}
             &&(fg.Combined||fg.Enabled)&&FrameGeneration.GameForeground()
-            ?"GPU 满载且补帧增益偏低，建议关闭补帧或降低渲染比例":"";
+            ?"GPU 满载，建议降比例或关补帧":"";
         float avg=0,p99=0;
         graphCount=pacing?.History.Read(graph,out avg,out p99)??0;
         if(graphCount<2)

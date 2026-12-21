@@ -219,7 +219,6 @@ public sealed partial class Plugin
                     if(nrMasterState>=0)RouteNr(nrMasterState==1);
                     Write($"NR · {nrMessage} · 状态 {nrMasterState}");
                 }
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("立即切换并由 RenoDX 保存，无需应用或重启。");
                 ImGui.SameLine();
                 ImGui.TextColored(Subtle,$"实时  ·  {hotkey}");
             }else ImGui.TextColored(Warn,nrMasterState==-2?"捕获期间暂不可用":$"请用快捷键切换 · {hotkey}");
@@ -244,7 +243,7 @@ public sealed partial class Plugin
                 for(int i=0;i<=2&&i<=order.High;i++){
                     if(ImGui.Selectable(NrResolution.Name(i),order.Edit==i)&&!NrSetting.StageOrder(order,ratio,follow,i))
                         nrMessage="当前运行库不支持此执行顺序";
-                    if(ImGui.IsItemHovered())ImGui.SetTooltip(i==2?"实验选项，可能同时处理界面。保留当前工作尺寸设置。":i==1?"将工作尺寸设为跟随 DLSS 输入，比例重置为 100%。":"恢复超分后处理，工作尺寸设为输出的 100%。");
+                    if(ImGui.IsItemHovered())ImGui.SetTooltip(i==2?"实验性，可能影响 UI":i==1?"跟随 DLSS 输入尺寸":"按输出尺寸处理");
                 }
                 ImGui.EndCombo();
             }
@@ -278,10 +277,11 @@ public sealed partial class Plugin
             foreach(var x in nrSettings)if(x.Kind!=3)x.Edit=x.Key switch{
                 "NRResolutionScale"=>.75f,"NRPasses"=>1,"NRFollowInputRes" or "NRGpuTimers" or "NRDiagnostics" or "NREditTrace"=>0,_=>x.Edit};
         }
-        if(ImGui.IsItemHovered())ImGui.SetTooltip("同时关闭跟随输入、显卡计时和调试记录。可能损失画面细节。");
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("75% 单遍推理，关闭调试计时");
         bool changed=ratio.Dirty||follow.Dirty||order?.Dirty==true;
-        ImGui.TextColored(changed?Warn:Subtle,
-            (changed?"待应用  ·  ":"")+(ratio.Live&&follow.Live&&order?.Live!=false?"应用后刷新采样核对工作尺寸":"应用后重启游戏，再刷新采样核对工作尺寸"));
+        if(changed||!(ratio.Live&&follow.Live&&order?.Live!=false))
+            ImGui.TextColored(changed?Warn:Subtle,
+                (changed?"待应用":"")+(ratio.Live&&follow.Live&&order?.Live!=false?"":(changed?"  ·  ":"")+"需重启游戏生效"));
         return order!=null;
     }
 
@@ -321,7 +321,6 @@ public sealed partial class Plugin
         float field=Math.Max(Em*4.1f,ImGui.CalcTextSize(display).X+.3f*Em);
         ImGui.SetNextItemWidth(Math.Max(Em*2,space-field-.65f*Em));
         bool changed=ImGui.SliderFloat(id,ref v,min,max,"",ImGuiSliderFlags.AlwaysClamp);
-        if(id=="##scale" && ImGui.IsItemHovered())ImGui.SetTooltip("拖动即切换到自定义。");
         ImGui.SameLine(0,.5f*Em);
         ImGui.TextUnformatted(display);
         return changed;
@@ -333,7 +332,7 @@ public sealed partial class Plugin
             ImGui.AlignTextToFramePadding();
             ImGui.TextColored(x.Dirty?Mint:Subtle,x.Label.Name);
             if(ImGui.IsItemHovered())ImGui.SetTooltip($"{x.Key}  ·  已保存 {x.Saved:G6}"+
-                (x.Kind>=4?"\n原始数值，取值表未公开。错误设置可能导致启动失败。":""));
+                (x.Kind>=4?"\n原始数值，慎改":""));
             ImGui.SameLine(Em*11.8f);
             float width=Space-Em*3.6f;
             float right=ImGui.GetCursorPosX()+width+Em*.65f;
@@ -357,7 +356,7 @@ public sealed partial class Plugin
             else ImGui.TextUnformatted(x.Saved.ToString("G"));
             ImGui.SameLine(right);
             ImGui.TextColored(!x.Valid||x.Kind>=4?Warn:x.Live?Mint:Subtle,!x.Valid?"无效":x.Effect);
-            if(ImGui.IsItemHovered())ImGui.SetTooltip(x.Kind==3?"由运行库管理":x.Model?"应用后重新加载 SodiumXIV 生效":x.Live?"应用后即时生效":"应用后重启游戏生效");
+            if(ImGui.IsItemHovered())ImGui.SetTooltip(x.Kind==3?"由运行库管理":x.Model?"重载插件生效":x.Live?"即时生效":"重启游戏生效");
         }finally{ImGui.PopID();}
     }
 
@@ -419,10 +418,8 @@ public sealed partial class Plugin
             return;
         }
         if(ImGui.Button("重新读取"))RefreshNr();
-        if(ImGui.IsItemHovered())ImGui.SetTooltip("重新读取 NR 值和最近耗时，放弃 NR 草稿");
         ImGui.SameLine();
         if(ImGui.Button("还原初值"))foreach(var x in nrSettings)x.Edit=x.Original;
-        if(ImGui.IsItemHovered())ImGui.SetTooltip("恢复到上次读取时的 NR 值，再点击应用修改");
         if(dirty){ImGui.TextColored(Warn,"待应用");ImGui.SameLine();}
         ImGui.TextColored(Subtle,nrMessage);
         if(ImGui.IsItemHovered())ImGui.SetTooltip(nrMessage);

@@ -172,7 +172,7 @@ public sealed partial class Plugin
                 nrMessage="请更新 SodiumNR 运行库";
             else StageNrPreset(classic,true);
         }
-        if(ImGui.IsItemHovered())ImGui.SetTooltip("模拟 RenoDX 3.0.8 · 重置画质和权重 · 超分后 100% 推理");
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("还原 RenoDX 3.0.8 默认参数");
         ImGui.SameLine();
         if(ImGui.SmallButton("导出配置##nr")){
             try{
@@ -311,7 +311,7 @@ public sealed partial class Plugin
             if(group!=next){
                 Section(group=next);
                 if(x.Model && next=="模型响应"){
-                    ImGui.TextColored(Subtle,"实验性权重  ·  应用后重新加载 SodiumXIV 生效");
+                    ImGui.TextColored(Subtle,"实验性 · 修改后需重载插件");
                     ImGui.TextColored(nrModelState<0?Warn:Subtle,nrModelState switch {
                         -1=>"当前模型不匹配或资源不可用，保留原始权重",
                         1=>"等待首次模型加载",2=>"自定义权重已载入",3=>"权重已修改，等待重载",_=>"当前使用原始权重"});

@@ -206,7 +206,7 @@ public sealed partial class Plugin
             if(superResolution==0||nrRouted)Choice("DLSS 预设",["跟随游戏","NVIDIA 推荐","F","J","K","L","M"],ref preset);
             if(nrPage || (superResolution==0&&ImGui.TreeNode("DLSS 高级诊断"))){
                 Choice("运动矢量尺度",["游戏默认（推荐）","渲染尺寸"],ref mvScale);
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("仅用于排查拖影。切换到渲染尺寸可能导致画面跳动。");
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("仅排查拖影用");
                 if(!nrPage)ImGui.TreePop();
             }
             if(nrPage)return;
@@ -255,8 +255,6 @@ public sealed partial class Plugin
         }
         if(gen.NeedsXeAttention||((nrRouted||!quality.ForceXeSS)&&gen.DlssPending)){
             ImGui.TextWrapped(gen.XeStatus);
-            if(gen.MissingXeScene&&SavedXe.Ratio<1)
-                ImGui.TextWrapped("可选择「XeSS AA · 100%」并应用，检查全分辨率下能否接管。");
             if(ImGui.SmallButton("重新检测输入"))gen.RetryXe();
         }
 
@@ -265,11 +263,10 @@ public sealed partial class Plugin
             Switch("输入前等待",ref earlyWait);
             if(gen.WantsXeLL||gen.WantsStreamline){
                 ImGui.TextUnformatted(gen.LatencyLabel);
-                if(gen.WantsStreamline&&gen.ExternalPacing)ImGui.TextWrapped("检测到 ChillFrame，Reflex 固定在输出线程。");
             }
             else if(gen.Radeon){
                 Switch("Anti-Lag 2（实验）",ref antiLag2);
-                ImGui.TextWrapped("FSR FG + Flip 时自动启用。请勿与驱动 Anti-Lag 同时开启。");
+                ImGui.TextWrapped("勿与驱动 Anti-Lag 同时开启");
             }else if(gen.Rtx){
                 Row("NVIDIA Reflex");
                 Segments("latency",["关闭","开启","Boost"],ref reflexMode);

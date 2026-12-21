@@ -23,8 +23,8 @@ public sealed partial class Plugin
     }
 
     private void DrawNrWarning(){
-        ImGui.TextWrapped("ShortFuse 的 FP16 版经过第三方修改，没有数字签名。校验文件一致性不能保证安全或稳定。");
-        ImGui.Checkbox("我接受风险，使用未签名 FP16 版##nrUnsigned",ref acceptNr);
+        ImGui.TextWrapped("未签名第三方修改版，风险自负。");
+        ImGui.Checkbox("已知悉风险##nrUnsigned",ref acceptNr);
     }
     private NrInstaller.Inspection CheckNrFiles(){
         long now=Environment.TickCount64;
@@ -73,7 +73,7 @@ public sealed partial class Plugin
                 http.DefaultRequestHeaders.UserAgent.ParseAdd("SodiumXIV-Dalamud-plugin");
                 if(!await NrInstaller.Install(http,root,game,variant,consent,s=>nrProgress=s,
                     file=>DllUpdater.VerifySignature(file),ct,repair,pack)){nrProgress="";return;}
-                nrProgress=repair?"修复完成。如有替换，原文件保存在 SodiumNR 下的 backup-* 目录。":"DLSS NR 已安装，请在超分页开启。";
+                nrProgress=repair?"修复完成（旧文件已备份）":"DLSS NR 已安装，请在超分页开启";
             }catch(OperationCanceledException){nrProgress="NR 下载已取消或超时，可重新安装。";}
             catch(Exception e){nrProgress="NR 安装失败 · "+e.Message;}
             finally{refreshNr=true;nrInstalling=false;}
@@ -107,8 +107,8 @@ public sealed partial class Plugin
         bool repair=check.State is NrInstaller.State.Repair or NrInstaller.State.NativeUpgrade or NrInstaller.State.Update;
         if(check.State==NrInstaller.State.NativeUpgrade&&upgrade&&ImGui.SmallButton("本次继续使用 310.8.0##keepNr")){keepLegacyNr=true;return;}
         if(repair){
-            ImGui.TextWrapped("仅补齐缺失文件或替换与发布版不同的文件，保留 INI 和校准数据。");
-            ImGui.Checkbox(upgrade?"备份并升级 NR 组件##repairNr":"备份后替换异常或自定义文件##repairNr",ref confirmNrRepair);
+            ImGui.TextWrapped("仅替换缺失或异常文件，保留配置");
+            ImGui.Checkbox(upgrade?"备份并升级 NR 组件##repairNr":"备份后替换异常文件##repairNr",ref confirmNrRepair);
         }
         if(variant==NrInstaller.Variant.Fp16)DrawNrWarning();
         ImGui.BeginDisabled((variant==NrInstaller.Variant.Fp16&&!acceptNr)||(repair&&!confirmNrRepair));
