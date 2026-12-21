@@ -210,7 +210,7 @@ int main(int argc,char** argv){
         probe.frameMode=0;
         probe.hasLayers=true;probe.runtime=&s;probe.commands=&probe;
         probe.uiBegin();
-        onLateEffects(&probe,1);
+        onLateEffects(&probe,&probe,1);
         onDraw(&s,0,3,1,0,0,0);
         probe.closeEvents();
         probe.uiDiffTick(.9f);probe.uiDiffTick(.9f);

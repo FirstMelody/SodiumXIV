@@ -53,10 +53,10 @@ inline void beginEffects(void* runtime,void* cmd,UINT64,UINT64){
 }
 // Effects rendered mid-frame (Shader Toggler "before UI" groups) arrive outside
 // the Present scope. The bridge refreshes its pre-HUD snapshot from that target.
-inline void (*lateEffects)(void* runtime,UINT64 rtv)=nullptr;
-inline void finishEffects(void* runtime,void*,UINT64 rtv,UINT64){
+inline void (*lateEffects)(void* runtime,void* cmd,UINT64 rtv)=nullptr;
+inline void finishEffects(void* runtime,void* cmd,UINT64 rtv,UINT64){
     auto& s=current;
-    if(!s.source){if(lateEffects)lateEffects(runtime,rtv);return;}
+    if(!s.source){if(lateEffects)lateEffects(runtime,cmd,rtv);return;}
     if(!s.began||!s.after||s.runtime!=runtime)return;
     s.pair=s.copyTo(s.after.Get());
 }

@@ -432,6 +432,9 @@ struct Engine {
         a->GetImmediateContext(&immediate);
         CHECK(immediate.As(&ctx));
         if(hasLayers){
+            restLoaded=GetModuleHandleW(L"ReshadeEffectShaderToggler.addon64")||
+                       GetModuleHandleW(L"ReshadeEffectShaderToggler.addon")||
+                       GetModuleHandleW(L"REST.addon64")||GetModuleHandleW(L"REST.addon");
             // ReShade's IID_UnwrappedObject (com_utils.hpp). Its draw events
             // expose the real D3D11 context even when the game owns a proxy.
             if(FAILED(immediate->QueryInterface(unwrapped,reinterpret_cast<void**>(gameContext.GetAddressOf()))))
@@ -770,7 +773,8 @@ struct Engine {
     void* runtime{};
     void* commands{};
     ComPtr<ID3D11DeviceContext> gameContext;
-    bool acrylicOverlay{};
+    bool acrylicOverlay{},restLoaded{};
+    void* restCommands{}; // identity only, scoped to this pre-HUD capture
     DWORD renderThread{};
     std::atomic<bool> armed{};
     UINT drawBudget{};
@@ -783,6 +787,7 @@ struct Engine {
         std::lock_guard fx(fxLock);
         if(fxEngine==this){fxEngine=nullptr;g_uiPhase=0;}
         drawBudget=0;probeColor=probeDepth=nullptr;
+        restCommands=nullptr;
         armed=false;
     }
     void uiBegin(){
@@ -979,12 +984,37 @@ struct Engine {
     // triangles into the scene. Do not replay those as game HUD draws.
     unsigned effectsDepth{};
     std::atomic<UINT64> effectCopies{};
-    void afterLateEffects(ID3D11View* view){
+    void clearRest(){
+        if(!restCommands)return;
+        restCommands=nullptr;
+        if(!uiOpen&&!drawBudget)g_uiPhase=0;
+    }
+    void afterLateEffects(void* cmd,ID3D11View* view){
+        clearRest();
         if(!sceneSource||!view||uiAccepted)return;
         ComPtr<ID3D11Resource> res;view->GetResource(&res);
-        if(res.Get()!=sceneSource)return;
+        if(res.Get()!=sceneSource){
+            // REST "Preserve target alpha channel" renders into a temporary
+            // texture, then copies RGB back AFTER finish_effects. Wait for the
+            // original draw to resume. Never retain the RTV or copy the temp.
+            if(!restLoaded||!cmd||(commands&&commands!=cmd)||!res)return;
+            ComPtr<ID3D11Texture2D> temp;
+            if(FAILED(res.As(&temp)))return;
+            D3D11_TEXTURE2D_DESC d{};temp->GetDesc(&d);
+            if(d.Width!=W||d.Height!=H||d.ArraySize!=1||d.MipLevels!=1||d.SampleDesc.Count!=1)return;
+            restCommands=cmd;
+            g_uiPhase=renderThread;
+            return;
+        }
         ctx->CopyResource(offscreen?hud.pre.Get():sceneDestination(),res.Get());
         effectCopies.fetch_add(1,std::memory_order_relaxed);
+    }
+    void resumeRest(ID3D11DeviceContext* c){
+        ComPtr<ID3D11RenderTargetView> view;
+        c->OMGetRenderTargets(1,&view,nullptr);
+        // A different target cancels the refresh. Do not let a later draw
+        // absorb already rendered UI into the scene.
+        afterLateEffects(nullptr,view.Get());
     }
     ID3D11Texture2D* sceneDestination()const{return sceneInMask?compositor.maskFx.scene.Get():input[5].image.Get();}
     int differenceScene(ID3D11Resource* source){
@@ -1881,14 +1911,13 @@ static void onEarlyEffects(void* runtime){
     if(fx&&fxEngine&&runtime==fxEngine->runtime&&GetCurrentThreadId()==fxEngine->renderThread)
         ++fxEngine->effectsDepth;
 }
-static void onLateEffects(void* runtime,UINT64 rtv){
+static void onLateEffects(void* runtime,void* cmd,UINT64 rtv){
     if(replaying)return;
     std::unique_lock fx(fxLock,std::try_to_lock);
     if(fx&&fxEngine&&runtime==fxEngine->runtime&&GetCurrentThreadId()==fxEngine->renderThread){
         if(fxEngine->effectsDepth&&--fxEngine->effectsDepth)return;
-        if(!rtv)return;
         replaying=true;
-        fxEngine->afterLateEffects(reinterpret_cast<ID3D11View*>(rtv));
+        fxEngine->afterLateEffects(cmd,reinterpret_cast<ID3D11View*>(rtv));
         replaying=false;
     }
 }
@@ -1899,17 +1928,24 @@ static bool onDraw(void* cmd,int indexed,UINT count,UINT instances,UINT first,IN
     std::unique_lock fx(fxLock,std::try_to_lock);
     if(!fx||!fxEngine||fxEngine->renderThread!=owner||fxEngine->effectsDepth)return false;
     if(fxEngine->commands&&cmd!=fxEngine->commands)return false;
+    const bool resume=fxEngine->restCommands==cmd;
+    if(!resume&&!fxEngine->commands&&!fxEngine->acrylicOverlay)return false;
     // reshade::api::api_object::get_native() is the first virtual function.
     auto native=(*reinterpret_cast<UINT64(***)(void*)>(cmd))[0](cmd);
     auto c=reinterpret_cast<ID3D11DeviceContext*>(native);
+    if(resume&&(!c||c!=fxEngine->gameContext.Get()||layers::current.source)){
+        fxEngine->clearRest();
+        return false;
+    }
     if(!c)return false;
-    if(!fxEngine->commands){
+    if(!fxEngine->commands&&!resume){
         // No effect callback since startup. Never replay an unverified draw
         // from another device, the output swap chain or a deferred context.
         if(!fxEngine->acrylicOverlay||!fxEngine->uiOpen||c!=fxEngine->gameContext.Get())return false;
         fxEngine->commands=cmd;
     }
     replaying=true;
+    if(resume&&count&&instances)fxEngine->resumeRest(c);
     if(fxEngine->drawBudget&&count&&instances)fxEngine->observeDraw(c);
     else fxEngine->uiDraw(c,indexed,count,instances,first,offset,firstInst);
     replaying=false;

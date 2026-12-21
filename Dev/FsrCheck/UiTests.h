@@ -434,7 +434,90 @@ static int testPlateMotion(ID3D11Device* dev,ID3D11DeviceContext* ctx){
     return testPlateFormat(dev,ctx,DXGI_FORMAT_R10G10B10A2_UNORM);
 }
 
+// REST may copy RGB from an intermediate texture after finish_effects.
+// Simulate that ordering with real D3D11 resources, without a third-party DLL.
+static int testRestCapture(ID3D11Device* device,ID3D11DeviceContext* context){
+    unsigned error{};
+    Engine e;
+    CHECK(context->QueryInterface(IID_PPV_ARGS(&e.ctx)));
+    e.W=64;e.H=32;e.hasLayers=true;e.runtime=&e;e.gameContext=context;
+    struct Commands{
+        ID3D11DeviceContext* native{};
+        virtual UINT64 getNative(){return reinterpret_cast<UINT64>(native);}
+    } cmd,other;
+    cmd.native=other.native=context;
+    e.commands=&cmd;
+    D3D11_TEXTURE2D_DESC d={e.W,e.H,1,1,DXGI_FORMAT_R8G8B8A8_UNORM,{1,0},D3D11_USAGE_DEFAULT,D3D11_BIND_RENDER_TARGET};
+    ComPtr<ID3D11Texture2D> scene,temp,read;
+    ComPtr<ID3D11RenderTargetView> target,aux;
+    CHECK(device->CreateTexture2D(&d,nullptr,&scene));
+    CHECK(device->CreateTexture2D(&d,nullptr,&temp));
+    CHECK(device->CreateTexture2D(&d,nullptr,&e.input[5].image));
+    CHECK(device->CreateRenderTargetView(scene.Get(),nullptr,&target));
+    CHECK(device->CreateRenderTargetView(temp.Get(),nullptr,&aux));
+    d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    CHECK(device->CreateTexture2D(&d,nullptr,&read));
+    auto finish=[&](ID3D11View* view){
+        layers::beginEffects(&e,&cmd,UINT64(view),0);
+        layers::finishEffects(&e,&cmd,UINT64(view),0);
+    };
+    const float red[]={1,0,0,1},green[]={0,1,0,1},blue[]={0,0,1,1};
+    e.sceneSource=scene.Get();
+    e.uiBegin();
+    context->ClearRenderTargetView(aux.Get(),red);
+    finish(aux.Get());
+    if(e.restCommands||e.effectCopies||g_uiPhase)return 261;
+    e.restLoaded=true;
+    finish(aux.Get());
+    if(e.restCommands!=&cmd||e.effectCopies||!g_uiPhase)return 262;
+    context->ClearRenderTargetView(target.Get(),green);
+    context->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
+    layers::onDrawEvent(&other,3,1,0,0);
+    if(e.effectCopies||!e.restCommands)return 263;
+    layers::onDrawIndexedEvent(&cmd,3,1,0,0,0);
+    context->ClearRenderTargetView(target.Get(),blue);
+    layers::onDrawEvent(&cmd,3,1,0,0);
+    if(e.restCommands||e.effectCopies!=1||g_uiPhase)return 264;
+    context->CopyResource(read.Get(),e.sceneDestination());
+    D3D11_MAPPED_SUBRESOURCE map{};
+    CHECK(context->Map(read.Get(),0,D3D11_MAP_READ,0,&map));
+    UINT pixel=*static_cast<UINT*>(map.pData);
+    context->Unmap(read.Get(),0);
+    if(pixel!=0xff00ff00)return 265;
+
+    finish(aux.Get());
+    context->OMSetRenderTargets(1,aux.GetAddressOf(),nullptr);
+    layers::onDrawEvent(&cmd,3,1,0,0);
+    if(e.restCommands||e.effectCopies!=1||g_uiPhase)return 266;
+    context->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
+    finish(aux.Get());
+    e.uiAccepted=1;
+    layers::onDrawEvent(&cmd,3,1,0,0);
+    e.uiAccepted=0;
+    if(e.restCommands||e.effectCopies!=1)return 267;
+    finish(aux.Get());
+    finish(target.Get());
+    if(e.restCommands||e.effectCopies!=2||g_uiPhase)return 268;
+    e.commands=nullptr; // overlay-only Present, command list learned from this effect
+    finish(aux.Get());
+    cmd.native=nullptr;
+    layers::onDrawEvent(&cmd,3,1,0,0);
+    cmd.native=context;
+    if(e.restCommands||e.effectCopies!=2||g_uiPhase)return 270;
+    finish(aux.Get());
+    layers::onDrawEvent(&cmd,3,1,0,0);
+    if(e.restCommands||e.effectCopies!=3||g_uiPhase)return 271;
+    finish(aux.Get());
+    e.closeEvents();
+    layers::onDrawEvent(&cmd,3,1,0,0);
+    context->OMSetRenderTargets(0,nullptr,nullptr);
+    if(e.restCommands||e.effectCopies!=3||g_uiPhase)return 269;
+    puts("PASS: REST alpha preservation, one-shot scene refresh, target and frame isolation");
+    return 0;
+}
+
 static int testUiState(ID3D11Device* device,ID3D11DeviceContext* context,ID3D11RenderTargetView* target,UINT width,UINT height){
+    if(int rc=testRestCapture(device,context))return rc;
     unsigned error{};
     Engine engine;
     CHECK(device->QueryInterface(IID_PPV_ARGS(&engine.a)));
