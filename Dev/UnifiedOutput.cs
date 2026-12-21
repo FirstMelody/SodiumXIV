@@ -284,6 +284,9 @@ internal sealed unsafe partial class FrameGeneration
     private OutputMode NvMode=>DlssXefg?OutputMode.CudaFlip:OutputMode.DlssFlip;
     private OutputMode checkingMode;
     private delegate* unmanaged<nint,int,int,int> nvOptions;
+    private delegate* unmanaged<nint,ulong> nvPresentMix;
+    private delegate* unmanaged<nint,int,int> nvRetryMultiplier;
+    private CudaMultiplierRecovery multiplierRecovery;
     private delegate* unmanaged<nint,int,void> adaptiveLoad;
     private int requestedMultiplier=2,adaptiveTarget;
     private delegate* unmanaged<nint*,nint*,void*,char*,int,int> unifiedOpenXe;
@@ -319,6 +322,7 @@ internal sealed unsafe partial class FrameGeneration
                 }
                 if(!changed)return;
                 if(multiplierChanged)Limiter.ResetSample();
+                if(requestedMultiplier!=n)multiplierRecovery=default;
                 requestedXe=xe;
                 requestedMultiplier=n;adaptiveTarget=target;
                 if(xeMfgSession&&IntelActive&&engine!=0&&xeOptions!=null)xeOptions(engine,xe,xeTarget);
@@ -473,6 +477,8 @@ internal sealed unsafe partial class FrameGeneration
     private int gateSkips,busySkips;
     private bool captureBusy;
     private void ResetScheduleStats(){
+        multiplierRecovery.Hold();
+        if(DlssActive&&engine!=0&&nvPresentMix!=null)nvPresentMix(engine);
         ScheduleStats="";
         captureBusy=false;
         Interlocked.Exchange(ref gateSkips,0);
@@ -680,6 +686,10 @@ internal sealed unsafe partial class FrameGeneration
         traceFrameOrder=NativeLibrary.TryGetExport(module,"traceFrameOrder",out var traceExport)
             ?(delegate* unmanaged<nint,int,void>)traceExport:null;
         if(NativeLibrary.TryGetExport(module,"nvOptions",out var options))nvOptions=(delegate* unmanaged<nint,int,int,int>)options;
+        nvPresentMix=NativeLibrary.TryGetExport(module,"nvPresentMixV1",out var mix)
+            ?(delegate* unmanaged<nint,ulong>)mix:null;
+        nvRetryMultiplier=NativeLibrary.TryGetExport(module,"nvRetryMultiplierV1",out var retry)
+            ?(delegate* unmanaged<nint,int,int>)retry:null;
         if(NativeLibrary.TryGetExport(module,"dlssgEngine",out var engineSetter))dlssgEngine=(delegate* unmanaged<int,void>)engineSetter;
         fsrUiMode=(delegate* unmanaged<int,void>)NativeLibrary.GetExport(module,"fsrUiMode");
         fsrUiMode(fsrUi);
@@ -722,6 +732,8 @@ internal sealed unsafe partial class FrameGeneration
         cameraReady=false;continuity=default;resetInput=true;
         TrackDeficit(0,0,0);
         Combined=!plain;
+        confirmedGeneration=false;
+        multiplierRecovery=default;
         Flip=plain;
         ResetPlateSnapshot();
         trialRequested=pendingTrial;
@@ -765,6 +777,8 @@ internal sealed unsafe partial class FrameGeneration
         return true;
     }
     private void CloseCombined(){
+        confirmedGeneration=false;
+        multiplierRecovery=default;
         frameBudget.Reset();
         Recovering=false;
         if(session!=0){
@@ -1105,10 +1119,28 @@ internal sealed unsafe partial class FrameGeneration
                     adaptiveLoad(engine,ready?load:-2);
                 }
                 int factor=IntelActive?ActiveXe:activeMultiplier;
+                ulong mix=DlssActive&&nvPresentMix!=null?nvPresentMix(engine):0;
+                bool fixedCuda=DlssActive&&DlssXefg&&requestedMultiplier is 3 or 4;
+                if(multiplierRecovery.Observe(requestedMultiplier,activeMultiplier,StreamlineLimit,
+                        fixedCuda&&eligible&&!guarded&&!Recovering&&busy==0&&missed==0&&showing,
+                        !budget.AvoidRebuild&&pressure.Cap==0&&GpuCap==0&&Relief==0&&slowSamples==0,
+                        now-combinedSample,completed,nvAttempts,mix)){
+                    int retry=nvRetryMultiplier==null?-1:nvRetryMultiplier(engine,requestedMultiplier);
+                    log($"CUDA XeFG · 固定 ×{requestedMultiplier} 连续提交 ×{multiplierRecovery.Observed} · "+
+                        (retry==1?"已请求按指定倍率重新启用":retry<0?"宿主版本较旧，需重启游戏后重试":"输出状态变化，跳过重试"));
+                }
+                if(fixedCuda&&mix!=0)
+                    ScheduleStats+=$" · SDK 上限 ×{StreamlineLimit} · 各倍率次数 ×1/2/3/4 {mix&65535}/{(mix>>16)&65535}/{(mix>>32)&65535}/{mix>>48}";
+                if(fixedCuda&&nvRetryMultiplier!=null)
+                    ScheduleStats+=nvRetryMultiplier(engine,0) switch{
+                        1=>" · 等待重启倍率",2=>" · 已按设置倍率重新启用",3=>" · 重新启用被拒绝",4=>" · 已跳过倍率重试",_=>""
+                    };
                 Limiter.ProbeCapacity(!guarded&&GpuCap==0&&pressure.Cap==0&&adaptive,factor,adaptiveTarget,missed,now);
+                string nvRate=multiplierRecovery.Observed is >0 and var measured
+                    ?$"{NvLabel} ×{measured}（设置 ×{requestedMultiplier}）":$"{NvLabel} ×{activeMultiplier}";
                 Rate=DlssActive&&submittedInputs>0&&info[1]==lastGenerated
                     ?$"{NvLabel} +0/s · {(SeparateHud&&hudCaptured==0?"缺底图，补帧暂停":"未生成")}"
-                    :$"{(DlssActive?NvLabel+$" ×{activeMultiplier}":IntelActive?$"XeFG ×{ActiveXe}":"FSR FG")} +{(info[1]-lastGenerated)*k:F0}/s";
+                    :$"{(DlssActive?nvRate:IntelActive?$"XeFG ×{ActiveXe}":"FSR FG")} +{(info[1]-lastGenerated)*k:F0}/s";
                 ActualRate=$"实际 {(info[2]-lastDisplay)*k:F0} FPS";
                 ComboHud=$"{ActualRate}  ·  {Rate}";
                 ComboStatus=$"{ComboHud} · 输入 {(submittedInputs+missed)*k:F0} · 跳过 {missed}";

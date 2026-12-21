@@ -17,7 +17,9 @@ int main(int argc,char** argv){
     }
     ComPtr<ID3D11Device> dev;ComPtr<ID3D11DeviceContext> ctx;
     HR(D3D11CreateDevice(adapter.Get(),adapter?D3D_DRIVER_TYPE_UNKNOWN:D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&dev,nullptr,&ctx));
+    if(spatial&&!strcmp(argv[1],"issue8"))return testOffscreen(dev.Get(),ctx.Get());
     if(spatial&&!strcmp(argv[1],"issue4")){
+        if(int rc=testOffscreen(dev.Get(),ctx.Get()))return rc;
         for(auto size:{std::pair{960u,505u},std::pair{1130u,594u}})
             if(int rc=testSpatialInputs(dev.Get(),ctx.Get(),1920,1009,size.first,size.second,true,true))return rc;
         for(auto size:{std::pair{1973u,1110u},std::pair{2560u,1440u},std::pair{2259u,1271u},std::pair{2954u,1662u}})

@@ -90,6 +90,13 @@ extern "C" __declspec(dllexport) const sodium::HostApi* sodiumStreamlineHost(UIN
     try{host();return &api;}catch(...){return nullptr;}
 }
 
+// Optional extension. Only the output worker may call this, after an Off
+// and a successful capability check on the same viewport. Keep HostApi v2.
+extern "C" __declspec(dllexport) int sodiumStreamlineEnableAtV1(UINT n){
+    if(!occupied||n<3||n>4||!(sodium::g_dlssgEngine.load()&1))return -3109;
+    return int(host().fg.enable(n));
+}
+
 // The renderer can unload between sessions while Streamline retains its
 // device. Keep the corresponding ReShade owner for exactly that binding.
 // Separate export so resident v2 hosts retain their original ABI.

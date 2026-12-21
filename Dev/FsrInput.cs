@@ -267,6 +267,10 @@ internal sealed unsafe partial class FrameGeneration
                     -1=>"着色器未就绪",-2=>"场景纹理未就绪",-3=>"入口布局不可读",
                     0=>"未见入口调用",_=>"未命中 Prepare"});
             string outcome=rc?.ToString()??"未提交";
+            if(!rc.HasValue&&xeUiReject!=null)why=xeUiReject;
+            else if(!rc.HasValue&&fsrRead==0&&spatialOptions is {Mode:1,Locked:true})
+                why="100% 无需放大，等待 UI 前目标";
+            outcome+=$" · 目标 后缓冲 {xeBackBinds} / 全尺寸离屏 {xeFullBinds} / 带深度 {xeDepthBinds} / 离屏配对 {xePairs}";
             FsrInputReport=$"XeSS FSR 追踪 · {DateTime.Now:HH:mm:ss} · 入口 {fsrRead} · 确认 {fsrConfirmed} · rc={outcome} · 首次拒绝 {why} · 兼容路径 {legacyReject??(chainStep==ChainStep.Ready?"已确认":legacyCandidate??"-")} · 调度 {fsrEventCount}（最多 48 条，T0 为空） · {fsrEvents}";
             log(FsrInputReport);
         }

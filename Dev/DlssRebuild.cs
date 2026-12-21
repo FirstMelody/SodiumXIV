@@ -10,6 +10,7 @@ internal sealed unsafe partial class FrameGeneration
     {
         internal readonly long IssuedAt=issuedAt;
         internal readonly bool NeedsSelection=needsSelection;
+        internal volatile bool AwaitingRange;
         internal OutputMode? Deferred;
         internal bool Late;
         internal long Deadline=issuedAt+10000;
@@ -44,6 +45,16 @@ internal sealed unsafe partial class FrameGeneration
             internal bool Stable(long now){lock(this)return count>=3&&now-last<=2000;}
         }
         internal volatile Sequence? Frames=needsSelection?null:new();
+        internal void RangeResolved(uint displayW,uint displayH,uint w,uint h){
+            lock(this){
+                if(!AwaitingRange||Frames is not {} seq||seq.Mode.DisplayW!=displayW||
+                   seq.Mode.DisplayH!=displayH||seq.Mode.Width!=w||seq.Mode.Height!=h)return;
+                // A SelectMode from a routine frame is not proof that the RTM
+                // consumed the new DLSS range. Count only subsequent Presents.
+                Frames=new(seq.Mode);
+                AwaitingRange=false;
+            }
+        }
         private int selections,sequences;
         internal void Selected(bool success,nint manager,uint w,uint h,uint displayW,uint displayH,int quality){
             if(!NeedsSelection)return;
@@ -156,7 +167,7 @@ internal sealed unsafe partial class FrameGeneration
     }
     internal void FinishDlssRebuild(long now,bool pending){
         if(pending||Rebuild is not {} request)return;
-        bool ready=request.Frames?.Stable(now)==true&&now-request.IssuedAt>=450;
+        bool ready=!request.AwaitingRange&&request.Frames?.Stable(now)==true&&now-request.IssuedAt>=450;
         if(!ready){
             if(request.Late||now<request.Deadline)return;
             // Stop blocking the settings UI. Do not restart on a timer or
@@ -168,7 +179,7 @@ internal sealed unsafe partial class FrameGeneration
             resizeAfter=0;
             FinishFlipCheck(true);
             isolatingDlss=false;
-            OutputNote($"渲染目标重建后未等到{(request.Frames==null?"成功选档":"连续画面")}，暂用原窗口，等待画面恢复 · {request.Summary()}");
+            OutputNote($"渲染目标重建后未等到{(request.Frames==null?"成功选档":request.AwaitingRange?"渲染范围更新":"连续画面")}，暂用原窗口，等待画面恢复 · {request.Summary()}");
             return;
         }
         if(request.Late)pendingMode??=request.Deferred;

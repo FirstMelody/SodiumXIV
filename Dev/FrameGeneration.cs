@@ -318,9 +318,13 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         cleanup.Release(uiTail);
         cleanup.Release(Limiter);
         Volatile.Write(ref easuContext,0);
-        if(easuHook!=null)cleanup.Run(easuHook.Disable);
+        foreach(var hook in dispatchHooks.Values)cleanup.Run(hook.Disable);
         if(fsrHook!=null)cleanup.Run(fsrHook.Disable);
-        easuCallbacks.Close(()=>{cleanup.Release(fsrHook);cleanup.Release(easuHook);});
+        easuCallbacks.Close(()=>{
+            cleanup.Release(fsrHook);
+            foreach(var hook in dispatchHooks.Values)cleanup.Release(hook);
+            dispatchHooks.Clear();
+        });
         if(targetHook!=null)cleanup.Run(targetHook.Disable);
         targetCallbacks.Close(()=>cleanup.Release(targetHook));
         lock(gate){

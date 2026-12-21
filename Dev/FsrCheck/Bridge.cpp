@@ -154,6 +154,10 @@ struct Engine {
     bool quarantine{};
     std::atomic<bool> nvReused{},nvModel{};
     std::atomic<bool> refreshCuda{};
+    using EnableAt=int(*)(UINT);
+    EnableAt nvEnableAt{};
+    std::atomic<UINT> nvRetry{},nvRetryState{};
+    std::atomic<UINT64> nvMix{};
     std::atomic<unsigned> nvPolicy{2},nvActual{2},nvLimit{};
     unsigned acceptedMax=2;
     bool multiplierRejected{};
@@ -484,15 +488,10 @@ struct Engine {
         printf(" device %.1f",duration<double,std::milli>(steady_clock::now()-startTime).count());
 #endif
         if(!unified){
-            ComPtr<IUnknown> gameDevice;
-            bool guarded=outputProxy||SUCCEEDED(a->QueryInterface(unwrapped,reinterpret_cast<void**>(gameDevice.GetAddressOf())));
-#ifdef FPCN_SMOKE_TEST
-            guarded|=testLegacyDevice;
-#endif
-            if(guarded){
-                recorded=CreateEventW(nullptr,FALSE,FALSE,nullptr);
-                if(!recorded){error=GetLastError();return -__LINE__;}
-            }
+            // An overlay can intercept Present without proxying either device.
+            // All original-window pairs need a bounded recording handshake.
+            recorded=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+            if(!recorded){error=GetLastError();return -__LINE__;}
         }
         D3D12_COMMAND_QUEUE_DESC qd{};
         CHECK(b->CreateCommandQueue(&qd,IID_PPV_ARGS(&queue)));
@@ -567,11 +566,14 @@ struct Engine {
             UINT detail{};
             using KeepOwner=void(*)(ID3D12Device*,ID3D12Device*);
             KeepOwner keepOwner=nullptr;
-            if(outputProxy){
-                HMODULE host{};
-                if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                        reinterpret_cast<LPCWSTR>(nv),&host))
+            HMODULE host{};
+            if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    reinterpret_cast<LPCWSTR>(nv),&host)){
+                nvEnableAt=reinterpret_cast<EnableAt>(GetProcAddress(host,"sodiumStreamlineEnableAtV1"));
+                if(outputProxy)
                     keepOwner=reinterpret_cast<KeepOwner>(GetProcAddress(host,"sodiumStreamlineKeepOwnerV1"));
+            }
+            if(outputProxy){
                 if(!keepOwner)return -3118;
             }
             auto start=GetTickCount64();
@@ -1166,21 +1168,18 @@ struct Engine {
         CHECK(ctx->Signal(sharedFence.Get(),frame*2-1));
         // A hooked Present can hold a lock the worker needs. Publish the
         // input first and never queue a game GPU wait for an unrecorded pair.
-        // Without a proxy, Present batches Signal and Wait as before.
-        if(recorded)ctx->Flush();
+        ctx->Flush();
         const bool warmup=reset;
         const UINT64 target=frame*2;
         busy=true;
         SetEvent(wake);
-        if(recorded){
-            DWORD result=WaitForSingleObject(recorded,500);
-            if(result!=WAIT_OBJECT_0){
-                error=result==WAIT_FAILED?GetLastError():WAIT_TIMEOUT;
-                fault=-3123;
-                return -3123;
-            }
-            if(int rc=fault.load())return rc;
+        DWORD result=WaitForSingleObject(recorded,500);
+        if(result!=WAIT_OBJECT_0){
+            error=result==WAIT_FAILED?GetLastError():WAIT_TIMEOUT;
+            fault=-3123;
+            return -3123;
         }
+        if(int rc=fault.load())return rc;
         CHECK(ctx->Wait(sharedFence.Get(),target));
         if(!warmup){
             CHECK(ctx->Wait(displayGate.Get(),target));
@@ -1608,6 +1607,10 @@ struct Engine {
             if(!plainOutput&&(multiplierRejected||nvStats.maxGenerated))
                 nvLimit=acceptedMax;
             UINT count=plainOutput?1:nvStats.presented;
+            // Distinguish a fixed x2 ceiling from mixed x1/x3 or intermittent
+            // passthrough with the same average. Sample only real SDK calls.
+            if(!plainOutput&&count>=1&&count<=4)
+                nvMix.fetch_add(1ull<<(16*(count-1)),std::memory_order_relaxed);
             previousPresents=count;
             displayCount+=count;
             if(count>1)generatedCount+=count-1;
@@ -1675,7 +1678,14 @@ struct Engine {
             if(!plain&&(nvFlags&1))plain=!sodium::validHudPair(input[5].shared.Get(),input[3].shared.Get(),W,H,color.format);
             // Only the worker owns SDK tokens. Re-issue Off/On after a
             // deliberate queue drain even when the cached multiplier is x2.
-            const bool refresh=refreshCuda.exchange(false);
+            // Some sessions accept a live multiplier change but continue to
+            // present only two frames. Re-enable directly at the known-good
+            // requested setting once. Never carry it into a different policy.
+            const UINT retry=nvRetry.exchange(0);
+            const bool rearm=retry&&!plain&&nvEnableAt&&nvPolicy.load()==retry&&
+                nv->active()&&nv->multiplier()==retry&&acceptedMax>=retry&&!multiplierRejected;
+            if(retry&&!rearm)nvRetryState=4;
+            const bool refresh=refreshCuda.exchange(false)||rearm;
             reset|=refresh;
             if((plain!=plainOutput||reset)&&submitted&&!wait(submitted))return -3120;
             reset|=plainOutput!=plain;
@@ -1692,7 +1702,13 @@ struct Engine {
             }
             if(!plain&&!nv->active()){
                 nvWarming=true;
-                if(int r=nv->enable())return failure(r,-3109);
+                if(int r=rearm?nvEnableAt(retry):nv->enable()){
+                    if(rearm)nvRetryState=3;
+                    if(!rearm||r==sodium::outOfVram)return failure(r,-3109);
+                    // If enabling high directly is unsupported, keep x2.
+                    multiplierRejected=true;acceptedMax=2;
+                    if(int fallback=nv->enable())return failure(fallback,-3109);
+                }else if(rearm)nvRetryState=2;
             }
             plainOutput=plain;
             if(!plain){
@@ -1889,7 +1905,7 @@ struct Engine {
                 const auto interval=std::max(1.f,dt-6.5f);
                 const bool warmup=reset;
                 busy=false;
-                if(recorded)SetEvent(recorded);
+                SetEvent(recorded);
                 if(!rc)pace(interval,warmup);
                 displayFence->Signal(value);
             }

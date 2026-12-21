@@ -51,7 +51,8 @@ SodiumXIV 是面向最终幻想 XIV（Dalamud API 15）的图形插件，由 C#�
 - **回归测试**：每次代码改动后运行：
   - `dotnet run --project tests/CoreTests.csproj -c Release`
   - 涉及生命周期、预设或 Lightwarden 面板时，按需补充运行 `tests/Lifecycle`、`tests/LightPanel` 或 `Dev/FlipTest/TestPresets.ps1`。
-- **发版规则**：仅在用户明确要求发版时执行。
+- **发版规则**：用户要求修复问题并回复对应 Issue 时，视为已明确授权发版，必须先发版再回复，无需再次确认。其他情况下仅在用户明确要求发版时执行。
   - 更新 `Dev/SodiumXIV.csproj` 中的 `<Version>`，提交后打 `vX.Y.Z` tag 并推送至 `origin`。
   - `repo.json` 由 GitHub Actions（`.github/workflows/build-release.yml`）自动更新，**不要手动编辑 `repo.json`**。
+  - 确认正式安装包可下载、插件索引和共享更新源已指向新版本后，再逐条回复，写明修复版本和发布链接。发布或同步失败时先向用户报告，暂缓发送修复通知。
   - 在 issue 或回复中说明验证程度时，如实区分“实机验证”“离线测试通过”与“日志推断”，不夸大。

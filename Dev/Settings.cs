@@ -450,6 +450,7 @@ public sealed partial class Plugin
         }
         var status=outputDraft.HasValue?"待应用":gen.Changing?"正在应用":gen.ExclusiveOutput?(gen.Enabled?"独占全屏 · FSR FG":"独占全屏 · 原生输出"):gen.Paused?"后台暂停，切回自动恢复":
             gen.Rebuild is { Late:true, Deferred:not null }?"等待画面稳定后恢复":
+            gen.WaitingForMemory?"显存充足后重试补帧":
             gen.SettingsMode(quality)!=gen.SelectedMode?"等待前台窗口":gen.WaitingForWorld?"进入游戏后补帧":
             gen.WaitingForXeScene?FrameGeneration.XeSceneWaitLabel:gen.Preparing?"正在准备":gen.RemainingSeconds>0?$"试用剩余 {gen.RemainingSeconds} 秒":
             gen.Combined?gen.ComboHud.Length>0?gen.ComboHud:"联合输出采样中":

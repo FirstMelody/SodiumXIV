@@ -229,7 +229,7 @@ internal sealed unsafe partial class FrameGeneration
         OutputMode.DlssFlip when !Rtx=>OutputMode.FsrFlip,
         _=>mode
     };
-    internal OutputMode SettingsMode(Configuration c)=>RouteEngine(deferredOutput??(!autoFlipDone&&!c.UseAutomaticOutput&&!Changing
+    internal OutputMode SettingsMode(Configuration c)=>RouteEngine(deferredOutput??memoryResume??(!autoFlipDone&&!c.UseAutomaticOutput&&!Changing
         ?OutputSettings.SavedMode(c):SelectedMode));
     internal bool Changing=>isolatingDlss||pendingMode.HasValue;
     internal OutputMode LastRequest {get;private set;}
@@ -270,6 +270,7 @@ internal sealed unsafe partial class FrameGeneration
         RequestMode(wanted);
     }
     internal void RequestMode(OutputMode mode,bool test=false){
+        CancelMemoryResume();
         if(Rebuild is { Late:true })Rebuild=null;
         mode=RouteEngine(mode);
         CancelAutomaticFg();

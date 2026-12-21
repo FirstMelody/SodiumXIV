@@ -236,3 +236,48 @@ API int applyEasuV1(EasuFrame* f,Session** session,const wchar_t* path,ID3D11Tex
     if(target.Get()!=back)return 3;
     return dispatchXe(session,path,f->image.Get(),z,motion,back,w,h,0,0,float(w),float(h),cut,preset,strength);
 }
+
+// The game can draw scene and HUD to a separate surface before its final
+// brightness pass. Validate the live colour-only binding before the UI bind.
+// The snapshot is still tied to the original swap chain, never to a candidate.
+API int applyOffscreenV1(EasuFrame* f,Session** session,const wchar_t* path,ID3D11Texture2D* z,
+    ID3D11Texture2D* motion,ID3D11Texture2D* back,ID3D11Texture2D* color,ID3D11Texture2D* uiDepth,
+    UINT w,UINT h,int cut,int preset,float strength,SpatialProbe* probe){
+    if(probe)*probe={};
+    auto reject=[&](const char* reason){if(probe)probe->reason=reason;return 3;};
+    if(!back||!color||!uiDepth||!z||!motion||color==back||color==z||color==motion||color==uiDepth)
+        return reject("offscreen resources");
+    ComPtr<ID3D11Device> dev;back->GetDevice(&dev);
+    D3D11_TEXTURE2D_DESC b{},o{},d{};back->GetDesc(&b);color->GetDesc(&o);uiDepth->GetDesc(&d);
+    for(auto t:{color,uiDepth}){
+        ComPtr<ID3D11Device> owner;t->GetDevice(&owner);
+        if(owner!=dev)return reject("offscreen device");
+    }
+    if(o.Width!=b.Width||o.Height!=b.Height||d.Width!=b.Width||d.Height!=b.Height||
+       d.SampleDesc.Count!=1||d.ArraySize!=1||!(d.BindFlags&D3D11_BIND_DEPTH_STENCIL))
+        return reject("offscreen dimensions/depth");
+    ComPtr<ID3D11DeviceContext> ctx;dev->GetImmediateContext(&ctx);
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ComPtr<ID3D11DepthStencilView> dsv;
+    if(!singleOutput(ctx.Get(),rtv,dsv)||!rtv||dsv)return reject("offscreen MRT/depth");
+    ComPtr<ID3D11Resource> bound;rtv->GetResource(&bound);
+    if(bound.Get()!=color)return reject("offscreen RTV mismatch");
+    D3D11_RENDER_TARGET_VIEW_DESC view{};rtv->GetDesc(&view);
+    if(view.ViewDimension!=D3D11_RTV_DIMENSION_TEXTURE2D||view.Texture2D.MipSlice)
+        return reject("offscreen RTV mip");
+    // A typeless texture has a typed RTV. Keep its encoded values when
+    // reading/writing through the private typed copy.
+    o.Format=easuFormat(view.Format);
+    if(auto reason=spatialRejection(dev.Get(),z,motion,o,w,h,true,true))return reject(reason);
+    UINT count=1;D3D11_VIEWPORT vp{};ctx->RSGetViewports(&count,&vp);
+    if(count!=1||!sceneView(vp,o.Width,o.Height))return reject("offscreen viewport");
+    const bool aa=w==o.Width&&h==o.Height;
+    if(!aa){
+        if(!f||!f->output){if(probe)probe->reason="verified offscreen game frame";return 5;}
+        if(f->pending||f->output!=back||f->depth!=z||f->motion!=motion||f->w!=w||f->h!=h)
+            return reject("offscreen snapshot mismatch");
+        f->reset();
+    }
+    return dispatchXe(session,path,aa?color:f->image.Get(),z,motion,color,w,h,0,0,float(w),float(h),
+        cut,preset,strength,aa?o.Format:DXGI_FORMAT_UNKNOWN,o.Format);
+}

@@ -11,6 +11,22 @@ internal sealed class VideoBudget
     internal int Level {get;private set;}
     internal bool Blocked {get;private set;}
     internal bool AvoidRebuild=>Blocked||hot>0||warm>=3;
+    private long resumeSample;
+    private int resumeCount;
+    // Releasing the proxy itself can clear Blocked while another client
+    // still holds most of the adapter budget. Require fresh foreground
+    // readings with room for the output resources and SDK working set.
+    internal bool ReadyToResume(long now,ulong usage,ulong capacity,uint width,uint height,bool eligible){
+        if(!eligible||AvoidRebuild||width==0||height==0||capacity==0||usage==0||
+           usage>=capacity*.80||capacity-usage<Math.Max(1280UL<<20,256UL*width*height)){
+            ResetResume();
+            return false;
+        }
+        if(resumeCount!=0&&now-resumeSample is <900 or >2500)resumeCount=0;
+        resumeSample=now;
+        return ++resumeCount>=5;
+    }
+    internal void ResetResume(){resumeCount=0;resumeSample=0;}
     // Lighting can run alone. Its earlier thresholds must never trip
     // Streamline retirement or change the NR resolution.
     internal int LightLevel {get;private set;}
@@ -35,6 +51,7 @@ internal sealed class VideoBudget
 
     internal uint Width(uint target)=>target<640?0:Level switch{1=>target*2/3,2=>target/2,_=>0};
     internal void Exhausted(long now){
+        ResetResume();
         Level=2;
         Blocked=true;
         blockedUntil=now+10000;
@@ -63,6 +80,33 @@ internal sealed class VideoBudget
         if(!Blocked&&(over>=5||lowReserve>=3||(streamline&&over>=2)))Exhausted(now);
         if(Blocked&&now>=blockedUntil&&safe>=5)Blocked=false;
         if(!Blocked&&cool>=20&&Level>0){Level--;cool=0;}
+    }
+}
+
+// The cached Streamline option is an acknowledgement, not a measurement.
+// A run of actual x2 presents is distinct from a mix of x1 and x3.
+internal struct CudaMultiplierRecovery
+{
+    private int windows,previous;
+    private bool tried;
+    internal int Observed=>windows>=3?previous:0;
+    internal void Hold(){windows=previous=0;}
+    internal bool Observe(int requested,int applied,int limit,bool eligible,bool safe,long ms,
+                          long completed,ulong attempts,ulong mix){
+        int actual=0;
+        if(eligible&&requested is 3 or 4&&applied==requested&&limit>=requested&&
+           ms is >=800 and <=1600&&completed>=10&&Math.Abs((long)attempts-completed)<=1){
+            for(int n=2;n<requested;n++){
+                long hits=(long)((mix>>(16*(n-1)))&0xffff);
+                if(hits<=completed+1&&hits*100>=completed*97){actual=n;break;}
+            }
+        }
+        if(actual==0){Hold();return false;}
+        windows=previous==actual?Math.Min(4,windows+1):1;
+        previous=actual;
+        if(tried||windows<4||!safe)return false;
+        tried=true;
+        return true;
     }
 }
 

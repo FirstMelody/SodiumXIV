@@ -1,4 +1,77 @@
 #pragma once
+// Reproduce a colour-only offscreen scene followed by a UI-depth command.
+// The visible back buffer stays green until the game performs its final blit.
+static int testOffscreen(ID3D11Device* device,ID3D11DeviceContext* ctx){
+    wchar_t path[MAX_PATH];GetFullPathNameW(L"bin\\libxess.dll",MAX_PATH,path,nullptr);
+    constexpr UINT W=1920,H=1080;
+    D3D11_TEXTURE2D_DESC d{};d.Width=W;d.Height=H;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> back,color,source,z,motion,ui,read;
+    ComPtr<ID3D11RenderTargetView> bv,cv,sv,mv;
+    HR(device->CreateTexture2D(&d,nullptr,&back));HR(device->CreateRenderTargetView(back.Get(),nullptr,&bv));
+    HR(device->CreateTexture2D(&d,nullptr,&source));HR(device->CreateRenderTargetView(source.Get(),nullptr,&sv));
+    auto stage=d;stage.Width=stage.Height=1;stage.BindFlags=0;stage.Usage=D3D11_USAGE_STAGING;stage.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    HR(device->CreateTexture2D(&stage,nullptr,&read));
+    d.Format=DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    D3D11_RENDER_TARGET_VIEW_DESC r{};r.Format=stage.Format;r.ViewDimension=D3D11_RTV_DIMENSION_TEXTURE2D;
+    HR(device->CreateTexture2D(&d,nullptr,&color));HR(device->CreateRenderTargetView(color.Get(),&r,&cv));
+    d.Format=DXGI_FORMAT_R16G16_FLOAT;
+    HR(device->CreateTexture2D(&d,nullptr,&motion));HR(device->CreateRenderTargetView(motion.Get(),nullptr,&mv));
+    d.Format=DXGI_FORMAT_R24G8_TYPELESS;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+    HR(device->CreateTexture2D(&d,nullptr,&z));HR(device->CreateTexture2D(&d,nullptr,&ui));
+    D3D11_DEPTH_STENCIL_VIEW_DESC dd{};dd.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;dd.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+    ComPtr<ID3D11DepthStencilView> dv;HR(device->CreateDepthStencilView(ui.Get(),&dd,&dv));
+    auto pixel=[&](ID3D11Texture2D* texture){
+        D3D11_BOX box{W/2,H/2,0,W/2+1,H/2+1,1};
+        ctx->CopySubresourceRegion(read.Get(),0,0,0,0,texture,0,&box);
+        D3D11_MAPPED_SUBRESOURCE map{};
+        if(FAILED(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&map)))return UINT(0);
+        UINT value=*static_cast<UINT*>(map.pData);ctx->Unmap(read.Get(),0);return value;
+    };
+    ctx->ClearState();
+    const float red[]={.85f,.1f,.2f,1},green[]={0,1,0,1},zero[4]{};
+    ctx->ClearRenderTargetView(bv.Get(),green);ctx->ClearRenderTargetView(sv.Get(),red);ctx->ClearRenderTargetView(mv.Get(),zero);
+    D3D11_VIEWPORT vp{0,0,float(W),float(H),0,1};ctx->RSSetViewports(1,&vp);
+    Session* s=nullptr;SpatialProbe probe{};EasuFrame f;f.image=source;
+    for(bool aa:{false,true}){
+        UINT w=aa?W:1476,h=aa?H:830;
+        auto apply=[&](ID3D11Texture2D* depth){
+            return applyOffscreenV1(aa?nullptr:&f,&s,path,z.Get(),motion.Get(),back.Get(),color.Get(),depth,w,h,1,aa?106:105,0,&probe);
+        };
+        ctx->ClearRenderTargetView(cv.Get(),aa?red:green);
+        f.output=back.Get();f.depth=z.Get();f.motion=motion.Get();f.w=w;f.h=h;
+        ctx->OMSetRenderTargets(1,bv.GetAddressOf(),nullptr);
+        if(apply(ui.Get())!=3)return 151;
+        ID3D11RenderTargetView* multi[]={cv.Get(),nullptr,bv.Get()};
+        ctx->OMSetRenderTargets(3,multi,nullptr);
+        if(apply(ui.Get())!=3)return 152;
+        ctx->OMSetRenderTargets(1,cv.GetAddressOf(),dv.Get());
+        if(apply(ui.Get())!=3)return 153;
+        ctx->OMSetRenderTargets(1,cv.GetAddressOf(),nullptr);
+        if(apply(source.Get())!=3)return 154;
+        vp.Width=960;ctx->RSSetViewports(1,&vp);
+        if(apply(ui.Get())!=3||s)return 155;
+        vp.Width=W;ctx->RSSetViewports(1,&vp);
+        if(!aa){
+            f.output=source.Get();if(apply(ui.Get())!=3)return 156;
+            f.output=back.Get();
+        }
+        auto start=GetTickCount64();
+        for(;;){
+            if(!aa){f.output=back.Get();f.depth=z.Get();f.motion=motion.Get();}
+            int rc=apply(ui.Get());if(!rc)break;
+            if(rc<0||rc>2||GetTickCount64()-start>20000){printf("#8 rc=%d %s\n",rc,probe.reason?probe.reason:"");return 157;}
+            Sleep(5);
+        }
+        if(!aa&&apply(ui.Get())!=5)return 158;
+        auto value=pixel(color.Get());
+        if((value&255)<150||((value>>8)&255)>80||pixel(back.Get())!=0xff00ff00||s->prevW!=w||s->prevH!=h)return 159;
+        printf("PASS #8 offscreen %ux%u UI bind guards, XeSS pixel=%08x, swap unchanged\n",w,h,value);
+        closeXe(s);s=nullptr;Sleep(150);
+    }
+    ctx->ClearState();return 0;
+}
+
 // #4: replay the initial portrait report and both scaled landscape reports.
 // Feed deliberately different colours through the scene, upscale and final
 // passes. Only the red, low-resolution source may reach the XeSS history.

@@ -12,6 +12,10 @@ internal sealed unsafe partial class FrameGeneration
     private const string EasuPath="shader/sm5/compute/fsr1easu.shcd";
     private delegate void DispatchCompute(nint context,uint x,uint y,uint z);
     private Hook<DispatchCompute>? easuHook;
+    // An overlay can replace the immediate-context Dispatch entry after
+    // login. Keep both trampolines until all callbacks have drained.
+    private readonly Dictionary<nint,Hook<DispatchCompute>> dispatchHooks=new();
+    private nint nextDispatch;
     private readonly CallbackLifetime easuCallbacks=new();
     private delegate* unmanaged<nint*,nint,nint,uint,uint,uint,void*,void*,void*,uint,uint,int> captureEasu;
     private delegate* unmanaged<nint,nint*,char*,void*,void*,void*,uint,uint,int,int,float,int> applyEasu;
@@ -23,7 +27,7 @@ internal sealed unsafe partial class FrameGeneration
     private uint chainWidth,chainHeight;
     private enum ChainStep:uint { Idle,Prepared,Upscaled,Sharpened,Output,Auxiliary,Rebound,Ready }
     private ChainStep chainStep;
-    private nint easuShader,easuFrame,easuContext,easuAddress;
+    private nint easuShader,easuFrame,easuContext;
     private int easuResult;
     // Lock order: gate -> easuGate. Dispatch never takes the output lock.
     private readonly object easuGate=new();
@@ -66,6 +70,7 @@ internal sealed unsafe partial class FrameGeneration
     }
     private void StopEasu(){
         Volatile.Write(ref easuContext,0);
+        nextDispatch=0;
         try{
             if(fsrHook?.IsEnabled==true)fsrHook.Disable();
             if(easuHook?.IsEnabled==true)easuHook.Disable();
@@ -121,10 +126,26 @@ internal sealed unsafe partial class FrameGeneration
             }
             var address=(nint)((ID3D11DeviceContext.Vtbl<ID3D11DeviceContext>*)context->lpVtbl)->Dispatch;
             if(address==0)throw new InvalidOperationException("未找到 Dispatch");
-            if(easuHook==null){
-                easuHook=Plugin.GameInterop.HookFromAddress<DispatchCompute>(address,OnEasuDispatch);
-                easuAddress=address;
-            }else if(easuAddress!=address)throw new InvalidOperationException("计算上下文已更换");
+            if(!dispatchHooks.TryGetValue(address,out var selected)){
+                if(dispatchHooks.Count!=0){
+                    // Wait for a stable address before installing a second
+                    // observer. Never build an unbounded chain of detours.
+                    if(nextDispatch!=address){nextDispatch=address;nextEasuProbe=now+500;return;}
+                    if(dispatchHooks.Count>=2)throw new InvalidOperationException("计算上下文反复更换");
+                }
+                Hook<DispatchCompute>? hook=null;
+                hook=Plugin.GameInterop.HookFromAddress<DispatchCompute>(address,
+                    (ctx,x,y,z)=>OnEasuDispatch(hook!,ctx,x,y,z));
+                dispatchHooks.Add(address,hook);
+                selected=hook;
+            }
+            nextDispatch=0;
+            if(selected!=easuHook){
+                Volatile.Write(ref easuContext,0);
+                if(easuHook?.IsEnabled==true)easuHook.Disable();
+                if(easuHook!=null)log("XeSS · 重新接入计算上下文");
+                easuHook=selected;
+            }
             if(!easuHook.IsEnabled)easuHook.Enable();
             EnableFsrInput();
             if(easuShader==identity&&Volatile.Read(ref easuContext)==(nint)context)return;
@@ -180,10 +201,10 @@ internal sealed unsafe partial class FrameGeneration
     }
     private static bool ChainGrid(uint x,uint y,uint z,uint w,uint h)=>
         z==1&&w>=128&&h>=72&&x==(w+7)/8&&y==(h+7)/8;
-    private void OnEasuDispatch(nint context,uint x,uint y,uint z){
+    private void OnEasuDispatch(Hook<DispatchCompute> hook,nint context,uint x,uint y,uint z){
         using var lease=easuCallbacks.Enter();
-        if(!lease.Entered){easuHook!.OriginalDisposeSafe(context,x,y,z);return;}
-        if(context==Volatile.Read(ref easuContext)&&UseXe){
+        if(!lease.Entered){hook.OriginalDisposeSafe(context,x,y,z);return;}
+        if(context==Volatile.Read(ref easuContext)&&hook==easuHook&&UseXe){
             try{
                 var dev=Device.Instance();
                 bool grid=dev!=null&&EasuGrid(x,y,z,dev->Width,dev->Height);
@@ -193,7 +214,7 @@ internal sealed unsafe partial class FrameGeneration
                 if(resizing||fsrTrace||(!Volatile.Read(ref processed)&&Volatile.Read(ref easuResult)!=1&&
                     (grid||chainTarget!=0||candidate||Volatile.Read(ref fsrPending.Prepare)!=0))){
                     lock(easuGate){
-                        bool active=!disposed&&UseXe&&context==Volatile.Read(ref easuContext);
+                        bool active=!disposed&&UseXe&&context==Volatile.Read(ref easuContext)&&hook==easuHook;
                         if(active&&resizing){
                             InvalidateFsr();
                             if(!processed){
@@ -222,7 +243,7 @@ internal sealed unsafe partial class FrameGeneration
                 log($"XeSS · EASU 取帧异常，继续空间追踪 · {e.Message}");
             }
         }
-        easuHook!.Original(context,x,y,z);
+        hook.Original(context,x,y,z);
     }
     private bool CaptureEasu(Device* dev,nint context,uint x,uint y,uint z,bool grid,bool chain){
         var sc=dev->SwapChain;

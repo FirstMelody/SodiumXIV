@@ -133,13 +133,13 @@ public:
         bound=r==R::eOk;
         return r;
     }
-    R enable() {
+    R enable(unsigned initial=2) {
         if (!bound || !latency || !configure || !mark || enabled) return R::eErrorInvalidState;
         sl::ReflexOptions reflex{};
         reflex.mode=sl::ReflexMode::eLowLatency;
         R r=latency(reflex);
         if (r!=R::eOk) return r;
-        r=setMultiplier(2);
+        r=setMultiplier(initial);
         enabled=r==R::eOk;
         if (!enabled) latency(sl::ReflexOptions{});
         return r;

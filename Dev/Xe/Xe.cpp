@@ -225,7 +225,8 @@ static bool inputFormat(DXGI_FORMAT f){
     return allowed(f)||f==DXGI_FORMAT_B8G8R8A8_UNORM||f==DXGI_FORMAT_B8G8R8X8_UNORM;
 }
 static int dispatchXe(Session** ref,const wchar_t* path,ID3D11Texture2D* color,ID3D11Texture2D* z,ID3D11Texture2D* motion,ID3D11Texture2D* dst,
-    UINT w,UINT h,float jx,float jy,float mx,float my,int cut,int preset,float strength,DXGI_FORMAT viewFormat=DXGI_FORMAT_UNKNOWN){
+    UINT w,UINT h,float jx,float jy,float mx,float my,int cut,int preset,float strength,
+    DXGI_FORMAT viewFormat=DXGI_FORMAT_UNKNOWN,DXGI_FORMAT outputView=DXGI_FORMAT_UNKNOWN){
     try{
         if(!ref||!path||!color||!z||!motion||!dst||!std::isfinite(mx)||!std::isfinite(my)||!std::isfinite(jx)||!std::isfinite(jy))return -2;
         D3D11_TEXTURE2D_DESC c{},d{},v{},o{};
@@ -233,6 +234,7 @@ static int dispatchXe(Session** ref,const wchar_t* path,ID3D11Texture2D* color,I
         // A typeless input must be copied into its bound SRV's compatible
         // typed format. Only the output needs typed UAV stores.
         if(viewFormat!=DXGI_FORMAT_UNKNOWN)c.Format=viewFormat;
+        if(outputView!=DXGI_FORMAT_UNKNOWN)o.Format=outputView;
         if(!inputFormat(c.Format)||!allowed(o.Format)||o.MipLevels!=1||v.Format!=DXGI_FORMAT_R16G16_FLOAT||
            (d.Format!=DXGI_FORMAT_R24G8_TYPELESS&&d.Format!=DXGI_FORMAT_D24_UNORM_S8_UINT))return -3;
         if(w<128||h<72||o.Width>7680||o.Height>4320||std::abs(jx)>.501f||std::abs(jy)>.501f)return -4;
@@ -445,9 +447,9 @@ API void observeSpatialV3(SpatialTrail* t,ID3D11Texture2D* back,ID3D11Texture2D*
 // Only static strings cross the call boundary, consumed before unloading Xe.
 struct SpatialProbe {const char* reason=nullptr;int slot=-1;};
 static const char* spatialRejection(ID3D11Device* dev,ID3D11Texture2D* depth,
-                          ID3D11Texture2D* velocity,const D3D11_TEXTURE2D_DESC& o,UINT w,UINT h,bool paired){
+                          ID3D11Texture2D* velocity,const D3D11_TEXTURE2D_DESC& o,UINT w,UINT h,bool paired,bool allowAA=false){
     if(!allowed(o.Format)||o.SampleDesc.Count!=1||o.ArraySize!=1||o.MipLevels!=1)return "output format";
-    if(w<128||h<72||w>=o.Width||h>=o.Height||w*3+2<o.Width||h*3+2<o.Height||
+    if(w<128||h<72||((w>=o.Width||h>=o.Height)&&!(allowAA&&w==o.Width&&h==o.Height))||w*3+2<o.Width||h*3+2<o.Height||
        std::abs(INT64(w)*o.Height-INT64(h)*o.Width)>3LL*std::max(o.Width,o.Height))return "scale/aspect";
     D3D11_TEXTURE2D_DESC d{},v{};depth->GetDesc(&d);velocity->GetDesc(&v);
     if(v.Format!=DXGI_FORMAT_R16G16_FLOAT||

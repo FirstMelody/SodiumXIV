@@ -16,6 +16,18 @@ static void Check(bool ok,string reason)
 }
 {
     int[] widths=[1920,1477,1280,1130,960,835,640];
+    var uiPair=new XeUiPair();
+    bool Bind(nint color,nint depth=0,nint back=1,nint swapDepth=2,bool full=true)=>
+        uiPair.Match(back,swapDepth,color,depth,depth!=0,full);
+    Check(!Bind(3)&&Bind(3,2)&&!Bind(3,2),"#8 one offscreen pair");
+    Check(!Bind(1)&&!Bind(1,2)&&!Bind(3)&&!Bind(4,2),"#8 direct and mismatched colour");
+    Check(!Bind(3)&&!Bind(3,4)&&!Bind(3)&&!Bind(3,2,back:5),"#8 depth and swap identity");
+    Check(!Bind(3)&&!Bind(3,4,swapDepth:4)&&!Bind(3,full:false)&&!Bind(3,2),"#8 replaced depth and small target");
+    Check(!Bind(3)&&!Bind(0,full:false)&&!Bind(3,2),"#8 unbind");
+    Check(!Bind(3),"#8 colour");
+    uiPair=default;
+    Check(!Bind(3,2),"#8 candidate cannot survive Present");
+    Console.WriteLine("PASS #8 offscreen scene and UI depth identity");
     for(int i=1;i<=7;i++){
         var xe=XeScale.From(i,75,true,0);
         Check(xe.Quality==107-i&&Math.Abs(xe.Ratio*1920-widths[i-1])<1,"XeSS SDK preset");

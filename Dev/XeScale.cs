@@ -1,5 +1,19 @@
 namespace FramePerfect;
 
+// DoSetTargetCommand precedes the actual D3D bind. Record only identities,
+// never retain or dereference a previous command's resources.
+internal struct XeUiPair
+{
+    private nint back,color,depth;
+    internal bool Match(nint swap,nint swapDepth,nint target,nint uiDepth,bool hasDepth,bool full){
+        bool ready=full&&hasDepth&&swap!=0&&swapDepth!=0&&target!=0&&target!=swap&&
+            swap==back&&swapDepth==depth&&uiDepth==depth&&color==target;
+        this=default;
+        if(!hasDepth&&full&&target!=swap){back=swap;color=target;depth=swapDepth;}
+        return ready;
+    }
+}
+
 // Applies only to the game's spatial input path. The RTX DLSS input path
 // already drives its own feature creation, range and sharpness.
 internal readonly record struct XeScale(int Mode,float Percent,bool Locked,float Sharpness)

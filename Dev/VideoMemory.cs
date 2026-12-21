@@ -10,6 +10,15 @@ internal sealed unsafe partial class FrameGeneration
     private IDXGIAdapter3* budgetAdapter;
     private long budgetLuid,nextBudget;
     private int budgetFault;
+    private OutputMode? memoryResume;
+    internal bool WaitingForMemory=>memoryResume.HasValue;
+    private bool memoryRetried;
+    private long memoryAdapter;
+    private void CancelMemoryResume(){
+        memoryResume=null;
+        memoryRetried=false;
+        budget.ResetResume();
+    }
     private uint budgetWidth;
     private StandaloneBridge? limitedBridge;
     internal uint BudgetWidth=>budgetWidth;
@@ -72,7 +81,7 @@ internal sealed unsafe partial class FrameGeneration
     private void UpdateBudget(long now,StandaloneBridge? bridge,uint target,bool allowNrRelief,uint modelUs,bool lighting){
         bool fault=Interlocked.Exchange(ref budgetFault,0)!=0;
         nextBudget=now+1000;
-        bool idle=!fault&&bridge==null&&NrPresent==null&&limitedBridge==null&&!Combined&&!Enabled&&!Changing&&
+        bool idle=!fault&&memoryResume==null&&bridge==null&&NrPresent==null&&limitedBridge==null&&!Combined&&!Enabled&&!Changing&&
            !budget.Blocked&&budget.Level==0&&!DlssActive&&!IntelActive;
         if(idle&&!lighting&&budget.LightLevel==0)return;
         int before=budget.Level;
@@ -98,10 +107,31 @@ internal sealed unsafe partial class FrameGeneration
         BudgetStatus=$"显存 {info.CurrentUsage>>20}/{info.Budget>>20} MiB · NR 宽度上限 {budgetWidth} · 暂停补帧 {budget.Blocked}";
         if(before!=budget.Level||blocked!=budget.Blocked||fault)log(BudgetStatus);
         if(budget.Blocked&&(Combined||Enabled||DlssActive||IntelActive||fault))StopForMemory();
+        else if(memoryResume is {} mode){
+            if(flipBlocked||AdapterLuid!=memoryAdapter||Generates(ActiveMode)){
+                CancelMemoryResume();
+                return;
+            }
+            bool eligible=InWorld&&!Paused&&!ExclusiveOutput&&!Changing&&Rebuild==null&&
+                PendingSettings==null&&retiringWorker==null&&flipCheck==null&&now>=AreaReadyAt&&
+                (ActiveMode==OutputMode.Native||showing)&&GameForeground();
+            if(!budget.ReadyToResume(now,info.CurrentUsage,info.Budget,DisplayWidth,DisplayHeight,eligible))return;
+            RequestMode(mode);
+            memoryRetried=true;
+            log($"显存余量已稳定，尝试恢复 {mode}");
+        }
     }
 
     private void StopForMemory(){
         bool plainFlip=ActiveMode==OutputMode.Flip;
+        // Preserve only a working session. A failed start, trial or pending
+        // edit must not turn into an unsolicited automatic start later.
+        memoryResume=!memoryRetried&&!Changing&&PendingSettings==null&&!ExclusiveOutput&&
+            !flipBlocked&&Rebuild==null&&
+            (Combined&&!trialRequested&&confirmedGeneration||Enabled&&trialEnd==0&&total>0)
+            ?ActiveMode:null;
+        memoryAdapter=AdapterLuid;
+        budget.ResetResume();
         CancelAutomaticFg();
         if(pendingMode is {} wanted&&Generates(wanted)){
             pendingMode=null;

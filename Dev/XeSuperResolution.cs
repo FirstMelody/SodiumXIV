@@ -11,6 +11,11 @@ internal sealed unsafe partial class FrameGeneration
     private delegate* unmanaged<void*,DXGI_ADAPTER_DESC*,int> adapterInfo;
     private delegate* unmanaged<nint*,char*,void*,void*,void*,void*,uint,uint,float,float,float,float,int,int> applyXe;
     private delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,int> spatial;
+    private delegate* unmanaged<nint,nint*,char*,void*,void*,void*,void*,void*,uint,uint,int,int,float,SpatialProbe*,int> applyOffscreen;
+    private XeUiPair xeUiPair;
+    private int xeBackBinds,xeFullBinds,xeDepthBinds,xePairs;
+    private string? xeUiReject;
+    private bool offscreenReported;
     [StructLayout(LayoutKind.Sequential)]
     private struct SpatialPass {
         public nint Target,Input;
@@ -166,6 +171,8 @@ internal sealed unsafe partial class FrameGeneration
         adapterInfo=(delegate* unmanaged<void*,DXGI_ADAPTER_DESC*,int>)NativeLibrary.GetExport(xeModule,"adapterInfo");
         applyXe=(delegate* unmanaged<nint*,char*,void*,void*,void*,void*,uint,uint,float,float,float,float,int,int>)NativeLibrary.GetExport(xeModule,"applyXe");
         spatial=(delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,int>)NativeLibrary.GetExport(xeModule,"replaceSpatialV2");
+        applyOffscreen=NativeLibrary.TryGetExport(xeModule,"applyOffscreenV1",out var offscreen)
+            ?(delegate* unmanaged<nint,nint*,char*,void*,void*,void*,void*,void*,uint,uint,int,int,float,SpatialProbe*,int>)offscreen:null;
         spatialV6=null;observeSpatialV3=null;observeSpatialV4=null;observeSpatialV5=null;
         spatialV5=null;
         if(NativeLibrary.TryGetExport(xeModule,"observeSpatial",out var observe)&&
@@ -192,6 +199,7 @@ internal sealed unsafe partial class FrameGeneration
         closeXe=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(xeModule,"closeXe");
     }
     private void ReleaseXe(){
+        offscreenReported=false;
         ReleaseEasu();
         if(xeSession!=0){closeXe(xeSession);xeSession=0;}
         xeCode=int.MinValue;lastXe=0;lastLoggedXe=0;seenSpatial=false;nextSpatialLog=0;
@@ -383,6 +391,9 @@ internal sealed unsafe partial class FrameGeneration
     }
     private void ResetScene(){
         ResetEasu(false);
+        xeUiPair=default;
+        xeBackBinds=xeFullBinds=xeDepthBinds=xePairs=0;
+        xeUiReject=null;
         ClearSpatialPass();
         if(!processed&&lastGameInput!=0){
             Interlocked.Exchange(ref lastGameInput,0);
@@ -499,6 +510,7 @@ internal sealed unsafe partial class FrameGeneration
         var target=unbind?null:cmd->RenderTargets[0].Value;
         var cfg=GraphicsConfig.Instance();
         if((!unbind&&target==null)||cfg==null||cfg->GraphicsRezoUpscaleType!=1){
+            xeUiPair=default;
             if(consecutiveSpatial)lock(gate)ClearSpatialPass();
             if(target!=null&&cfg!=null&&cfg->GraphicsRezoUpscaleType==2)
                 targets[targetCount++%targets.Length]=(nint)target;
@@ -507,12 +519,23 @@ internal sealed unsafe partial class FrameGeneration
         var dev=Device.Instance();
         var sc=dev==null?null:dev->SwapChain;
         if(!UseXe||sc==null||sc->BackBuffer==null||sc->BackBuffer->D3D11Texture2D==null||(!unbind&&target->D3D11Texture2D==null)){
+            xeUiPair=default;
             if(consecutiveSpatial)lock(gate)ClearSpatialPass();
             return;
         }
         var back=sc->BackBuffer->D3D11Texture2D;
         bool output=!unbind&&target->D3D11Texture2D==back;
-        if(!output||cmd->DepthBuffer==null){
+        bool full=!unbind&&!output&&target->ActualWidth==dev->Width&&target->ActualHeight==dev->Height;
+        var uiDepth=cmd->DepthBuffer;
+        bool offscreen=xeUiPair.Match((nint)back,sc->DepthStencil==null?0:(nint)sc->DepthStencil->D3D11Texture2D,
+            full?(nint)target->D3D11Texture2D:0,uiDepth==null?0:(nint)uiDepth->D3D11Texture2D,uiDepth!=null,full);
+        if(fsrTrace){
+            if(output)xeBackBinds++;
+            if(full)xeFullBinds++;
+            if((full||output)&&uiDepth!=null)xeDepthBinds++;
+            if(offscreen)xePairs++;
+        }
+        if(!offscreen&&(!output||uiDepth==null)){
             // OnTarget runs before the bind. Only inspect scaled colour passes.
             uint width=0,height=0;
             var manager=RenderTargetManager.Instance();
@@ -568,9 +591,13 @@ internal sealed unsafe partial class FrameGeneration
         // An announced auxiliary target without a following colour bind
         // never proved a link to this backbuffer.
         if(spatialTrail.Pending!=0)lock(gate)ClearSpatialPass("提交前仍有待验证目标");
-        if(!scenePass)return;
+        if(!offscreen&&!scenePass)return;
         lock(gate)try{
             if(disposed||!UseXe)return;
+            if(offscreen&&(applyOffscreen==null||dev->RequestResolutionChange!=0)){
+                xeUiReject??=applyOffscreen==null?"缺少离屏接口":"正在重建";
+                return;
+            }
             var rt=RenderTargetManager.Instance();
             if(rt==null||rt->DepthStencil==null||rt->Velocity==null)return;
             if(!SpatialSize(rt,dev,cfg->GraphicsRezoScale,out uint w,out uint h,out bool paired)){
@@ -584,6 +611,7 @@ internal sealed unsafe partial class FrameGeneration
                 Math.Abs(h-dev->Height*spatialOptions.Ratio)>3){
                 ReportXe(4,w,h,true);return;
             }
+            if(offscreen&&!paired){xeUiReject??="离屏输入未配对";return;}
             if(spatialTrail.Scene.Target!=0&&(!paired||!SameSpatialInputs(rt,w,h)))ClearSpatialPass("提交时输入变化");
             // Finish any in-flight snapshot before consuming it under gate.
             lock(easuGate)processed=true;
@@ -601,7 +629,20 @@ internal sealed unsafe partial class FrameGeneration
                 if(observeSpatialV4==null)paired&=rt->DepthStencil->ActualWidth==w&&rt->DepthStencil->ActualHeight==h;
                 int rc=3;
                 bool chained=chainStep==ChainStep.Ready;
-                if((chained||easuResult==1)&&paired&&dev->RequestResolutionChange==0){
+                if(offscreen){
+                    rc=applyOffscreen(chained||easuResult==1?easuFrame:0,sessionPtr,file,depth,motion,back,
+                        target->D3D11Texture2D,uiDepth->D3D11Texture2D,w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness,&probe);
+                    if(rc==3){
+                        // A rejected candidate cannot consume a later direct bind.
+                        if(fsrTrace&&probe.Reason!=0)xeUiReject??=Marshal.PtrToStringAnsi(probe.Reason);
+                        lock(easuGate)processed=false;
+                        return;
+                    }
+                    if(rc==0&&!offscreenReported){
+                        log($"XeSS · 离屏 UI 前输入 {w}×{h} → {dev->Width}×{dev->Height}");
+                        offscreenReported=true;
+                    }
+                }else if((chained||easuResult==1)&&paired&&dev->RequestResolutionChange==0){
                     rc=applyEasu(easuFrame,sessionPtr,file,depth,motion,target->D3D11Texture2D,
                         w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness);
                     if(fsrTrace&&(rc==3||rc<0)){
@@ -649,6 +690,10 @@ internal sealed unsafe partial class FrameGeneration
             }
             if(capturingSpatialGame)reset=lastGameInput==0||Environment.TickCount64-lastGameInput>100?1:0;
             Capture(w,h,0,0,w,h,(byte)reset);
+            // Capture arms the HUD probe after the colour-only bind. Seed
+            // that verified bind so OnTarget can save the scene before UI.
+            if(offscreen&&afterEval)
+                hudProbe.Scene.Match((nint)target->D3D11Texture2D,false,true,false,false);
             sceneBound=hudProbe.Color=true;
         }finally{
             capturingSpatialGame=false;

@@ -36,6 +36,12 @@ internal sealed unsafe class DlssController : IDisposable
     // RVA 0x352350  bool RtmDlssRange(uint2* displaySize, uint2* optimal, uint2* min, uint2* max) (pointer stored at RTM+0x730)
     private const string SigRangeCallback = "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 41 56 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 49 8B F9 49 8B F0";
 
+    // The dynamic-resolution controller dispatches the same RTM notification
+    // on a pending dynamic update or when leaving dynamic resolution. Its
+    // handler requests a target-only update (+7B), not ResizeBuffers (+7A).
+    private const string SigRtmRefresh = "80 7A 45 00 75 09 80 BB 08 07 00 00 00 75 5A 41 80 F8 02 74 06 80 7A 44 00 74 27 80 7A 45 00 74 1B 80 7A 48 00 75 42 0F B7 83 00 07 00 00";
+    private const string SigRtmSubmit = "48 89 86 20 07 00 00 48 8B 05 ?? ?? ?? ?? C6 40 7B 01 B0 01";
+
     // RVA 0x374CB0  bool DlssManager::CreateFeature(DlssManager*)
     private const string SigCreateFeature = "40 56 48 83 EC 20 F6 81 81 01 00 00 01 48 8B F1 75 08 32 C0 48 83 C4 20";
 
@@ -47,6 +53,7 @@ internal sealed unsafe class DlssController : IDisposable
     private const int CfgRadialBlur = 0x28;
     private const int CfgDynEnable = 0x44;
     private const int CfgDynActive = 0x45;
+    private const int CfgDynRefresh = 0x48;
     private const int CfgDynThreshold = 0x49;
     private const int CfgRezoScale = 0x4C; // float, 3D resolution scale slider / 100
     private const int CfgUpscaleType = 0x54; // 1 = FSR, 2 = DLSS
@@ -67,6 +74,7 @@ internal sealed unsafe class DlssController : IDisposable
     private const int RtmTargetH = 0x702;
     private const int RtmMaxH = 0x704;
     private const int RtmMinH = 0x706;
+    private const int RtmWasDynamic = 0x708;
     private const int RtmGpuMs = 0x70C;
     private const int RtmFrameAvg = 0x710;
     private const int RtmScale = 0x71C;
@@ -120,8 +128,7 @@ internal sealed unsafe class DlssController : IDisposable
     private long lastApplyRequest = -1001;
     private (byte, byte)? lastWatch;
     private readonly PoseDlss poseDlss=new();
-    private long selectCalls;
-    private long selectCallsAtApply;
+    private readonly bool targetRefreshVerified;
     private long? verifyApplyAt;
     private bool forceRecreate = true;
     private volatile bool recoverNrCreate;
@@ -180,6 +187,11 @@ internal sealed unsafe class DlssController : IDisposable
             return;
         }
         pendingApply=forceRecreate=config.Enabled;
+        try{
+            targetRefreshVerified=Plugin.SigScanner.TryScanText(SigRtmRefresh,out _) &&
+                Plugin.SigScanner.TryScanText(SigRtmSubmit,out _);
+        }catch(Exception e){log.Warn("RTM 入口检查失败 · "+e.Message);}
+        if(!targetRefreshVerified)log.Warn("未识别 RTM 局部刷新，DLSS 设置等待游戏重新选档");
         this.LogConfig("startup");
 
         try{
@@ -240,7 +252,6 @@ internal sealed unsafe class DlssController : IDisposable
         if(!lease.Entered)return selectHook!.OriginalDisposeSafe(dlss,displaySize,flag);
         this.dlssManager = dlss;
         var rebuild=Pacing?.Generation?.Rebuild;
-        Interlocked.Increment(ref this.selectCalls);
         var cfg = (byte*)GraphicsConfig.Instance();
         var active = this.config.Enabled && this.config.Mode != DlssMode.GameDefault && cfg != null && cfg[CfgUpscaleType] == 2;
 
@@ -341,6 +352,7 @@ internal sealed unsafe class DlssController : IDisposable
     {
         using var lease=callbacks.Enter();
         if(!lease.Entered)return rangeHook!.OriginalDisposeSafe(displaySize,optimal,min,max);
+        var request=Pacing?.Generation?.Rebuild;
         var result = this.rangeHook!.Original(displaySize, optimal, min, max);
 
         try
@@ -365,6 +377,9 @@ internal sealed unsafe class DlssController : IDisposable
                 min[1] = max[1] = h;
                 locked = true;
             }
+
+            if(result!=0&&request is { AwaitingRange:true }&&displaySize!=null&&optimal!=null)
+                request.RangeResolved(displaySize[0],displaySize[1],optimal[0],optimal[1]);
 
             // outputs are uninitialised stack memory when the callback fails (FSR), so don't print them then
             var line = result == 0
@@ -588,26 +603,13 @@ internal sealed unsafe class DlssController : IDisposable
         if (!pendingApply && this.verifyApplyAt.HasValue && Environment.TickCount64 >= this.verifyApplyAt.Value)
         {
             this.verifyApplyAt = null;
-            if (Interlocked.Read(ref this.selectCalls) == this.selectCallsAtApply && cfg != null && cfg[CfgUpscaleType] == 2)
+            if (output?.Rebuild is { AwaitingRange:true, Late:false } && needsSelection && FrameGeneration.GameForeground())
             {
-                // Plan B: make the game's own dynamic-resolution controller fire its render-target rebuild event
-                // (RTM+0x700 != RTM+0x702) while the device's full-rebuild flag is set, so the rebuild takes the
-                // full path that re-queries DLSS.
-                var rtm = (byte*)RenderTargetManager.Instance();
-                var device = (byte*)Device.Instance();
-                if (rtm != null && device != null && *(ushort*)(rtm + RtmAppliedH) > 1)
-                {
-                    // Still isolated from the first request. Invalidate all
-                    // pre-nudge frame confirmations before touching the RTM.
-                    output?.DlssRebuildIssued(Environment.TickCount64,true);
-                    device[DevRequestResolutionChange] = 1;
-                    *(ushort*)(rtm + RtmTargetH) = (ushort)(*(ushort*)(rtm + RtmAppliedH) - 1);
-                    this.log.Warn("resolution-change request did not reach DLSS SelectMode within 3s; nudged the RTM controller (plan B)");
-                }
-                else
-                {
-                    this.log.Warn("resolution-change request did not reach DLSS SelectMode within 3s (RTM not ready)");
-                }
+                // A retry must never promote an internal size change to a swap-chain resize.
+                var dev=Device.Instance();
+                if(dev!=null&&dev->RequestResolutionChange==0&&
+                   RefreshTargets((nint)cfg,(nint)RenderTargetManager.Instance(),targetRefreshVerified))
+                    log.Warn("DLSS 尚未返回渲染范围，已再请求一次局部刷新");
             }
         }
 
@@ -620,26 +622,45 @@ internal sealed unsafe class DlssController : IDisposable
         }
     }
 
-    /// <summary>Re-run the game's render-target/DLSS setup so a new mode takes effect immediately.
-    /// The game recreates its render targets, so the screen blinks once.</summary>
+    /// <summary>Re-run the game's render-target/DLSS setup after output retirement.</summary>
     public void ApplyNow(string reason)
     {
         this.pendingApplyReason = this.pendingApply && this.pendingApplyReason != reason ? $"{this.pendingApplyReason} + {reason}" : reason;
         this.pendingApply = true;
     }
 
+    internal static bool RefreshTargets(nint config,nint targets,bool verified)
+    {
+        var cfg=(byte*)config;
+        var rtm=(byte*)targets;
+        if(!verified||cfg==null||rtm==null||cfg[CfgUpscaleType]!=2||
+           cfg[CfgDynActive]>1||cfg[CfgDynRefresh]>1||rtm[RtmWasDynamic]>1)return false;
+        // Leave the game in control of both heights and the active mode. It
+        // consumes these flags when it queries the new min/max via RangeDetour.
+        if(cfg[CfgDynActive]!=0)cfg[CfgDynRefresh]=1;
+        else rtm[RtmWasDynamic]=1;
+        return true;
+    }
+
     private bool RequestResolutionChange(string reason,FrameGeneration? output=null,bool needsSelection=false)
     {
         var device = (byte*)Device.Instance();
-        if (device == null || RenderTargetManager.Instance() == null)
+        var cfg=(byte*)GraphicsConfig.Instance();
+        var rtm=RenderTargetManager.Instance();
+        if (device == null || rtm == null || cfg==null || device[DevRequestResolutionChange]!=0)
             return false;
 
         this.lastApplyRequest = Environment.TickCount64;
-        selectCallsAtApply=Interlocked.Read(ref selectCalls);
         output?.DlssRebuildIssued(lastApplyRequest,needsSelection);
+        if(needsSelection&&output?.Rebuild is {} request)request.AwaitingRange=true;
         pendingApply=false;
-        device[DevRequestResolutionChange] = 1;
-        this.log.Info($"Requested render-target rebuild ({reason}); device size={*(uint*)(device + DevWidth)}x{*(uint*)(device + DevHeight)}");
+        if(needsSelection||cfg[CfgUpscaleType]==2){
+            bool notified=RefreshTargets((nint)cfg,(nint)rtm,targetRefreshVerified);
+            log.Info($"DLSS 局部刷新 · {reason} · {(notified?"已通知渲染目标管理器":"等待游戏自行刷新")}");
+        }else if(cfg[CfgUpscaleType]==1){
+            device[DevRequestResolutionChange] = 1;
+            log.Info($"Requested spatial render-target rebuild ({reason}); device size={*(uint*)(device + DevWidth)}x{*(uint*)(device + DevHeight)}");
+        }
         return true;
     }
 

@@ -187,11 +187,28 @@ API int nvStartup(Engine* e,UINT* timings){
     timings[0]=e->nvInitMs;timings[1]=e->nvBindMs;
     return (e->nvReused?2:1)|(e->nvModel?4:0);
 }
+API UINT64 nvPresentMixV1(Engine* e){
+    return e&&e->useNv?e->nvMix.exchange(0):0;
+}
+API int nvRetryMultiplierV1(Engine* e,UINT multiplier){
+    if(!multiplier)return e?int(e->nvRetryState.load()):0;
+    if(!e||!e->useNv||!(e->nvFlags&1)||multiplier<3||multiplier>4||
+       e->nvPolicy.load()!=multiplier||e->nvActual.load()!=multiplier||e->nvLimit.load()<multiplier)return 0;
+    if(!e->nvEnableAt)return -1; // Resident host predates this extension.
+    e->nvRetryState=1;
+    e->nvRetry=multiplier;
+    return 1;
+}
 API int nvOptions(Engine* e,int multiplier,int target){
     if(!e||!e->useNv)return 2;
     if(multiplier>0||target>0){
         const unsigned cap=multiplier==0?4u:unsigned(std::clamp(multiplier,2,4));
-        e->nvPolicy=cap|(unsigned(std::clamp(target,0,480))<<8);
+        unsigned policy=cap|(unsigned(std::clamp(target,0,480))<<8);
+        if(e->nvPolicy.exchange(policy)!=policy){
+            e->nvRetry=0;
+            e->nvRetryState=0;
+            e->nvMix=0;
+        }
     }
     return int(e->nvActual.load());
 }

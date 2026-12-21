@@ -117,7 +117,7 @@ if([Runtime.InteropServices.Marshal]::SizeOf([type]$stepType) -ne 24){throw 'XeS
 $xeHash=(Get-Content "$($emptyRoot.FullName)/XeSS/bridge.sha256" -Raw).Trim()
 $xeBridge=[Runtime.InteropServices.NativeLibrary]::Load("$($emptyRoot.FullName)/XeSS/$xeHash.dll")
 try{
-    foreach($symbol in 'observeSpatial','observeSpatialV2','replaceSpatialV2','replaceSpatialV3','replaceSpatialV4','replaceSpatialV5','observeSpatialV3','observeSpatialV4','observeSpatialV5','replaceSpatialV6','captureEasuV1','captureSpatialChainV1','captureSpatialChainV2','readFsrRouteV1','inspectFsrV1','captureFsrV1','applyEasuV1','resetEasuV1'){
+    foreach($symbol in 'observeSpatial','observeSpatialV2','replaceSpatialV2','replaceSpatialV3','replaceSpatialV4','replaceSpatialV5','observeSpatialV3','observeSpatialV4','observeSpatialV5','replaceSpatialV6','captureEasuV1','captureSpatialChainV1','captureSpatialChainV2','readFsrRouteV1','inspectFsrV1','captureFsrV1','applyEasuV1','applyOffscreenV1','resetEasuV1'){
         [void][Runtime.InteropServices.NativeLibrary]::GetExport($xeBridge,$symbol)
     }
     'PASS: XeSS EASU, V6 trail ABI and legacy bridge exports'
@@ -1115,6 +1115,28 @@ try{
         if($blocked.GetValue($memory) -or $pending.GetValue($memory).ToString() -ne 'Flip'){throw 'Manual Flip retry blocked after VRAM fault'}
         'PASS: VRAM fault allows FG fallback, blocks repeated plain Flip and allows manual retry'
     }finally{$memory.Dispose()}
+    foreach($scenario in 'working','draft','startup','retry','trial','switch'){
+        $memory=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+        try{
+            foreach($field in 'Combined','DlssActive','DlssXefg'){$type.GetField($field,$flags).SetValue($memory,$true)}
+            $type.GetField('confirmedGeneration',$flags).SetValue($memory,($scenario -ne 'startup'))
+            $type.GetField('memoryRetried',$flags).SetValue($memory,($scenario -eq 'retry'))
+            $type.GetField('trialRequested',$flags).SetValue($memory,($scenario -eq 'trial'))
+            if($scenario -eq 'switch'){$pending.SetValue($memory,[Enum]::Parse($modes,'Native'))}
+            if($scenario -eq 'draft'){
+                $property=$type.GetProperty('PendingSettings',$flags)
+                $property.SetValue($memory,[Activator]::CreateInstance([Nullable]::GetUnderlyingType($property.PropertyType)))
+            }
+            $type.GetMethod('StopForMemory',$flags).Invoke($memory,@())
+            $intent=$type.GetField('memoryResume',$flags)
+            if($scenario -eq 'working'){
+                if($intent.GetValue($memory).ToString() -ne 'CudaFlip'){throw 'Lost confirmed CUDA session on budget stop'}
+                $type.GetMethod('RequestMode',$flags).Invoke($memory,@([Enum]::Parse($modes,'Flip'),$false))
+            }
+            if($null -ne $intent.GetValue($memory)){throw "Automatic memory recovery overrode $scenario"}
+        }finally{$memory.Dispose()}
+    }
+    'PASS: #13 VRAM preserves working CUDA only, respects cancel, draft, trial, switch and one retry'
     $outputError=$type.GetMethod('ColorError',$static)
     foreach($code in -4108,-4109,-4110){
         $reason=$outputError.Invoke($null,@($code))
@@ -1156,6 +1178,41 @@ try{
 'PASS: persistent Flip, transient modes, commands, diagnostics, bounded recovery and crash guard'
 $worker=$type.GetField('retiringWorker',$flags)
 $started=$type.GetField('retirementStarted',$flags)
+# #16. Replay the two controller paths with canaries around every field.
+# Changing Quality/DLAA must not edit the requested/applied height or queue a resize.
+$refresh=$asm.GetType('FramePerfect.DlssController',$true).GetMethod('RefreshTargets',$static)
+$graphics=[Runtime.InteropServices.Marshal]::AllocHGlobal(0x80)
+$targets=[Runtime.InteropServices.Marshal]::AllocHGlobal(0x740)
+try{
+    foreach($dynamic in 0,1){
+        $configBytes=[byte[]]::new(0x80)
+        $targetBytes=[byte[]]::new(0x740)
+        $configBytes[0x54]=2
+        $configBytes[0x45]=$dynamic
+        [BitConverter]::GetBytes([int]0x05A005A0).CopyTo($targetBytes,0x700)
+        [Runtime.InteropServices.Marshal]::Copy($configBytes,0,$graphics,$configBytes.Length)
+        [Runtime.InteropServices.Marshal]::Copy($targetBytes,0,$targets,$targetBytes.Length)
+        if($refresh.Invoke($null,@($graphics,$targets,$false))){throw 'Unverified RTM layout accepted'}
+        foreach($attempt in 1,2){
+            if(!$refresh.Invoke($null,@($graphics,$targets,$true))){throw 'Missing RTM request'}
+        }
+        if($dynamic){$configBytes[0x48]=1}else{$targetBytes[0x708]=1}
+        foreach($buf in @(@($graphics,$configBytes),@($targets,$targetBytes))){
+            $actual=[byte[]]::new($buf[1].Length)
+            [Runtime.InteropServices.Marshal]::Copy($buf[0],$actual,0,$actual.Length)
+            if([Convert]::ToHexString($actual) -ne [Convert]::ToHexString($buf[1])){throw 'Unrelated RTM field modified'}
+        }
+    }
+    [Runtime.InteropServices.Marshal]::WriteByte($graphics,0x54,1)
+    if($refresh.Invoke($null,@($graphics,$targets,$true))){throw 'DLSS refresh on spatial route'}
+    [Runtime.InteropServices.Marshal]::WriteByte($graphics,0x54,2)
+    [Runtime.InteropServices.Marshal]::WriteByte($graphics,0x45,2)
+    if($refresh.Invoke($null,@($graphics,$targets,$true))){throw 'Unexpected game state accepted'}
+}finally{
+    [Runtime.InteropServices.Marshal]::FreeHGlobal($graphics)
+    [Runtime.InteropServices.Marshal]::FreeHGlobal($targets)
+}
+'PASS: #16 DLSS target-only requests preserve both 1440p heights and reject unknown layouts'
 # #10. Drive the real framework barrier with a controllable kernel wait handle.
 $prepareRebuild=$type.GetMethod('PrepareDlssRebuild',$flags)
 $issueRebuild=$type.GetMethod('DlssRebuildIssued',$flags)
@@ -1224,6 +1281,21 @@ foreach($case in 'Flip','DlssFlip','CudaFlip','IntelFlip','FsrFlip','Fsr'){
         $selected.Invoke($ticket, $valid12)
         $oldFrames=$frames.GetValue($ticket)
         $presented=$oldFrames.GetType().GetMethod('Presented',$flags)
+        if($case -eq 'DlssFlip'){
+            $range=$ticket.GetType().GetMethod('RangeResolved',$flags)
+            $waiting=$ticket.GetType().GetField('AwaitingRange',$flags)
+            $waiting.SetValue($ticket,$true)
+            foreach($t in 1410L,1430L,1450L){$presented.Invoke($oldFrames,@([IntPtr]1,$true,$t))}
+            $range.Invoke($ticket,@(1920u,1080u,1920u,1080u))
+            $endRebuild.Invoke($g,@(1500L,$false))
+            if(!$waiting.GetValue($ticket) -or !$barrier.GetValue($g)){throw 'Wrong RTM range released the barrier'}
+            $range.Invoke($ticket,@(1920u,1080u,1477u,831u))
+            $endRebuild.Invoke($g,@(1510L,$false))
+            if($waiting.GetValue($ticket) -or !$barrier.GetValue($g) -or $frames.GetValue($ticket) -eq $oldFrames){
+                throw 'Accepted pre-refresh Presents'
+            }
+            'PASS: #16 RTM confirmation requires matching display, optimal size and new frames'
+        }
         $issueRebuild.Invoke($g,@(4000L,$true))
         $selected.Invoke($ticket, $valid12)
         foreach($t in 4410L,4430L,4450L){$presented.Invoke($oldFrames,@([IntPtr]1,$true,$t))}

@@ -161,6 +161,7 @@ internal static class CongestionTests
         CheckFocusAndUi();
         CheckQueueRecovery();
         CheckVideoBudget();
+        CheckIssue13();
         // Relative log times, offered frames, rounded submits/s, skips, busy skips, mean Present ms.
         // Two separate slow intervals, then the first samples after returning to the foreground.
         (int time,int inputs,int submitted,int missed,int busy,int present)[] replay=[
@@ -267,6 +268,46 @@ internal static class CongestionTests
         for(int i=0;i<2;i++)q.Observe(true,24,0,1000,false,36,1);
         if(q.Cap<28)throw new Exception("probe cooldown frozen while busy");
         Console.WriteLine("PASS queue headroom, saturation, cooldown, focus, UI and manual caps");
+    }
+
+    static void CheckIssue13(){
+        var b=new VideoBudget();
+        long clock=10000;
+        bool Sample(int used,int capacity,bool foreground=true,int interval=1000){
+            ulong u=(ulong)used<<20,c=(ulong)capacity<<20;
+            b.Observe(clock+=interval,u,c,true);
+            return b.ReadyToResume(clock,u,c,2560,1440,foreground);
+        }
+        Sample(4160,4283);Sample(4203,4283);Sample(4223,4283);
+        if(!b.Blocked)throw new Exception("#13 missed second client pressure");
+        for(int i=0;i<20;i++)if(Sample(3978,4992))throw new Exception("#13 premature resume");
+        if(b.Blocked)throw new Exception("#13 manual retry still blocked");
+        for(int i=0;i<4;i++)if(Sample(3827,7181))throw new Exception("#13 short relief");
+        if(Sample(3827,7181,false)||Sample(0,0)||Sample(3827,7181)||Sample(3827,7181,interval:3000))
+            throw new Exception("#13 stale memory samples");
+        for(int i=1;i<=4;i++)if(Sample(3827,7181)!=(i==4))throw new Exception("#13 foreground resume");
+        b.Exhausted(clock);
+        if(Sample(3827,7181))throw new Exception("#13 re-entry into blocked state");
+
+        CudaMultiplierRecovery m=default;
+        bool Tick(int requested=4,int applied=4,int limit=4,int real=29,int hits=29,int factor=2,
+                  bool eligible=true,bool safe=true,int ms=1000,int? attempts=null)=>
+            m.Observe(requested,applied,limit,eligible,safe,ms,real,(ulong)(attempts??real),(ulong)hits<<(16*(factor-1)));
+        for(int i=0;i<5;i++){
+            if(Tick(requested:0)||Tick(applied:2)||Tick(limit:2)||Tick(eligible:false)||Tick(ms:2000)||
+               Tick(attempts:12)||Tick(hits:20)||Tick(factor:4)||Tick(real:6,hits:6)||m.Observed!=0)
+                throw new Exception("#13 adaptive, limited, mixed, busy or low-rate window triggered");
+        }
+        if(m.Observe(4,4,4,true,true,1000,30,30,15UL|(15UL<<32))||m.Observed!=0)
+            throw new Exception("#13 x1/x3 mix looked like a fixed x2");
+        if(Tick()||Tick()||m.Observed!=0||Tick()||m.Observed!=2||Tick(safe:false)||!Tick())
+            throw new Exception("#13 30 FPS control, stable x2 and delayed re-arm");
+        m.Hold();
+        for(int i=0;i<90;i++)if(Tick(real:88,hits:88))throw new Exception("#13 repeated SDK restart");
+        if(m.Observed!=2||Tick(factor:4)||m.Observed!=0)throw new Exception("#13 stale rate");
+        m=default;
+        for(int i=1;i<=4;i++)if(Tick(3,3,4,67,67)!=(i==4))throw new Exception("#13 fixed x3");
+        Console.WriteLine("PASS #13 VRAM re-entry, fixed CUDA multiplier discrepancy and bounded retry");
     }
 
     static void CheckVideoBudget(){

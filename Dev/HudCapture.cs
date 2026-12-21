@@ -63,7 +63,10 @@ internal sealed unsafe partial class FrameGeneration
             if(UseXe)ChainBind(cmd);
             if(UseXe&&cmd!=null&&(cmd->RenderTargetCount==1||
                 (cmd->RenderTargetCount==0&&cmd->DepthBuffer==null&&consecutiveSpatial)))TrackScene(cmd);
-            else if(consecutiveSpatial)lock(gate)ClearSpatialPass("多目标或深度切换");
+            else {
+                xeUiPair=default;
+                if(consecutiveSpatial)lock(gate)ClearSpatialPass("多目标或深度切换");
+            }
         }catch(Exception e){XeError(e.Message);}
         if(afterEval && cmd!=null && cmd->RenderTargetCount!=1)
             hudProbe.Target(false,false,false);

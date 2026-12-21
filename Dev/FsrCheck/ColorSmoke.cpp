@@ -1,5 +1,6 @@
 // Offline DX11 -> DX12 test. Run from the native build directory.
-// ColorSmoke [rgb10|pq|scrgb|sdr] [fsr|xe|cuda|dlss] [--foreground] [--plates|--plates-low|--issue3|--issue4|--issue4-padded|--issue5|--issue10|--issue11].
+// ColorSmoke [rgb10|pq|scrgb|sdr] [fsr|xe|cuda|dlss] [--foreground] [--plates|--plates-low|--issue3|--issue4|--issue4-padded|--issue5|--issue10|--issue11|--issue13].
+// --issue13-control exercises the CUDA worker/host API only, without desktop focus.
 // Resolution scenarios: --uw1440, --uw2160, --5k, --8k, --8k-direct.
 // The desktop HDR setting is never changed.
 #define FPCN_COLOR_TEST
@@ -60,6 +61,8 @@ int main(int argc,char** argv){
     testLegacyDevice=scenario=="--issue11";
     if(testLegacyDevice){w=1920;h=1080;}
     const bool issue10=scenario=="--issue10";
+    const bool controls=scenario=="--issue13-control"&&backend=="cuda";
+    const bool issue13=controls||(scenario=="--issue13"&&backend=="cuda");
     if(issue10){w=3840;h=2160;}
     if(padded){w=2560;h=1440;}
     if(scenario=="--uw1440"){w=5120;h=1440;}
@@ -256,10 +259,22 @@ int main(int argc,char** argv){
         else if(plateMotion(&e,nullptr,0)!=-1||e.plates.enabled)return 31;
         HWND previous=GetForegroundWindow();
         if(foreground){
+            // The launcher's STARTUPINFO can hide the first ShowWindow.
+            ShowWindow(d.OutputWindow,SW_SHOWNOACTIVATE);
             ForceForeground(d.OutputWindow);
+            if(issue13&&GetForegroundWindow()!=d.OutputWindow){
+                puts("#13 waiting for test window focus");
+                const auto until=GetTickCount64()+45000;
+                while(GetForegroundWindow()!=d.OutputWindow){
+                    MSG msg{};
+                    while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
+                    if(GetTickCount64()>=until)return 75;
+                    Sleep(30);
+                }
+            }
             ShowWindow(e.window,SW_SHOWNOACTIVATE);
         }
-        UINT active=0,smoothed=0,consecutive=0,atTarget=0;
+        UINT active=0,smoothed=0,consecutive=0,atTarget=0,verifiedRates=0;
         int x=100;
         float elapsed=0;
         const int frames=nv?40:20;
@@ -269,6 +284,19 @@ int main(int argc,char** argv){
             while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
             active+=GetForegroundWindow()==d.OutputWindow;
             const bool plain=i<3||i>=frames-3;
+#ifdef SODIUM_DLSSG
+            if(issue13){
+                if(i==3||i==11||i==21){
+                    nvOptions(&e,i==3?2:i==11?3:4,0);
+                    if(nvRetryMultiplierV1(&e,0)!=0)return 76;
+                }
+                if(i==15||i==25){
+                    UINT n=i==15?3:4;
+                    if(nvRetryMultiplierV1(&e,2)||nvRetryMultiplierV1(&e,7)||
+                       nvRetryMultiplierV1(&e,n==3?4:3)||nvRetryMultiplierV1(&e,n)!=1)return 71;
+                }
+            }
+#endif
             const bool mixed=preHud&&(i==6||i==13);
             const bool moving=testPlates&&i>=16&&i<=32;
             // Short plateaus alternate with motion at low original FPS.
@@ -361,6 +389,22 @@ int main(int argc,char** argv){
                          !checkPixel(e.input[2].image.Get(),0,vx,vy,true))return 36;
             }
             if(int rc=e.generate()){printf("generate %d detail=%08x\n",rc,e.error.load());return 19;}
+#ifdef SODIUM_DLSSG
+            if(issue13){
+                UINT n=i<11?2:i<21?3:4;
+                auto mix=nvPresentMixV1(&e);
+                if(nvPresentMixV1(&e)!=0||e.nvRetry.load()!=0||e.previousPresents>4||
+                    (plain&&mix)||(!plain&&e.previousPresents&&mix!=(1ull<<(16*(e.previousPresents-1)))))return 72;
+                if(i==15||i==25){
+                    if(e.nvActual!=n||nvRetryMultiplierV1(&e,0)!=2)return 73;
+                    printf("#13 re-enabled x%u at frame %d\n",n,i);
+                }
+                if(!controls&&((i>=7&&i<=10)||(i>=17&&i<=20)||(i>=28&&i<=36))){
+                    if(e.previousPresents==n)++verifiedRates;
+                    else printf("#13 actual %u vs %u frame %d\n",e.previousPresents,n,i);
+                }
+            }
+#endif
             if(e.useIntel&&!plain&&w>3840){
                 xefg_swapchain_present_status_t status{};
                 if(e.intel.xefgSwapChainGetLastPresentStatus(e.intel.handle,&status)==0)
@@ -370,13 +414,22 @@ int main(int argc,char** argv){
             CHECK(sc->Present(0,0));
             if(moving){elapsed+=e.dt;atTarget+=e.previousPresents==multiplier;}
             if(slow)std::this_thread::sleep_until(frameStart+milliseconds(low?48:28));
-            else Sleep(10);
+            else Sleep(issue13?33:10);
         }
         if(foreground){
             if(GetForegroundWindow()==d.OutputWindow&&IsWindow(previous))SetForegroundWindow(previous);
             ShowWindow(e.window,SW_HIDE);ShowWindow(d.OutputWindow,SW_HIDE);
         }
         printf("foreground=%u real=%u generated=%u presented=%u\n",active,e.realCount.load(),e.generatedCount.load(),e.displayCount.load());
+        if(controls){
+            if(!e.wait(e.submitted)||e.realCount!=frames||e.fault)return 20;
+            puts("PASS #13 CUDA worker re-enable and counters only (actual multiplier untested)");
+            return 0;
+        }
+        if(issue13){
+            if(active<frames-1||verifiedRates<16)return 74;
+            printf("PASS #13 CUDA XeFG x2, x3, x4 and direct re-enable, matched %u/17\n",verifiedRates);
+        }
         if(testPlates){
             printf("CUDA XeFG: plates smoothed=%u/14 after handoff, %ux%u -> %ux%u, %.1f FPS, %ux=%u/17\n",
                    smoothed,rw,rh,w,h,17000.f/elapsed,multiplier,atTarget);
