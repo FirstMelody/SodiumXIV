@@ -121,6 +121,7 @@ public sealed partial class Plugin
             // display pixels so a varying render scale cannot churn NR buffers.
             fg?.CheckBudget(nrRouted?standalone:null,dlss?.Status.OutputW??0,quality.AllowNrRelief,snapshot.ModelUs,LightEnabled&&fullPanel!=null);
             fg?.CheckDisplay(quality,trial.Owned);
+            if(fg is {AdapterReady:true} ready)ApplyStartupDefaults(ready);
             if(fg is { RouteRebuildRequested:true } && dlss!=null){
                 fg.RouteRebuildRequested=false;
                 dlss.ApplyNow("upscaler route or spatial scale");
@@ -139,9 +140,29 @@ public sealed partial class Plugin
         }
         catch(Exception e){qualityInfo=e.Message;Write("画质更新 "+e);DisposeQuality();}
     }
+    private void ApplyStartupDefaults(FrameGeneration gen)
+    {
+        if(quality.StartupScaleApplied)return;
+        // Automatic output still starts in plain Flip. Preselect the engine for
+        // the first FG request without replacing a confirmed output choice.
+        var device=DeviceForPreset(gen);
+        if(quality.UseAutomaticOutput&&device.Gpu==PresetGpu.Rtx50){
+            quality.PreferStreamline=true;
+            quality.DlssEngine=DlssFgEngine.XeSS;
+        }
+        if(!device.HasSize||(gen.Rtx&&dlss?.HooksOk!=true)||pendingPreset!=null||QualityEdited)return;
+        if(device.ApplyStartupScale(quality)){
+            var current=CurrentPreset(gen);
+            LoadQualityDraft(current);
+            if(gen.Rtx)dlss!.OnSettingsChanged();
+            Write($"自动超分 · {device.Adapter} · {device.Width}×{device.Height} · {PresetSize(current,device)}");
+        }
+        quality.Save();
+    }
     private void ApplyQualityChanges()
     {
         applyQuality=false;
+        quality.StartupScaleApplied=true;
         var rebuild=quality.Mode!=Modes[mode] || quality.Preset!=Presets[preset] ||
             quality.LockResolution!=fixedScale || (Modes[mode]==DlssMode.Custom && quality.CustomScalePercent!=scale);
         if(quality.MvScale!=(MotionVectorScale)mvScale){

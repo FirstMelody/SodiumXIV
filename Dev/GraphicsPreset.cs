@@ -12,13 +12,54 @@ internal readonly record struct PresetDevice(string Adapter,bool Rtx,bool Flip,i
         FrameGeneration.ModernGpu(Adapter)?PresetGpu.Rtx50:PresetGpu.OtherRtx;
     // Workstation RTX devices may have DLSS SR without a supported CUDA FG route.
     internal OutputMode RecommendedGeneration=>Gpu switch{
-        PresetGpu.Rtx20Or30 or PresetGpu.Rtx40=>OutputMode.CudaFlip,
-        PresetGpu.Rtx50=>OutputMode.DlssFlip,
+        PresetGpu.Rtx20Or30 or PresetGpu.Rtx40 or PresetGpu.Rtx50=>OutputMode.CudaFlip,
         PresetGpu.NonRtx=>OutputMode.IntelFlip,
         _=>OutputMode.Native
     };
     internal bool SmallMemory=>DedicatedMiB is >0 and <7*1024;
     internal bool HasSize=>Width>0&&Height>0;
+
+    internal PresetOverride ModelFor(DlssMode mode)=>Gpu switch{
+        PresetGpu.Rtx20Or30=>PresetOverride.K,
+        PresetGpu.Rtx40 or PresetGpu.Rtx50=>mode==DlssMode.UltraPerformance?PresetOverride.L:PresetOverride.M,
+        PresetGpu.OtherRtx=>PresetOverride.NvidiaDefault,
+        _=>PresetOverride.Game
+    };
+
+    // The startup override is independent of the four manually applied profiles.
+    private PresetScale StartupScale(){
+        const string prefix="GeForce RTX 50";
+        int index=Adapter.IndexOf(prefix,StringComparison.OrdinalIgnoreCase);
+        bool high=Rtx&&index>=0&&Adapter.Length>=index+prefix.Length+2&&
+            int.TryParse(Adapter.AsSpan(index+prefix.Length,2),out int tier)&&tier>=70;
+        return Height switch{
+            <936=>PresetScale.Native,
+            <1300=>high?PresetScale.Native:PresetScale.Custom(.8f),
+            <1800=>high?PresetScale.Custom(.85f):PresetScale.High,
+            <2880=>high?PresetScale.Quality:PresetScale.Balanced,
+            _=>PresetScale.Half
+        };
+    }
+
+    internal bool ApplyStartupScale(Configuration c){
+        if(c.StartupScaleApplied||!HasSize)return false;
+        c.StartupScaleApplied=true;
+        var scale=StartupScale();
+        if(Rtx){
+            if(c.Enabled&&c.Mode!=DlssMode.GameDefault)return false;
+            if(!c.Enabled||c.Preset==PresetOverride.Game)c.Preset=ModelFor(scale.Mode);
+            c.Mode=scale.Mode;
+            c.CustomScalePercent=scale.Ratio*100;
+            c.LockResolution=true;
+            c.Enabled=true;
+        }else{
+            if(c.XeSpatialMode!=0)return false;
+            c.XeSpatialMode=scale.XeMode;
+            c.XeSpatialPercent=scale.Ratio*100;
+            c.XeSpatialLock=true;
+        }
+        return true;
+    }
 
     // Use the swap-chain output, never the fluctuating internal render size.
     // In particular a 5120×1440 display must not get 480-line input.
@@ -41,6 +82,7 @@ internal readonly record struct PresetDevice(string Adapter,bool Rtx,bool Flip,i
 // Pair the two engines by input size, not by their different quality labels.
 internal readonly record struct PresetScale(DlssMode Mode,int XeMode,float Ratio)
 {
+    internal static PresetScale Custom(float ratio)=>new(DlssMode.Custom,XeScale.Custom,ratio);
     internal static readonly PresetScale Native=new(DlssMode.Dlaa,1,1);
     internal static readonly PresetScale High=new(DlssMode.Custom,2,1/1.3f);
     internal static readonly PresetScale Quality=new(DlssMode.Quality,3,2f/3);
@@ -96,13 +138,7 @@ public sealed record GraphicsPreset
 
     internal GraphicsPreset BuiltIn(int index,PresetDevice device){
         var scale=device.Scale(index);
-        var gpu=device.Gpu;
-        var model=gpu switch{
-            PresetGpu.Rtx20Or30=>PresetOverride.K,
-            PresetGpu.Rtx40 or PresetGpu.Rtx50=>scale.Mode==DlssMode.UltraPerformance?PresetOverride.L:PresetOverride.M,
-            PresetGpu.OtherRtx=>PresetOverride.NvidiaDefault,
-            _=>PresetOverride.Game
-        };
+        var model=device.ModelFor(scale.Mode);
         var engine=device.RecommendedGeneration;
         // Leave at least 50/45 real frames per second in the x2 limiter
         // budget. Only offer x4 adaptive when even x4 leaves 40 FPS.

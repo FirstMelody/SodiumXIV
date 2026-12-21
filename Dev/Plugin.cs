@@ -251,7 +251,8 @@ public sealed partial class Plugin : IDalamudPlugin
     private Task? runtimeAudit;
     private string promptKey="";
     private RuntimeManager.Plan PlanFor(FrameGeneration gen){
-        var mode=quality.UseAutomaticOutput?OutputMode.Flip:gen.RouteEngine(OutputSettings.SavedMode(quality));
+        var mode=quality.UseAutomaticOutput&&!quality.PreferStreamline
+            ? OutputMode.Flip : gen.RouteEngine(OutputSettings.SavedMode(quality));
         return RuntimeManager.Recommend(gen.Rtx,quality.ForceXeSS,quality.PreferFlip,mode);
     }
     private void PreparePrompt(FrameGeneration fg){

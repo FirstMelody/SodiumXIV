@@ -16,6 +16,8 @@ https://raw.githubusercontent.com/FirstMelody/DalamudPlugins/main/pluginmaster.j
 
 ## 快速上手
 
+首次安装或从「跟随游戏」升级时会按显卡和游戏输出分辨率设置渲染比例，可在「超分」页调整。
+
 输入 `/sodium preset` 打开本机推荐预设（默认选中「均衡」），点击「应用预设」或输入 `/sodium preset 均衡` 即可生效。
 
 ### 推荐引擎
@@ -24,7 +26,7 @@ https://raw.githubusercontent.com/FirstMelody/DalamudPlugins/main/pluginmaster.j
 | --- | --- | --- |
 | GeForce RTX 20 / 30 系 | DLSS · Preset K | CUDA XeFG |
 | GeForce RTX 40 系 | DLSS · Preset M / L | CUDA XeFG |
-| GeForce RTX 50 系 | DLSS · Preset M / L | NVIDIA DLSSG |
+| GeForce RTX 50 系 | DLSS · Preset M / L | CUDA XeFG |
 | 非 RTX 显卡 | XeSS | XeFG + XeLL |
 
 > CUDA XeFG 与兼容版 DLSSG 需要 **NVIDIA R580+** 驱动（无需安装 CUDA Toolkit）；驱动版本不足时可选 FSR FG。

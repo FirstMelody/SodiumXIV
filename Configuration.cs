@@ -74,6 +74,8 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>Clamp the game's dynamic-resolution range to a single size (min = max = target).</summary>
     public bool LockResolution { get; set; } = true;
+    // Missing on older installs. A later manual return to game scaling must stick.
+    public bool StartupScaleApplied { get; set; }
 
     public PresetOverride Preset { get; set; } = PresetOverride.NvidiaDefault;
 

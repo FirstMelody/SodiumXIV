@@ -61,8 +61,8 @@ $gpuCases=@(
     @('GeForce RTX 3070 Laptop GPU','K','CudaFlip'),
     @('NVIDIA GeForce RTX 4070 Ti SUPER','M','CudaFlip'),
     @('NVIDIA GeForce RTX 4090 Laptop GPU','M','CudaFlip'),
-    @('GeForce RTX 5060 Ti','M','DlssFlip'),
-    @('NVIDIA GeForce RTX 5090 D V2','M','DlssFlip'),
+    @('GeForce RTX 5060 Ti','M','CudaFlip'),
+    @('NVIDIA GeForce RTX 5090 D V2','M','CudaFlip'),
     @('AMD Radeon RX 7800 XT','Game','IntelFlip'),
     @('Intel Arc B580','Game','IntelFlip'),
     @('NVIDIA GeForce GTX 1660 SUPER','Game','IntelFlip')
@@ -98,6 +98,55 @@ foreach($gpu in $gpuCases){
     }
 }
 'PASS: GPU presets on 9 cards, 10 output sizes and 4 preferences (360 combinations)'
+$startup=$device.GetMethod('ApplyStartupScale',$flags)
+foreach($case in @(
+    @('GeForce RTX 5050',1080,80,'M'),
+    @('NVIDIA GeForce RTX 5060 Ti',1080,80,'M'),
+    @('GeForce RTX 5070',1080,100,'M'),
+    @('NVIDIA GeForce RTX 5070 Ti Laptop GPU',1080,100,'M'),
+    @('GeForce RTX 5080',1440,85,'M'),
+    @('GeForce RTX 5090 D V2',2160,66.7,'M'),
+    @('GeForce RTX 5060',1440,76.9,'M'),
+    @('NVIDIA RTX 5000 Ada Generation',1080,80,'NvidiaDefault'),
+    @('GeForce RTX 4070 Ti SUPER',2160,58,'M'),
+    @('GeForce RTX 3070 Laptop GPU',1009,80,'K'),
+    @('GeForce RTX 2060',900,100,'K'),
+    @('AMD Radeon RX 7800 XT',1080,80,'Game'),
+    @('Intel Arc B580',1440,76.9,'Game'),
+    @('NVIDIA GeForce GTX 1660 SUPER',2160,58.8,'Game')
+)){
+    $card,$height,$expected,$model=$case
+    $rtx=$model -ne 'Game'
+    $target=[Activator]::CreateInstance($device,@($card,$rtx,$true,144,[uint32]($height*16/9),[uint32]$height,8192))
+    $c=[Text.Json.JsonSerializer]::Deserialize('{"Mode":0,"Enabled":false,"Preset":-1,"LockResolution":false,"XeSpatialLock":false,"Sharpness":0.25}',$config)
+    if(!$startup.Invoke($target,@($c)) -or !$c.StartupScaleApplied -or $c.Sharpness -ne .25){throw "Startup migration $card"}
+    $profileNow=$capture.Invoke($null,@('startup',$c,$cudaMode))
+    $percent=$renderRatio.Invoke($profileNow,@($rtx))*100
+    if([Math]::Abs($percent-$expected) -gt .1 -or $c.Preset.ToString() -ne $model -or
+       ($rtx -and (!$c.Enabled -or !$c.LockResolution)) -or (!$rtx -and (!$c.XeSpatialLock -or $c.Enabled))){
+        throw "$card $height expected $expected% $model, got $percent% $($c.Preset)"
+    }
+    $c.Mode=0
+    $c.XeSpatialMode=0
+    $saved=[Text.Json.JsonSerializer]::Serialize($c,$config)
+    $reloaded=[Text.Json.JsonSerializer]::Deserialize($saved,$config)
+    if($startup.Invoke($target,@($reloaded)) -or $reloaded.Mode -ne 0 -or $reloaded.XeSpatialMode -ne 0){throw "Reapplied $card"}
+}
+$target=[Activator]::CreateInstance($device,@('GeForce RTX 5070',$true,$true,144,1920u,1080u,8192))
+$unready=[Activator]::CreateInstance($device,@('GeForce RTX 5070',$true,$true,144,0u,0u,8192))
+$c=[Text.Json.JsonSerializer]::Deserialize('{"Mode":0,"Preset":11,"Enabled":true,"ForceXeSS":true}',$config)
+if($startup.Invoke($unready,@($c)) -or $c.StartupScaleApplied){throw 'Migrated before display detection'}
+if(!$startup.Invoke($target,@($c)) -or $c.Mode.ToString() -ne 'Dlaa' -or !$c.ForceXeSS -or $c.Preset.ToString() -ne 'K'){
+    throw 'Model-only override lost'
+}
+$c=[Text.Json.JsonSerializer]::Deserialize('{"Mode":100,"CustomScalePercent":73,"LockResolution":false,"Preset":11,"Enabled":true}',$config)
+if($startup.Invoke($target,@($c)) -or !$c.StartupScaleApplied -or $c.CustomScalePercent -ne 73 -or $c.LockResolution -or
+   $c.Mode.ToString() -ne 'Custom' -or $c.Preset.ToString() -ne 'K'){throw 'Manual DLSS override lost'}
+$target=[Activator]::CreateInstance($device,@('Intel Arc B580',$false,$true,144,1920u,1080u,8192))
+$c=[Text.Json.JsonSerializer]::Deserialize('{"XeSpatialMode":8,"XeSpatialPercent":71,"XeSpatialLock":false}',$config)
+if($startup.Invoke($target,@($c)) -or !$c.StartupScaleApplied -or $c.XeSpatialPercent -ne 71 -or $c.XeSpatialLock -or
+   $c.XeSpatialMode -ne 8){throw 'Manual XeSS override lost'}
+'PASS: startup DLSS/XeSS scaling, tier thresholds, existing overrides and one-time migration'
 $small=Get-BuiltInPreset 2 240 1920 1080 'GeForce RTX 2060' 6144
 if($small.Output.Flow -ne 0 -or $small.Output.Multiplier -ne 2){throw 'Small card should use coarse CUDA flow and x2'}
 $unknown=Get-BuiltInPreset 2 240 3840 2160 'NVIDIA RTX 5000 Ada Generation'

@@ -79,6 +79,54 @@ class Program
         obj.Handler=Handle;
         return obj;
     }
+    static void TestStartup(object plugin){
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var type=plugin.GetType();
+        var gen=type.GetField("fg",flags)!.GetValue(plugin)!;
+        var gt=gen.GetType();
+        var config=type.GetField("quality",flags)!.GetValue(plugin)!;
+        var ct=config.GetType();
+        object? Read(string name)=>ct.GetProperty(name)!.GetValue(config);
+        void Set(string name,object value)=>ct.GetProperty(name)!.SetValue(config,value);
+        void Tick()=>type.GetMethod("ApplyStartupDefaults",flags)!.Invoke(plugin,[gen]);
+        var dlss=type.GetField("dlss",flags)!.GetValue(plugin)!;
+        var hooks=dlss.GetType().GetField("<HooksOk>k__BackingField",flags)!;
+        gt.GetField("hasAdapter",flags)!.SetValue(gen,true);
+        gt.GetProperty("Rtx",flags)!.SetValue(gen,true);
+        gt.GetField("AdapterName",flags)!.SetValue(gen,"GeForce RTX 5070 Ti");
+        saves=0;
+        Tick();
+        gt.GetProperty("DisplayWidth",flags)!.SetValue(gen,2560u);
+        gt.GetProperty("DisplayHeight",flags)!.SetValue(gen,1440u);
+        Tick();
+        if(saves!=0||Read("StartupScaleApplied") is true)throw new Exception("Migrated before hooks were ready");
+        hooks.SetValue(dlss,true);
+        Tick();Tick();
+        hooks.SetValue(dlss,false);
+        if(saves!=1||Read("Enabled") is not true||Read("Mode")?.ToString()!="Custom"||Read("CustomScalePercent") is not 85f||
+           Read("Preset")?.ToString()!="M"||Read("LockResolution") is not true||type.GetProperty("QualityEdited",flags)!.GetValue(plugin) is true||
+           dlss.GetType().GetField("pendingApply",flags)!.GetValue(dlss) is not true)throw new Exception("First DLSS override or draft");
+        var plan=type.GetMethod("PlanFor",flags)!.Invoke(plugin,[gen])!;
+        var output=type.Assembly.GetType("FramePerfect.OutputSettings")!;
+        var current=gt.GetProperty("ActiveMode",flags)!.GetValue(gen);
+        var on=output.GetMethod("Command",BindingFlags.NonPublic|BindingFlags.Static)!.Invoke(null,["on",config,current]);
+        if(plan.GetType().GetProperty("Cuda")!.GetValue(plan) is not true||on?.ToString()!="CudaFlip"||
+           Read("UseAutomaticOutput") is not true||gt.GetProperty("Changing",flags)!.GetValue(gen) is true)
+            throw new Exception("RTX 50 must preselect CUDA XeFG without starting it");
+        Set("UseAutomaticOutput",false);
+        Set("StartupScaleApplied",false);
+        Set("PreferStreamline",false);
+        Set("DlssEngine",Enum.Parse(Read("DlssEngine")!.GetType(),"Dlss"));
+        Tick();
+        if(Read("PreferStreamline") is true||Read("DlssEngine")?.ToString()!="Dlss")throw new Exception("Changed manual engine");
+        Set("UseAutomaticOutput",true);
+        gt.GetProperty("Rtx",flags)!.SetValue(gen,false);
+        type.GetField("mode",flags)!.SetValue(plugin,0);
+        type.GetField("preset",flags)!.SetValue(plugin,0);
+        type.GetMethod("ApplyQualityChanges",flags)!.Invoke(plugin,null);
+        Tick();
+        if(saves!=2||Read("Mode")?.ToString()!="GameDefault"||Read("XeSpatialMode") is not 0)throw new Exception("User opt-out lost");
+    }
     static void TestPresetSwitch(object plugin){
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
         var type=plugin.GetType();
@@ -351,6 +399,7 @@ class Program
             var type=plugin.GetType();
             const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
             type.GetProperty("PluginInterface",BindingFlags.Static|BindingFlags.NonPublic)!.SetValue(null,args[0]);
+            TestStartup(plugin);
             TestPresetSwitch(plugin);
             TestPersonalEffects(plugin);
             TestFilterOutput(plugin);
@@ -461,6 +510,7 @@ class Program
                 }
                 if(weak.IsAlive)throw new Exception($"Plugin retained at round {i}");
             }
+            Console.WriteLine("PASS startup scale, delayed hook readiness, RTX 50 XeFG routing and manual opt-out");
             Console.WriteLine("PASS personal NR/LW save, overwrite, delayed apply, undo and GPose window transitions");
             Console.WriteLine("PASS DTR native, Flip, FG, standalone, pause, expiry, GPU, command, visibility, relog and cleanup");
             Console.WriteLine("PASS 12 plugin unloads with normal disposal, failed startup and command conflict");
