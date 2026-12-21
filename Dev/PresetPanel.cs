@@ -297,7 +297,6 @@ public sealed partial class Plugin
             if(includeNr||includeLight){
                 var reason=EffectBlock(includeNr,includeLight);
                 if(reason!="")ImGui.TextColored(Warn,reason);
-                else ImGui.TextDisabled(includeLight&&!LightEnabled?"Lightwarden 仅记录关闭状态":"保存已应用的参数及开关状态");
             }
             ImGui.SetNextItemWidth(Math.Max(Em*5,Space-Em*8));
             if(ImGui.InputTextWithHint("##presetName","名称（最多 24 字）",ref newPresetName,100))confirmPreset=null;
