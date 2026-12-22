@@ -44,13 +44,13 @@ internal sealed class PoseDlss
         }
         if(now<deadline)return false;
         deadline=0;
-        // #14: a second device resize immediately after the game selected DLSS
-        // can crash in ResizeBuffers. Wait out the grace period so a subsequent
-        // failed selection invalidates the earlier success. Full-size DLAA can
-        // stay selected throughout the lobby without another SelectMode call.
-        if(entering&&current.Dynamic==1&&result!=null&&result.Mode==mode&&
-            display.W!=0&&display.H!=0&&result.Display==display&&
-            (nativeDlaa ? mode==1&&result.FullSize : result.Dynamic==1&&now-result.At<=2000)){
+        // #14: native DLAA already renders full-size in the lobby and can stay
+        // selected without another SelectMode call, so entry needs no refresh.
+        // #16: scaled presets do. The game selects the new mode on entry but
+        // keeps the lobby's full-size RTM range until it is told to refresh.
+        if(entering&&current.Dynamic==1&&result!=null&&nativeDlaa&&mode==1&&
+            result.Mode==mode&&result.FullSize&&
+            display.W!=0&&display.H!=0&&result.Display==display){
             ReusedOnEntry=true;
             return false;
         }

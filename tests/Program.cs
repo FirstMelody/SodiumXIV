@@ -131,6 +131,8 @@ static void Check(bool ok,string reason)
 {
     // #14, 23:05:43. The game selected Quality 7 ms before the framework
     // noticed entry, then again 1 and 222 ms later. No GPose involved.
+    // #16: the RTM still holds the lobby's full-size range at this point, so a
+    // matching selection must not suppress the target-only refresh.
     var policy=new PoseDlss();
     (byte,byte) lobby=(2,0),game=(2,1);
     (uint,uint) screen=(2560,1440);
@@ -138,8 +140,14 @@ static void Check(bool ok,string reason)
     Check(!policy.Rebuild(1000,false,true,3,lobby,game,screen),"#14 login transition");
     policy.Selected(1,3,2,true,1001,screen);
     policy.Selected(1,3,2,true,1222,screen);
-    Check(!policy.Rebuild(1535,false,true,3,game,game,screen)&&policy.ReusedOnEntry,"#14 redundant Quality resize");
-    Check(!policy.Rebuild(1600,false,true,3,game,game,screen)&&!policy.ReusedOnEntry,"#14 reuse only once");
+    Check(policy.Rebuild(1535,false,true,3,game,game,screen)&&!policy.ReusedOnEntry,"#16 refresh the lobby range on entry");
+    Check(!policy.Rebuild(1600,false,true,3,game,game,screen)&&!policy.ReusedOnEntry,"#16 refresh only once");
+    foreach(var (mode,ngx) in new (byte,int)[]{(3,2),(4,1),(5,0),(6,3)}){
+        var scaled=new PoseDlss();
+        scaled.Selected(1,mode,ngx,true,997,screen);
+        Check(!scaled.Rebuild(1000,false,true,mode,lobby,game,screen)&&
+              scaled.Rebuild(1500,false,true,mode,game,game,screen)&&!scaled.ReusedOnEntry,"#16 scaled presets");
+    }
     // The other five entries used native DLAA. The selector can have stayed
     // unchanged for minutes. Do not extend that exception to scaled presets.
     foreach(var (native,full,success,same,reuse) in new[]{
@@ -159,7 +167,7 @@ static void Check(bool ok,string reason)
         Check(mismatch.Rebuild(5500,false,true,3,game,game,screen)&&
               !mismatch.Rebuild(5600,false,true,3,game,game,screen),"#14 one fallback on stale or invalid selection");
     }
-    Console.WriteLine("PASS #14 DLAA and Quality login, failed selection, resize and stale mode fallback");
+    Console.WriteLine("PASS #14 DLAA and #16 scaled login, failed selection, resize and stale mode fallback");
 }
 {
     var idle=new NrIdleRelease();
