@@ -139,7 +139,7 @@ public sealed partial class Plugin
             .AppendLine($"保存 {OutputSettings.SavedMode(quality)} · 请求 {fg?.SelectedMode} · 当前引擎 {fg?.ActiveMode} · 角色已入场 {fg?.InWorld} · GPose {inGPose} · 正在切换 {fg?.Changing} · 后台暂停 {fg?.Paused} · 独占全屏 {fg?.ExclusiveOutput}")
             .AppendLine($"FSR FG 兼容模式 · 设置 {!quality.PreferFlip} · 当前输出 {outputWindow} · 原窗口补帧 {fg?.ActiveMode==OutputMode.Fsr}")
             .AppendLine(fg?.ColorReport)
-            .AppendLine($"ChillFrame {fg?.ExternalPacing} · Acrylic {fg?.AcrylicLoaded} · CleanWindow {cleanWindow.LoadedVersion?.ToString()??"未加载"} · 需更新 {cleanWindow.NeedsUpdate}")
+            .AppendLine($"ChillFrame {fg?.ExternalPacing} · Acrylic {fg?.AcrylicLoaded} {acrylicNameplates?.Report} · CleanWindow {cleanWindow.LoadedVersion?.ToString()??"未加载"} · 需更新 {cleanWindow.NeedsUpdate}")
             .AppendLine($"过载保护 {quality.BalanceFsrQueue} · 档位 {fg?.Relief} · 光照显存保护 {fg?.LightingMemory} · 临时仅原帧 {fg?.OriginalOnly} · 允许降分辨率 NR {quality.AllowNrRelief} / 动态 DLSS {quality.AllowDynamicRelief}")
             .AppendLine($"NR {nrRouted} · 配置 {nrProfile} · 独立版 {standalone!=null} · {standaloneError} {standalone?.Failure}")
             .AppendLine($"DLSS SR · {standalone?.SrLabel??srWait}")

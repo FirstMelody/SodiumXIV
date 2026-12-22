@@ -121,8 +121,9 @@ internal sealed unsafe class DlssController : IDisposable
         pendingApply=forceRecreate=false;
         log.Info("DLSS retained on automatic reload");
     }
-    private string lastSelectLine = string.Empty;
-    private string lastRangeLine = string.Empty;
+    private ((byte,bool,uint,uint,byte,byte,int),(uint,uint,uint,uint,uint,uint),(byte,byte,bool,bool))? lastSelect;
+    private (byte,bool,(uint,uint),(uint,uint),(uint,uint,uint,uint),(uint,uint),bool)? lastRange;
+    private bool selectFailed;
     private volatile bool pendingApply = true;
     private long nextStats;
     private long lastApplyRequest = -1001;
@@ -327,18 +328,24 @@ internal sealed unsafe class DlssController : IDisposable
             rebuild?.Selected(result!=0,dlss,w,h,display[0],display[1],ngx);
             poseDlss.Selected(dynamicBefore,requestedMode,ngx,active&&result!=0&&w!=0&&h!=0,
                 Environment.TickCount64,(display[0],display[1]),w==display[0]&&h==display[1]);
-            var line = $"SelectMode -> {(result != 0 ? "ok" : "FAILED")} | display={Dim(displaySize)} cfgMode {modeBefore}->{(cfg != null ? cfg[CfgDlssMode] : 0)} " +
+            // The game asks every other frame. Format only when something changed.
+            var state=(
+                (result,displaySize!=null,display[0],display[1],modeBefore,cfg!=null?cfg[CfgDlssMode]:(byte)0,ngx),
+                (w,h,*(uint*)(dlss+DlssMin),*(uint*)(dlss+DlssMin+4),*(uint*)(dlss+DlssMax),*(uint*)(dlss+DlssMax+4)),
+                (*(byte*)(dlss+DlssUseRezoScale),*(byte*)(dlss+DlssFlags),swappedDynamic,active));
+            if (state != this.lastSelect)
+            {
+                this.lastSelect = state;
+                this.log.Enqueue($"SelectMode -> {(result != 0 ? "ok" : "FAILED")} | display={Dim(displaySize)} cfgMode {modeBefore}->{(cfg != null ? cfg[CfgDlssMode] : 0)} " +
                        $"| NGX mode={PerfQualityName(*(int*)(dlss + DlssPerfQuality))} optimal={Dim((uint*)(dlss + DlssOptimal))} " +
                        $"min={Dim((uint*)(dlss + DlssMin))} max={Dim((uint*)(dlss + DlssMax))} useRezoScale={*(byte*)(dlss + DlssUseRezoScale)} " +
-                       $"flags=0x{*(byte*)(dlss + DlssFlags):X2}" + (swappedDynamic?" (GPose)":active ? string.Empty : " (pass-through)");
-            if (line != this.lastSelectLine)
-            {
-                this.lastSelectLine = line;
-                this.log.Enqueue(line);
+                       $"flags=0x{*(byte*)(dlss + DlssFlags):X2}" + (swappedDynamic?" (GPose)":active ? string.Empty : " (pass-through)"));
             }
 
-            if (result == 0 && active)
+            bool failed=result==0&&active;
+            if(failed&&!selectFailed)
                 this.log.Enqueue("WARNING: DLSS SelectMode failed while forcing a mode; the game may fall back to FSR.");
+            selectFailed=failed;
         }
         catch
         {
@@ -357,8 +364,9 @@ internal sealed unsafe class DlssController : IDisposable
 
         try
         {
-            var origMin = Dim(min);
-            var origMax = Dim(max);
+            // Outputs are uninitialised stack memory when the callback fails (FSR).
+            bool known=result!=0&&optimal!=null&&min!=null&&max!=null;
+            (uint,uint,uint,uint) original=known?(min[0],min[1],max[0],max[1]):default;
             var locked = false;
 
             if (result != 0 && this.config.Enabled && this.config.Mode != DlssMode.GameDefault && this.config.LockResolution &&
@@ -381,15 +389,15 @@ internal sealed unsafe class DlssController : IDisposable
             if(result!=0&&request is { AwaitingRange:true }&&displaySize!=null&&optimal!=null)
                 request.RangeResolved(displaySize[0],displaySize[1],optimal[0],optimal[1]);
 
-            // outputs are uninitialised stack memory when the callback fails (FSR), so don't print them then
-            var line = result == 0
-                ? $"RTM range -> no DLSS (FSR or DLSS unavailable) | display={Dim(displaySize)}"
-                : $"RTM range -> ok | display={Dim(displaySize)} optimal={Dim(optimal)} NGX min={origMin} max={origMax}" +
-                  (locked ? $" => LOCKED min=max={Dim(max)}" : " (game dynamic range)");
-            if (line != this.lastRangeLine)
+            var state=(result,displaySize!=null,displaySize!=null?(displaySize[0],displaySize[1]):default,
+                known?(optimal[0],optimal[1]):default,original,known?(max[0],max[1]):default,locked);
+            if (state != this.lastRange)
             {
-                this.lastRangeLine = line;
-                this.log.Enqueue(line);
+                this.lastRange = state;
+                this.log.Enqueue(result == 0
+                ? $"RTM range -> no DLSS (FSR or DLSS unavailable) | display={Dim(displaySize)}"
+                : $"RTM range -> ok | display={Dim(displaySize)} optimal={Dim(optimal)} NGX min={original.Item1}x{original.Item2} max={original.Item3}x{original.Item4}" +
+                  (locked ? $" => LOCKED min=max={Dim(max)}" : " (game dynamic range)"));
             }
         }
         catch
@@ -715,7 +723,9 @@ internal sealed unsafe class DlssController : IDisposable
         this.LogConfig("changed");
         if (!rebuild)
             return;
-        this.lastSelectLine = this.lastRangeLine = string.Empty;
+        this.lastSelect = null;
+        this.lastRange = null;
+        selectFailed = false;
         this.forceRecreate = true;
         this.ApplyNow("settings changed");
     }

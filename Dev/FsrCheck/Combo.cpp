@@ -238,6 +238,38 @@ int main(int argc,char** argv){
             if(progressStatus(d,info,t+1530)!=1)return 175;
         }
         printf("PASS: drain, timeout and fresh input gate (FSR / NV / Xe)\n");
+        // A plugin blocked the game thread for 782 ms. The first poll after
+        // it saw a frame queued a moment ago and reported a dead output.
+        for(int mode=0;mode<3;++mode)for(UINT gap:{16u,590u,782u,5000u}){
+            UnifiedSession h;
+            auto& e=*h.e;
+            e.useNv=mode==1;e.useIntel=mode==2;e.initialized=true;h.shown=true;
+            auto t=start;
+            h.progress=h.inputAt=t;
+            for(UINT n=1;n<=60;++n){
+                e.frame=n;e.realCount=n;e.displayCount+=4;
+                if(progressStatus(h,info,t+=16)!=1)return 176;
+            }
+            e.frame=61;e.busy=true;
+            if(progressStatus(h,info,t+=gap)!=1)return 177;
+            // The same frame never completes: still caught on schedule, also
+            // when the producer manages to queue one more input meanwhile.
+            if(progressStatus(h,info,t+300)!=1)return 178;
+            e.frame=62;
+            if(progressStatus(h,info,t+599)!=1||progressStatus(h,info,t+601)!=-1001)return 179;
+        }
+        puts("PASS: game thread hitch is not an output stall, real stalls still time out");
+        if(EarlyWait::budgetUs(0,1100,0)||EarlyWait::budgetUs(299,1100,0)||EarlyWait::budgetUs(4000,0,0)||
+           EarlyWait::budgetUs(4000,9000,100)||EarlyWait::budgetUs(4000,1100,-1)||
+           EarlyWait::budgetUs(4000,1100,100)!=1300||EarlyWait::budgetUs(4000,1100,5000)!=EarlyWait::marginUs)return 180;
+        for(UINT sleep=0;sleep<20000;sleep+=97)for(UINT lead=0;lead<20000;lead+=89)
+            if(EarlyWait::budgetUs(sleep,lead,50)>EarlyWait::limitUs)return 181;
+        unsigned mean=0;
+        for(int i=0;i<64;++i)mean=EarlyWait::average(mean,8000);
+        if(mean!=8000)return 186;
+        for(int i=0;i<64;++i)mean=EarlyWait::average(mean,0);
+        if(mean>=EarlyWait::usefulSleepUs)return 187;
+        puts("PASS: early Reflex wait is bounded and off while Reflex is idle");
         UnifiedSession idle;
         idle.e->initialized=true;
         if(progressStatus(idle,info,start+30000)!=0)return 74;

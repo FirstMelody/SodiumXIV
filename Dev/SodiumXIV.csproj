@@ -1,6 +1,6 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>0.17.22.0</Version>
+    <Version>0.17.23.0</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -16,6 +16,10 @@
     <EmbeddedResource Include="../assets/NR/SodiumNR-Notices.txt" LogicalName="SodiumNR-Notices.txt" />
     <Reference Include="TerraFX.Interop.Windows">
       <HintPath>$(DalamudLibPath)TerraFX.Interop.Windows.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(DalamudLibPath)0Harmony.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Compile Include="../Configuration.cs;../DlssController.cs;../D3DUtil.cs;../Sharpener.cs;../FramePacing.cs;../FileLog.cs;../Reflex.cs" />

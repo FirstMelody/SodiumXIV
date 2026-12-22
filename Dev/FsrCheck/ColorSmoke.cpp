@@ -1,5 +1,8 @@
 // Offline DX11 -> DX12 test. Run from the native build directory.
-// ColorSmoke [rgb10|pq|scrgb|sdr] [fsr|xe|cuda|dlss] [--foreground] [--plates|--plates-low|--issue3|--issue4|--issue4-padded|--issue5|--issue10|--issue11|--issue13].
+// ColorSmoke [rgb10|pq|scrgb|sdr] [fsr|xe|cuda|dlss] [--foreground] [--plates|--plates-low|--issue3|--issue4|--issue4-padded|--issue5|--issue10|--issue11|--issue13|--issue19].
+// --issue19 needs an add-on build of ReShade 6 as dxgi.dll next to this program.
+// --issue19-effects is the same with a colour-changing effect enabled in its preset.
+// --issue19-renodx also needs renodx-ffxiv.addon64 there, with its default HDR10 output.
 // --issue13-control exercises the CUDA worker/host API only, without desktop focus.
 // Resolution scenarios: --uw1440, --uw2160, --5k, --8k, --8k-direct.
 // The desktop HDR setting is never changed.
@@ -37,6 +40,241 @@ static int rules(){
     d.SampleDesc.Count=1;d.Format=DXGI_FORMAT_R11G11B10_FLOAT;
     if(color.select(d,&display)!=fgcolor::invalidSurface)return 8;
     return 0;
+}
+// What RenoDX does in HDR10: the game draws into a private FP16 copy, copies of
+// the back buffer whose format differs are dropped, and the real buffer is
+// written on Present with a full-screen draw whose state stays bound.
+namespace redirectTest {
+static ID3D11Texture2D* back{};
+static ID3D11DeviceContext* raw{};
+static ID3D11RenderTargetView* target{};
+static bool enabled{},loseState{};
+static UINT dropped{},drawn{};
+static ComPtr<ID3D11VertexShader> vs;
+static ComPtr<ID3D11PixelShader> ps;
+static ComPtr<ID3D11Buffer> params;
+static ComPtr<ID3D11SamplerState> sampler;
+static ComPtr<ID3D11Texture2D> clone;
+static ComPtr<ID3D11RenderTargetView> cloneTarget;
+static ComPtr<ID3D11ShaderResourceView> cloneView;
+static bool copy(void*,UINT64 source,UINT64){
+    if(!enabled||source!=reinterpret_cast<UINT64>(back))return false;
+    ++dropped;return true;
+}
+static void present(void*,void*,const void*,const void*,UINT,const void*){
+    if(!enabled)return;
+    D3D11_TEXTURE2D_DESC d{};back->GetDesc(&d);
+    const D3D11_VIEWPORT port{0,0,float(d.Width),float(d.Height),0,1};
+    const float mask[4]{};
+    raw->IASetInputLayout(nullptr);raw->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    raw->VSSetShader(vs.Get(),nullptr,0);raw->PSSetShader(ps.Get(),nullptr,0);
+    raw->PSSetConstantBuffers(13,1,params.GetAddressOf());raw->PSSetSamplers(0,1,sampler.GetAddressOf());
+    raw->RSSetState(nullptr);raw->RSSetViewports(1,&port);
+    raw->OMSetBlendState(nullptr,mask,~0u);raw->OMSetDepthStencilState(nullptr,0);
+    raw->OMSetRenderTargets(1,&target,nullptr);
+    raw->PSSetShaderResources(0,1,cloneView.GetAddressOf());
+    raw->Draw(3,0);
+    raw->OMSetRenderTargets(0,nullptr,nullptr);
+    if(loseState)raw->PSSetShader(nullptr,nullptr,0);
+    ++drawn;
+}
+static HRESULT create(ID3D11Device* device,UINT w,UINT h){
+    const char code[]=R"(
+        cbuffer P:register(b13){float4 scale;};
+        Texture2D image:register(t0);SamplerState s:register(s0);
+        void vs(uint id:SV_VertexID,out float4 p:SV_Position,out float2 uv:TEXCOORD){
+            uv=float2((id<<1)&2,id&2);p=float4(uv*float2(2,-2)+float2(-1,1),0,1);
+        }
+        float4 ps(float4 p:SV_Position,float2 uv:TEXCOORD):SV_Target{
+            float3 c=image.Sample(s,uv).rgb;return float4(c*c*scale.x,1);
+        })";
+    ComPtr<ID3DBlob> blob;HRESULT hr;
+    if(FAILED(hr=D3DCompile(code,sizeof(code)-1,nullptr,nullptr,nullptr,"vs","vs_5_0",0,0,&blob,nullptr))||
+       FAILED(hr=device->CreateVertexShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&vs)))return hr;
+    if(FAILED(hr=D3DCompile(code,sizeof(code)-1,nullptr,nullptr,nullptr,"ps","ps_5_0",0,0,&blob,nullptr))||
+       FAILED(hr=device->CreatePixelShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&ps)))return hr;
+    const float scale[4]{4};
+    D3D11_SUBRESOURCE_DATA data{scale};
+    CD3D11_BUFFER_DESC bd(16,D3D11_BIND_CONSTANT_BUFFER);
+    CD3D11_SAMPLER_DESC sd(D3D11_DEFAULT);
+    sd.Filter=D3D11_FILTER_MIN_MAG_MIP_POINT;
+    CD3D11_TEXTURE2D_DESC td(DXGI_FORMAT_R16G16B16A16_FLOAT,w,h,1,1,D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE);
+    if(FAILED(hr=device->CreateBuffer(&bd,&data,&params))||FAILED(hr=device->CreateSamplerState(&sd,&sampler))||
+       FAILED(hr=device->CreateTexture2D(&td,nullptr,&clone))||
+       FAILED(hr=device->CreateRenderTargetView(clone.Get(),nullptr,&cloneTarget)))return hr;
+    return device->CreateShaderResourceView(clone.Get(),nullptr,&cloneView);
+}
+template<class Check> static int run(Engine& e,IDXGISwapChain* sc,ID3D11Device* device,ID3D11DeviceContext* ctx,ID3D11Texture2D* image,
+        ID3D11RenderTargetView* view,ID3D11Texture2D* z,ID3D11Texture2D* v,UINT w,UINT h,bool effects,Check&& check){
+    ComPtr<ID3D11DeviceContext> native;ComPtr<ID3D11DeviceContext1> native1;ComPtr<ID3D11Device> plainDevice;
+    if(FAILED(ctx->QueryInterface(unwrapped,reinterpret_cast<void**>(native.GetAddressOf())))||FAILED(native.As(&native1))){
+        puts("no ReShade context");return 80;
+    }
+    native->GetDevice(&plainDevice);
+    if(FAILED(create(plainDevice.Get(),w,h)))return 95;
+    if(!layers::connect(sc)){puts("ReShade not registered");return 81;}
+    auto add=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(layers::host,"ReShadeRegisterEvent"));
+    if(!add)return 82;
+    back=image;raw=native.Get();target=view;
+    add(56,reinterpret_cast<void*>(&copy));
+    add(74,reinterpret_cast<void*>(&present));
+    const float black[4]{};
+    const D3D11_RECT hud{640,600,832,664}; // below ReShade's start-up banner
+    // 0: nothing hidden. 1: RenoDX. 2: its state is gone when ReShade calls us.
+    for(int pass=0;pass<3;pass++){
+        enabled=pass>0;loseState=pass==2;dropped=drawn=0;
+        // A new colour: a stale capture from the previous pass must not pass here.
+        UINT code[]{513u+100*pass,1,256},hudCode[]{900u-50*pass,700,40};
+        auto packed=[](const UINT* c){return 0xc0000000u|(c[2]<<20)|(c[1]<<10)|c[0];};
+        float scene[4]{0,0,0,1},ui[4]{0,0,0,1};
+        auto encode=[](UINT& code){
+            if(!enabled)return code/1023.f;
+            // The code this FP16 value really turns into.
+            using namespace DirectX::PackedVector;
+            const float value=XMConvertHalfToFloat(XMConvertFloatToHalf(std::sqrt(code/1023.f/4)));
+            code=UINT(std::lround(value*value*4*1023));
+            return value;
+        };
+        for(int i=0;i<3;i++){scene[i]=encode(code[i]);ui[i]=encode(hudCode[i]);}
+        auto draw=enabled?cloneTarget.Get():view;
+        if(pass==1)e.redirect=Engine::Redirect::unknown;
+        int scenes=0,clean=0,generated=0;
+        for(int i=0;i<30;i++){
+            const bool plain=i<6;
+            if(enabled)native->ClearRenderTargetView(view,black);
+            native->OMSetRenderTargets(1,&draw,nullptr);
+            native->ClearRenderTargetView(draw,scene);
+            if(!plain){
+                if(e.capture(z,v,w,h,0,0,w,h,i==6))return 83;
+                const int saved=e.saveScene(sc);
+                if(saved==1)++scenes;
+                else if(saved!=-12)return 84;
+            }
+            native1->ClearView(draw,ui,&hud,1);
+            if(!e.beginLayers(sc,plain,true))return 85;
+            if(sc->Present(0,0)!=S_OK)return 94;
+            const int stage=stageLayers(1);
+            if(!stage)return 86;
+            if(!plain&&e.gotScene&&stage!=4){
+                if(!check(e.sceneDestination(),packed(code))||!check(e.sceneDestination(),packed(code),hud.left,hud.top)){
+                    printf("pass %d frame %d: scene without HUD is wrong\n",pass,i);return 96;
+                }
+                ++clean;
+            }
+            if(e.enqueue(sc,plain)!=1)return 87;
+            stageLayers(2);
+            // An enabled test effect changes the final colours, never the scene above.
+            if(!effects&&(!check(e.input[0].image.Get(),packed(code))||!check(e.input[0].image.Get(),packed(code),w-1,h-1)||
+               !check(e.input[0].image.Get(),packed(hudCode),hud.left,hud.top))){
+                printf("pass %d frame %d: captured image is wrong, dropped copies %u\n",pass,i,dropped);return 88;
+            }
+            generated+=!e.queuedPlain;
+            if(int rc=e.generate()){printf("generate %d\n",rc);return 89;}
+            e.rendering=false;
+            Sleep(8);
+        }
+        printf("#19 pass %d: redirected %d, scenes %d, without HUD %d, generated %d, dropped %u, presents %u\n",
+            pass,int(e.redirect),scenes,clean,generated,dropped,drawn);
+        if(enabled!=(e.redirect==Engine::Redirect::yes)||scenes<20||generated<20||(enabled&&drawn<30)||(pass==1&&!dropped))return 90;
+        if(pass==2?clean!=0:clean<20)return 97;
+    }
+    // Paths with no Present callback must refuse instead of showing black.
+    e.hasLayers=false;
+    if(e.enqueue(sc,true)!=fgcolor::hiddenImage)return 91;
+    enabled=false;e.redirect=Engine::Redirect::unknown;
+    int rc=0;
+    for(int i=0;i<50&&!rc;i++){rc=e.enqueue(sc,true);Sleep(2);}
+    if(rc!=1||e.finalOnly())return 92;
+    puts("PASS: #19 back buffer kept in a private copy by another add-on, with and without callbacks");
+    return 0;
+}
+}
+// The released add-on instead of the imitation above. Everything goes through the
+// wrapped context, as in the game. RenoDX decides the final colours, so frames
+// without HUD provide the reference.
+namespace renodxTest {
+template<class Check> static int run(Engine& e,IDXGISwapChain* sc,ID3D11DeviceContext* ctx,ID3D11RenderTargetView* view,
+        ID3D11Texture2D* z,ID3D11Texture2D* v,UINT w,UINT h,ID3D11Texture2D* read,Check&& check){
+    ComPtr<ID3D11DeviceContext> native;ComPtr<ID3D11Device> device;
+    if(FAILED(ctx->QueryInterface(unwrapped,reinterpret_cast<void**>(native.GetAddressOf()))))return 80;
+    if(!layers::connect(sc))return 81;
+    UINT error{};
+    ctx->GetDevice(&device);
+    const char code[]=R"(
+        cbuffer P:register(b0){float4 color;};
+        float4 vs(uint id:SV_VertexID):SV_Position{float2 uv=float2((id<<1)&2,id&2);return float4(uv*float2(2,-2)+float2(-1,1),0,1);}
+        float4 ps():SV_Target{return color;})";
+    ComPtr<ID3DBlob> blob;ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;ComPtr<ID3D11Buffer> params;
+    CHECK(D3DCompile(code,sizeof(code)-1,nullptr,nullptr,nullptr,"vs","vs_5_0",0,0,&blob,nullptr));
+    CHECK(device->CreateVertexShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&vs));
+    CHECK(D3DCompile(code,sizeof(code)-1,nullptr,nullptr,nullptr,"ps","ps_5_0",0,0,&blob,nullptr));
+    CHECK(device->CreatePixelShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&ps));
+    CD3D11_BUFFER_DESC bd(16,D3D11_BIND_CONSTANT_BUFFER);CHECK(device->CreateBuffer(&bd,nullptr,&params));
+    CD3D11_RASTERIZER_DESC rd(D3D11_DEFAULT);rd.ScissorEnable=TRUE;
+    ComPtr<ID3D11RasterizerState> raster;CHECK(device->CreateRasterizerState(&rd,&raster));
+    CD3D11_BLEND_DESC blendDesc(D3D11_DEFAULT);
+    auto& target=blendDesc.RenderTarget[0];
+    target.BlendEnable=TRUE;target.SrcBlend=D3D11_BLEND_SRC_ALPHA;target.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;
+    ComPtr<ID3D11BlendState> blend;CHECK(device->CreateBlendState(&blendDesc,&blend));
+    const D3D11_VIEWPORT port{0,0,float(w),float(h),0,1};
+    auto fill=[&](D3D11_RECT area,float r,float g,float b,float a){
+        const float color[]{r,g,b,a};
+        ctx->UpdateSubresource(params.Get(),0,nullptr,color,0,0);
+        ctx->IASetInputLayout(nullptr);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(vs.Get(),nullptr,0);ctx->PSSetShader(ps.Get(),nullptr,0);ctx->PSSetConstantBuffers(0,1,params.GetAddressOf());
+        ctx->RSSetState(raster.Get());ctx->RSSetViewports(1,&port);ctx->RSSetScissorRects(1,&area);
+        ctx->OMSetBlendState(blend.Get(),nullptr,~0u);
+        ctx->OMSetRenderTargets(1,&view,nullptr);
+        ctx->Draw(3,0);
+    };
+    auto pixel=[&](ID3D11Texture2D* image,UINT x,UINT y){
+        D3D11_BOX point{x,y,0,x+1,y+1,1};
+        native->CopySubresourceRegion(read,0,0,0,0,image,0,&point);
+        D3D11_MAPPED_SUBRESOURCE map{};UINT value=0;
+        if(SUCCEEDED(native->Map(read,0,D3D11_MAP_READ,0,&map))){value=*static_cast<UINT*>(map.pData);native->Unmap(read,0);}
+        return value;
+    };
+    const D3D11_RECT all{0,0,LONG(w),LONG(h)},hud{640,600,832,664};
+    UINT world=0,panel=0;
+    int scenes=0,clean=0,generated=0;
+    for(int i=0;i<60;i++){
+        const bool plain=i<12;
+        fill(all,.35f,.5f,.2f,1);
+        if(!plain){
+            if(e.capture(z,v,w,h,0,0,w,h,i==12))return 83;
+            const int saved=e.saveScene(sc);
+            if(saved==1)++scenes;
+            else if(saved!=-12){printf("save %d\n",saved);return 84;}
+            fill(hud,.9f,.8f,.7f,.75f);
+        }
+        if(!e.beginLayers(sc,plain,true))return 85;
+        if(sc->Present(0,0)!=S_OK)return 94;
+        const int stage=stageLayers(1);
+        if(!stage)return 86;
+        const UINT scene=pixel(e.input[0].image.Get(),640,600);
+        if(i==11)world=scene;
+        if(i==12)panel=scene;
+        if(i==12&&(!(world&0x3fffffff)||world==panel)){printf("world %08x panel %08x\n",world,panel);return 98;}
+        if(!plain){
+            if(scene!=panel||pixel(e.input[0].image.Get(),100,600)!=world)return 88;
+            if(e.gotScene&&stage!=4){
+                if(!check(e.sceneDestination(),world,640,600)||!check(e.sceneDestination(),world,100,600)){printf("frame %d\n",i);return 96;}
+                ++clean;
+            }
+        }
+        if(e.enqueue(sc,plain)!=1)return 87;
+        stageLayers(2);
+        generated+=!e.queuedPlain;
+        if(int rc=e.generate()){printf("generate %d\n",rc);return 89;}
+        e.rendering=false;
+        Sleep(8);
+    }
+    printf("RenoDX: redirected %d, world %08x, with HUD %08x, scenes %d, without HUD %d, generated %d\n",
+        int(e.redirect),world,panel,scenes,clean,generated);
+    if(e.redirect!=Engine::Redirect::yes||clean<44||generated<44)return 97;
+    puts("PASS: #19 scene without HUD from the real RenoDX HDR10 add-on");
+    return 0;
+}
 }
 int main(int argc,char** argv){
     setvbuf(stdout,nullptr,_IONBF,0);
@@ -83,7 +321,14 @@ int main(int argc,char** argv){
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<IDXGISwapChain> sc;
     UINT error{};
+    const bool renodx=scenario=="--issue19-renodx";
+    if(renodx)d.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
     CHECK(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d,&sc,&device,nullptr,&ctx));
+    if(renodx){
+        // It upgrades the 8-bit chain from its first Present callbacks.
+        for(int i=0;i<5;i++)sc->Present(0,0);
+        d.BufferDesc.Format=DXGI_FORMAT_R10G10B10A2_UNORM;
+    }
     // Emulate the original game descriptor and the upgraded buffer in #3/#5.
     auto original=d;
     original.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;original.SwapEffect=DXGI_SWAP_EFFECT_DISCARD;
@@ -211,6 +456,14 @@ int main(int argc,char** argv){
             ComPtr<IUnknown> proxy;
             if(!e.outputProxy||SUCCEEDED(e.queue->QueryInterface(unwrapped,reinterpret_cast<void**>(proxy.GetAddressOf()))))return 71;
             puts("PASS: #11 ReShade proxy detected, native DX12 output queue");
+        }
+        if(scenario=="--issue19"||scenario=="--issue19-effects"){
+            if(!ten)return 93;
+            return redirectTest::run(e,sc.Get(),device.Get(),ctx.Get(),back.Get(),target.Get(),z.Get(),v.Get(),w,h,scenario=="--issue19-effects",checkPixel);
+        }
+        if(renodx){
+            if(!ten)return 93;
+            return renodxTest::run(e,sc.Get(),ctx.Get(),target.Get(),z.Get(),v.Get(),w,h,read.Get(),checkPixel);
         }
         if(issue10){
             // Kernel::SwapChain::Present can resize between beginLayers and

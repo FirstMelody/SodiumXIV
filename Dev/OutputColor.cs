@@ -85,6 +85,7 @@ internal sealed unsafe partial class FrameGeneration
         -4108=>"输出尺寸超出 Direct3D 纹理范围或原窗口尺寸小于 640×360",
         OutputSizeMismatch=>"游戏输出分辨率与窗口客户区或深度纹理尺寸不匹配，请检查窗口设置",
         -4110=>"当前显卡不支持补帧所需的 Direct3D 功能或输出纹理格式",
+        -4111=>"ReShade 组件（如 RenoDX HDR10）接管了后缓冲，当前方式取不到画面，请在 ReShade 中启用 SodiumXIV 并改用常驻 Flip",
         LegacyBridgeMismatch=>"当前补帧桥仅支持 8 位 RGBA8，请更新 SodiumXIV 及其原生桥并重启游戏",
         _=>""
     };

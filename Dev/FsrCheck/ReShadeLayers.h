@@ -24,6 +24,9 @@ struct Frame {
     void* runtime{};
     void* commands{};
     bool began{},pair{},captured{},overlay{},partial{};
+    // Runs with the state that was bound before ReShade's own rendering.
+    void (*resolve)(void* owner){};
+    void* owner{};
     bool overlayOnly()const{return overlay&&!began&&!pair&&!partial&&runtime;}
     bool acquire(ComPtr<ID3D11Texture2D>& back){
         if(id&&SUCCEEDED(source->GetBuffer(0,IID_PPV_ARGS(&back)))&&bufferId(back.Get())==id)return true;
@@ -72,6 +75,7 @@ inline void afterOverlay(void* runtime){
     auto& s=current;
     if(!s.source||(s.runtime&&s.runtime!=runtime))return;
     if(!s.copy())return;
+    if(s.resolve)s.resolve(s.owner);
     s.runtime=runtime;
     s.overlay=true;
 }

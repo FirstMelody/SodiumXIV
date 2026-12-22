@@ -70,9 +70,7 @@ struct Mask {
                 clean[p.xy]=early?a:c;
                 ui[p.xy]=(early||late)?float4(d.rgb,1):0;
             })";
-        ComPtr<ID3DBlob> code;
-        if(FAILED(D3DCompile(shader.data(),shader.size(),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&code,nullptr))||
-           FAILED(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&cs)))return false;
+        if(FAILED(shaders::create(dev,shader.data(),shader.size(),nullptr,&cs)))return false;
         D3D11_TEXTURE2D_DESC d{};first[0].image->GetDesc(&d);
         d.MiscFlags=0;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         for(auto t:{before.GetAddressOf(),after.GetAddressOf(),scene.GetAddressOf()})
@@ -186,9 +184,8 @@ struct UiCompositor {
                     }
                     ui[id.xy]=float4(b,1);
                 })";
-            ComPtr<ID3DBlob> codeMask;ComPtr<ID3D11ComputeShader> extract;
-            CHECK(D3DCompile(mask.data(),mask.size(),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&codeMask,nullptr));
-            CHECK(device->CreateComputeShader(codeMask->GetBufferPointer(),codeMask->GetBufferSize(),nullptr,&extract));
+            ComPtr<ID3D11ComputeShader> extract;
+            CHECK(shaders::create(device,mask.data(),mask.size(),nullptr,&extract));
             for(auto surfaces:{input,work,third}){
                 if(!surfaces)continue;
                 ComPtr<ID3D11ShaderResourceView> scene;

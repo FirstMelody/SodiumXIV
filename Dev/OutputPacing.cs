@@ -245,37 +245,67 @@ internal sealed class GpuReserve
     internal volatile float Cap;
     private int hot,cool;
     private float baseline;
+    // Releasing a cap that is still needed saturates the GPU again seconds
+    // later. After that, hold longer each time and only open it in steps.
+    private long hold,backoff,open=long.MaxValue/2;
+    private bool raised;
     internal void Hold(){hot=cool=0;if(Cap==0)baseline=0;}
-    internal void Reset(){Cap=baseline=0;hot=cool=0;}
+    internal void Reset(){Release();hold=backoff=0;open=long.MaxValue/2;}
+    private void Release(){Cap=baseline=0;hot=cool=0;raised=false;open=0;}
+    private void Penalize(){
+        backoff=backoff==0?8000:Math.Min(60000,backoff*2);
+        hold=backoff;
+    }
     internal void Observe(bool enabled,long completed,long ms,int gpu,float serviceMs){
         if(!enabled||ms is <800 or >1600||completed<12||!float.IsFinite(serviceMs)||serviceMs<=0){
             Reset();return;
         }
         float fps=completed*1000f/ms;
         float occupied=serviceMs*fps/1000;
+        bool saturated=gpu>=96 ? occupied>=.85f : gpu<0 && occupied>=1.03f;
+        int confirm=gpu<0?4:2;
+        hold=Math.Max(0,hold-ms);
         if(Cap==0){
-            bool saturated=gpu>=96 ? occupied>=.85f : gpu<0 && occupied>=1.03f;
+            if(open<long.MaxValue/2&&(open+=ms)>=60000)backoff=0;
             if(!saturated||fps<28){hot=0;baseline=0;return;}
             baseline=hot==0?fps:(baseline+fps)*.5f;
-            if(++hot>=(gpu<0?4:2)){
+            if(++hot>=confirm){
+                if(open<15000)Penalize();
                 Cap=Math.Clamp(baseline*.94f,27,360);
                 hot=0;
             }
             return;
         }
-        // Never compound a reduction by measuring our own capped rate.
+        // Only a ceiling we raised ourselves may be tightened again. Never
+        // compound a reduction by measuring our own capped rate.
+        if(raised&&saturated){
+            cool=0;
+            if(++hot<confirm)return;
+            Penalize();
+            baseline=fps;
+            Cap=Math.Clamp(fps*.94f,27,360);
+            raised=false;hot=0;
+            return;
+        }
+        hot=0;
         // A much slower scene needs a fresh baseline, not a stale ceiling.
-        if(fps<Cap*.85f){Reset();return;}
+        if(fps<Cap*.85f){Release();return;}
         // A paced producer drains the queue even when the GPU is still busy.
         // A short reuse wait alone must not release the cap that caused it.
         bool spare=gpu<0?occupied<.65f:gpu<85;
-        if(!spare){cool=0;return;}
         bool idle=gpu is >=0 and <75 && occupied<.65f;
+        // Far below what a needed cap leaves behind: the scene itself changed.
+        bool light=idle&&gpu<=55;
+        if(!spare||hold>0&&!light){cool=0;return;}
         int required=gpu<0?6:idle?2:3;
         if(++cool<required)return;
         cool=0;
-        if(idle||Cap>=baseline*.97f)Reset();
-        else Cap=baseline*.98f;
+        bool binding=fps>=Cap*.92f;
+        bool lighter=backoff==0&&(gpu<0?Cap>=baseline*.97f:light);
+        if(!binding||lighter||Cap>=baseline*1.2f||Cap>=345){Release();return;}
+        if(!idle&&Cap<baseline*.97f){Cap=baseline*.98f;return;}
+        Cap=Math.Min(360,Math.Max(baseline,Cap)*1.08f);
+        raised=true;
     }
 }
 

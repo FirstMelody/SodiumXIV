@@ -90,7 +90,6 @@ struct Coverage {
                 GroupMemoryBarrierWithGroupSync();
                 if(index==0){count[0]=changed;count[1]=invalid;count[2]=mismatch;count[3]=faint;}
             })";
-        ComPtr<ID3DBlob> code;
         ComPtr<ID3D11ComputeShader> shader;
         ComPtr<ID3D11DeviceContext> deferred;
         ComPtr<ID3D11Buffer> result;
@@ -99,8 +98,7 @@ struct Coverage {
         view.Format=DXGI_FORMAT_R32_UINT;view.Buffer.NumElements=4;
         ComPtr<ID3D11UnorderedAccessView> output;
         const D3D_SHADER_MACRO standalone[]={{"MIDPOINT","1"},{nullptr,nullptr}};
-        if(FAILED(D3DCompile(source,sizeof(source)-1,nullptr,second?nullptr:standalone,nullptr,"main","cs_5_0",0,0,&code,nullptr))||
-           FAILED(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shader))||
+        if(FAILED(shaders::create(device,source,sizeof(source)-1,second?nullptr:standalone,&shader))||
            FAILED(device->CreateDeferredContext(0,&deferred))||FAILED(device->CreateBuffer(&desc,nullptr,&result))||
            FAILED(device->CreateUnorderedAccessView(result.Get(),&view,&output)))return false;
         desc.Usage=D3D11_USAGE_STAGING;desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;

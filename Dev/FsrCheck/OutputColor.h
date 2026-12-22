@@ -3,7 +3,8 @@
 // ResizeBuffers from a surface that can never be submitted to this backend.
 namespace fgcolor {
 inline constexpr int invalidSurface=-4101, changed=-4102, unsupportedSpace=-4103,
-    incompatibleBackend=-4104, wrongTarget=-4105, unavailableDisplay=-4106;
+    incompatibleBackend=-4104, wrongTarget=-4105, unavailableDisplay=-4106,
+    hiddenImage=-4111;
 inline constexpr auto sdr=DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 inline constexpr auto pq=DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
 inline constexpr auto linear=DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;

@@ -15,8 +15,10 @@ internal sealed class FileLog : IDisposable
     internal string FilePath { get; }
     internal string? Failure { get; private set; }
 
-    internal FileLog(string directory)
+    private readonly long limit;
+    internal FileLog(string directory,long limit=4*1024*1024)
     {
+        this.limit=limit;
         FilePath=Path.Combine(directory,"startup.log");
         pump=Task.Run(Drain);
     }
@@ -35,26 +37,38 @@ internal sealed class FileLog : IDisposable
     {
         try{
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            var info=new FileInfo(FilePath);
-            if(info.Exists&&info.Length>4*1024*1024){
-                try{File.Move(FilePath,FilePath+".old",true);}catch(IOException){}
-            }
-            using var file=new FileStream(FilePath,FileMode.Append,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete);
-            using var writer=new StreamWriter(file,new UTF8Encoding(false));
-            while(await queue.Reader.WaitToReadAsync().ConfigureAwait(false)){
-                for(int n=0;n<256&&queue.Reader.TryRead(out var item);n++){
-                    writer.WriteLine($"{item.time:yyyy-MM-dd HH:mm:ss.fff} [{Environment.ProcessId}] [{item.level}] {item.message}");
-                    if(item.level=="ERR")Plugin.PluginLog?.Error(item.message);
-                    else if(item.level=="WRN")Plugin.PluginLog?.Warning(item.message);
+            bool more=true;
+            while(more){
+                Rotate();
+                using var file=new FileStream(FilePath,FileMode.Append,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete);
+                using var writer=new StreamWriter(file,new UTF8Encoding(false));
+                // A failed move keeps appending and waits for another interval.
+                long next=file.Position<=limit?limit:file.Position+limit;
+                while(more=await queue.Reader.WaitToReadAsync().ConfigureAwait(false)){
+                    for(int n=0;n<256&&queue.Reader.TryRead(out var item);n++){
+                        writer.WriteLine($"{item.time:yyyy-MM-dd HH:mm:ss.fff} [{Environment.ProcessId}] [{item.level}] {item.message}");
+                        if(item.level=="ERR")Plugin.PluginLog?.Error(item.message);
+                        else if(item.level=="WRN")Plugin.PluginLog?.Warning(item.message);
+                    }
+                    int lost=Interlocked.Exchange(ref dropped,0);
+                    if(lost>0)writer.WriteLine($"[WRN] skipped {lost} records");
+                    writer.Flush();
+                    if(file.Position>next)break;
                 }
-                int lost=Interlocked.Exchange(ref dropped,0);
-                if(lost>0)writer.WriteLine($"[WRN] skipped {lost} records");
-                writer.Flush();
             }
         }catch(Exception e){
             Failure=e.Message;
             queue.Writer.TryComplete();
         }
+    }
+
+    // Clients opened side by side share this file, so check its size again here.
+    private void Rotate()
+    {
+        var info=new FileInfo(FilePath);
+        if(!info.Exists||info.Length<=limit)return;
+        try{File.Move(FilePath,FilePath+".old",true);}
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException){}
     }
 
     public void Dispose()

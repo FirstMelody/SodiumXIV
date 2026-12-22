@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DalamudLibPath Condition="'$(DALAMUD_HOME)' != ''">$(DALAMUD_HOME)/</DalamudLibPath>
+    <DalamudLibPath Condition="'$(DalamudLibPath)' == ''">$(AppData)/XIVLauncherCN/addon/Hooks/dev/</DalamudLibPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Dev/AcrylicNameplates.cs" />
+    <Reference Include="$(DalamudLibPath)0Harmony.dll" />
+    <Reference Include="$(DalamudLibPath)FFXIVClientStructs.dll" />
+    <Reference Include="$(DalamudLibPath)InteropGenerator.Runtime.dll" />
+  </ItemGroup>
+</Project>

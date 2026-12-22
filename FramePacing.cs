@@ -65,8 +65,9 @@ internal sealed partial class FramePacing : IDisposable
     }
 
 
-    internal static ReflexMode EffectiveMode(ReflexMode requested,bool intelActive) =>
-        intelActive ? ReflexMode.Off : requested;
+    // Boost keeps GPU clocks up, which is wasted on a window nobody is looking at.
+    internal static ReflexMode EffectiveMode(ReflexMode requested,bool reserved,bool background) =>
+        reserved ? ReflexMode.Off : background&&requested==ReflexMode.Boost ? ReflexMode.On : requested;
 
     // XeLL must own latency control before this frame's sleep, including the first frame.
     public void FrameStart()
@@ -75,7 +76,9 @@ internal sealed partial class FramePacing : IDisposable
         mainThreadId=Environment.CurrentManagedThreadId;
         if(!HookOk){Generation?.LimitOriginalFrame(config);return;}
         long now=Environment.TickCount64;
-        var mode=EffectiveMode(Generation?.Rtx==true?config.Reflex:ReflexMode.Off,Generation?.ReserveLatency==true);
+        var requested=Generation?.Rtx==true?config.Reflex:ReflexMode.Off;
+        var mode=EffectiveMode(requested,Generation?.ReserveLatency==true,
+            requested==ReflexMode.Boost&&!FrameGeneration.GameForeground());
         bool early=config.EarlyFrameWait&&(mode!=ReflexMode.Off||Generation?.WantsXeLL==true||Generation?.WantsStreamline==true||
             (config.AntiLag2&&Generation?.Radeon==true&&Generation.Combined)||
             config.LimitOriginal||config.LimitBackground||config.PreferGeneration);

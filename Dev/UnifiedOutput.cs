@@ -344,7 +344,7 @@ internal sealed unsafe partial class FrameGeneration
     internal bool KeepsFlip(OutputMode mode)=>mode==OutputMode.Flip&&session!=0&&engine!=0&&(Combined||Flip);
     internal string DlssError {get;private set;}="";
     private bool retiringStreamline,cancelledBeforeChain;
-    private delegate* unmanaged<nint,ulong*,void> nvTiming,nvReadyTiming;
+    private delegate* unmanaged<nint,ulong*,void> nvTiming,nvReadyTiming,nvReflexTiming;
     private delegate* unmanaged<nint,uint*,int> nvStartup;
     private long nvStarted;
     private void CheckDlss(OutputMode mode){
@@ -527,6 +527,10 @@ internal sealed unsafe partial class FrameGeneration
                     // Total wall time spent on the producer fence in this window.
                     producerWaitMs=(waits[0]>>20)/1000.0;
                     ready=$" · 输入等待 {Mean(waits[0])} ms · 复制等待 {Mean(waits[1])} ms";
+                    if(nvReflexTiming!=null){
+                        nvReflexTiming(engine,waits);
+                        ready+=$" · Reflex 睡眠 {Mean(waits[0])} ms · 帧首等待 {Mean(waits[1])} ms";
+                    }
                 }
                 ScheduleStats=$"{ScheduleLabel} · 入队至输入可复用 {latency} · Present {data[1]*scale:F2} ms · 等待 {data[2]*scale:F2} ms · SDK 围栏 {data[3]}/{data[0]}{ready}\n跳过 {missed} 帧 · 队列忙 {busySkips} · 锁竞争 {locked} · 缺少输入 {missing}";
             }
@@ -684,6 +688,8 @@ internal sealed unsafe partial class FrameGeneration
             ?(delegate* unmanaged<nint,ulong>)failure:null;
         nvReadyTiming=NativeLibrary.TryGetExport(module,"nvReadyTiming",out var readyTiming)
             ?(delegate* unmanaged<nint,ulong*,void>)readyTiming:null;
+        nvReflexTiming=NativeLibrary.TryGetExport(module,"nvReflexTiming",out var reflexTiming)
+            ?(delegate* unmanaged<nint,ulong*,void>)reflexTiming:null;
         if(NativeLibrary.TryGetExport(module,"nvTiming",out var timing))nvTiming=(delegate* unmanaged<nint,ulong*,void>)timing;
         if(NativeLibrary.TryGetExport(module,"nvStartup",out var startup))nvStartup=(delegate* unmanaged<nint,uint*,int>)startup;
         if(NativeLibrary.TryGetExport(module,"unifiedOpenXe",out var xeOpen)&&NativeLibrary.TryGetExport(module,"xeOptions",out var xeSet)){

@@ -70,6 +70,10 @@ public sealed partial class Plugin
         catch(Exception e){qualityInfo=e.Message;Write("画质 "+e);DisposeQuality();}
     }
     private readonly CleanWindowCompat cleanWindow=new();
+    private AcrylicNameplates? acrylicNameplates;
+    // Separate, so a Dalamud without Harmony only loses this fix.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private void RefreshAcrylic(Version? version)=>(acrylicNameplates??=new(Write)).Refresh(version);
     private int checkCapturePlugins=1;
     private void OnActivePluginsChanged(IActivePluginsChangedEventArgs _){
         Interlocked.Exchange(ref checkCapturePlugins,1);
@@ -105,7 +109,11 @@ public sealed partial class Plugin
                     fg.ExternalPacing=chill;
                     Write(chill?"ChillFrame 已加载，Streamline 固定在输出线程等待":"ChillFrame 已卸载，恢复帧首调度");
                 }
-                fg.AcrylicLoaded=plugins.Any(p=>p.IsLoaded && p.InternalName.Equals("AcrylicXIV",StringComparison.OrdinalIgnoreCase));
+                var acrylic=plugins.FirstOrDefault(p=>p.IsLoaded && p.InternalName.Equals("AcrylicXIV",StringComparison.OrdinalIgnoreCase));
+                fg.AcrylicLoaded=acrylic!=null;
+                if(acrylic!=null||acrylicNameplates!=null)
+                    try{RefreshAcrylic(acrylic?.Version);}
+                    catch(Exception e){Write("AcrylicXIV 铭牌处理不可用："+e.GetBaseException().Message);}
                 var capture=plugins.FirstOrDefault(p=>p.IsLoaded && p.InternalName.Equals("CleanWindow",StringComparison.OrdinalIgnoreCase));
                 if(cleanWindow.Refresh(capture?.Version)){
                     Write($"CleanWindow {cleanWindow.LoadedVersion} · {CleanWindowCompat.Warning}");
@@ -347,6 +355,7 @@ public sealed partial class Plugin
     {
         pendingPreset=null;
         var cleanup=new Teardown(log.Warn);
+        cleanup.Release(acrylicNameplates);acrylicNameplates=null;
         if(fg!=null)fg.NrPresent=null;
         cleanup.Release(standalone);
         standalone=null;

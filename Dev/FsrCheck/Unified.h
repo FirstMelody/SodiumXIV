@@ -169,6 +169,12 @@ API void nvReadyTiming(Engine* e,UINT64* out){
     out[0]=e->nvProducerWait.exchange(0,std::memory_order_relaxed);
     out[1]=e->nvCopyWait.exchange(0,std::memory_order_relaxed);
 }
+// Reflex sleep per frame, wherever it ran, and producer waits for the worker.
+API void nvReflexTiming(Engine* e,UINT64* out){
+    if(!e||!out)return;
+    out[0]=e->nvReflexSleep.exchange(0,std::memory_order_relaxed);
+    out[1]=e->nvEarlyWait.exchange(0,std::memory_order_relaxed);
+}
 API void nvTiming(Engine* e,UINT64* out){
     if(!out)return;
     if(!e){
@@ -297,7 +303,12 @@ static int progressStatus(UnifiedSession& s,UINT* info,ULONGLONG now){
     // No new input and nothing in flight: the game stopped feeding frames
     // (GPose, loading, render target rebuild). The output has not failed.
     const UINT frame=UINT(e.frame);
-    if(frame!=s.inputFrame){s.inputFrame=frame;s.inputAt=now;}
+    if(frame!=s.inputFrame){
+        // Everything queued at the last poll has completed, so nothing was
+        // stuck during the gap. A long hitch on the game thread is not a stall.
+        if(info[0]==s.inputFrame||info[0]==frame)s.progress=now;
+        s.inputFrame=frame;s.inputAt=now;
+    }
     else if((frame||e.initialized) && info[0]==frame && !e.busy){
         s.progress=now;
         if(s.shown && now-s.inputAt>600){

@@ -26,6 +26,11 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
     PlateMotion plates;
     auto shader=PlateMotion::compile(dev);
     if(!shader)return 226;
+    const auto cached=std::chrono::steady_clock::now();
+    if(!PlateMotion::compile(dev))return 227;
+    const double again=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-cached).count();
+    printf("cached nameplate shader %.2f ms\n",again);
+    if(again>50)return 228;
     const bool ten=format==DXGI_FORMAT_R10G10B10A2_UNORM;
     const UINT text=ten?(0xc0000000u|(129u<<20)|(513u<<10)|1019u):0xff2080ffu,ui=ten?0xc00ffc00u:0xff00ff00u;
     auto run=[&](int x,int count=1,bool cut=false,bool allow=true,int mode=0){
@@ -347,6 +352,35 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
     }
     plates.set(nullptr,-1);
     puts("PASS: one-update geometry lead, read-only comparison, recovery to synchronous draw");
+    // A window with a translucent background covers all, half or just the
+    // edge of a label. Text under the glass must never reach the HUD-less
+    // image, where it would be warped beneath the window without its blur.
+    for(int mode=0;mode<4;mode++)for(int i=0;i<12;i++){
+        const int x=24+i*2;
+        const int left=mode==0?0:mode==1?x+28:mode==2?x+50:96; // 96: the label moves in from outside
+        PlateMotion::Box b{x,8,60,24,1};
+        UINT layer[W*H]{},image[W*H]{};
+        const UINT glass=ten?0xc4010040u:0x60101010u,shown=ten?0xc8020080u:0xff303030u;
+        for(int y=12;y<=24;y++)for(int dx:{6,7,8,24,25,26,44,45,46,52,53})layer[y*W+x+dx]=image[y*W+x+dx]=text;
+        for(int y=0;y<H;y++)for(int k=left;k<W;k++){
+            const bool ink=image[y*W+k]==text;
+            layer[y*W+k]=ink?(text&0x00ffffffu)|(ten?0xc0000000u:0xf0000000u):glass;
+            image[y*W+k]=ink?text:shown;
+        }
+        ctx->UpdateSubresource(set[3].image.Get(),0,nullptr,layer,W*4,0);
+        ctx->UpdateSubresource(set[0].image.Get(),0,nullptr,image,W*4,0);
+        float zero[4]{};
+        for(int s:{2,5})ctx->ClearUnorderedAccessViewFloat(set[s].uav.Get(),zero);
+        plates.set(&b,1);
+        plates.apply(dev,ctx,set,W,H,W,H,W,H,true,i==0,shader.Get(),0);
+        for(int k=left;k<W;k+=1){
+            if(pixel(5,k,16)||pixel(2,k,16)||pixel(3,k,16)!=layer[16*W+k]){
+                printf("FAIL glass mode %d frame %d x %d\n",mode,i,k);return 270+mode;
+            }
+        }
+    }
+    plates.set(nullptr,-1);
+    puts("PASS: label under translucent glass stays in the UI layer");
     puts("PASS: stable handoff, click-boundary recovery, short stalls, isolated matches and occlusion recovery");
     auto pair=[&](int x,int other,int y,bool cut){
         PlateMotion::Box b[]={{x,24,12,10,1},{other,y,12,10,2}};

@@ -350,8 +350,36 @@ Console.WriteLine($"GPU reserve replay transitions: {transitions}");
 Check(transitions==1&&reserve.Cap==27,"stable cap while GPU stays busy");
 for(int i=0;i<3;i++)reserve.Observe(true,27,1000,80,6);
 Check(reserve.Cap>27&&reserve.Cap<28.5f,"gradual GPU recovery");
-for(int i=0;i<3;i++)reserve.Observe(true,28,1000,82,7);
+for(int i=0;i<6;i++)reserve.Observe(true,28,1000,82,7);
 Check(reserve.Cap==0,"release after persistent headroom");
+reserve.Reset();
+{
+    // Closed loop from the 0.17.13 trace: this scene needs a cap near 97 FPS.
+    // Capped, the GPU drops to 60-80% and the queue drains at once.
+    var loop=new GpuReserve();
+    float room=97;
+    int free=0,saturated=0,capped=70;
+    float Step(){
+        float fps=loop.Cap>0?Math.Min(loop.Cap,room):room;
+        bool full=fps>room*.985f;
+        loop.Observe(true,(long)MathF.Round(fps),1000,full?99:capped,full?10.2f:1.4f);
+        if(loop.Cap==0)free++;
+        if(full)saturated++;
+        return loop.Cap;
+    }
+    for(int i=0;i<600;i++)Step();
+    Console.WriteLine($"GPU reserve closed loop: {free} open and {saturated} saturated windows of 600");
+    Check(saturated<60,"cap oscillates at a steady load");
+    // The scene gets lighter: the cap must open without waiting for a reset.
+    room=160;
+    capped=50;
+    int opened=0;
+    while(opened<20&&Step()is >0 and <150)opened++;
+    Console.WriteLine($"GPU reserve reopened after {opened} windows");
+    Check(opened<20,"cap stuck after the scene got lighter");
+    loop.Reset();
+    Check(loop.Cap==0,"reset clears the backoff cap");
+}
 for(int i=0;i<4;i++)reserve.Observe(true,31,1000,-1,34);
 for(int i=0;i<5;i++)reserve.Observe(true,29,1000,-1,3);
 Check(reserve.Cap>0,"avoid early release without GPU counters");
@@ -577,7 +605,31 @@ try{
         failed.Dispose();
         Check(failed.Failure!=null,"log failure was hidden");
     }
-    Console.WriteLine("PASS multi-producer logs, shutdown drain and inaccessible path");
+    var small=Path.Combine(directory.FullName,"rotate");
+    var path=Path.Combine(small,"startup.log");
+    using(var file=new FileLog(small,4096)){
+        for(int i=0;i<200;i++){
+            file.Info($"rotate-{i}");
+            if(i%20==19)Check(SpinWait.SpinUntil(()=>ReadLog(path).Contains($"rotate-{i}")||ReadLog(path+".old").Contains($"rotate-{i}"),5000),"rotation stalled");
+        }
+    }
+    Check(new FileInfo(path+".old").Length is >4096 and <8192&&new FileInfo(path).Length<8192,"log grew past its limit while running");
+    Check((ReadLog(path+".old")+ReadLog(path)).Contains("rotate-199"),"rotation lost the tail");
+    // Hold the file the way an editor does, without delete sharing.
+    using(var file=new FileLog(small,4096))
+    using(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite)){
+        for(int i=0;i<200;i++)file.Info($"locked-{i}");
+        file.Dispose();
+        Check(file.Failure==null&&Enumerable.Range(0,200).All(i=>(ReadLog(path)+ReadLog(path+".old")).Contains($"locked-{i}\r\n")),"blocked rotation lost records");
+    }
+    static string ReadLog(string name){
+        if(!File.Exists(name))return "";
+        try{
+            using var stream=new FileStream(name,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+            return new StreamReader(stream).ReadToEnd();
+        }catch(FileNotFoundException){return "";}
+    }
+    Console.WriteLine("PASS multi-producer logs, shutdown drain, rotation and inaccessible path");
 
     string root=Path.Combine(directory.FullName,"pluginConfigs","SodiumXIV");
     Directory.CreateDirectory(root);

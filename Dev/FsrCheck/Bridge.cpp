@@ -1,4 +1,5 @@
 #include "AdaptiveMultiplier.h"
+#include "EarlyWait.h"
 #include "OutputSize.h"
 #include <windows.h>
 #include "../FlipTest/Borderless.h"
@@ -85,9 +86,11 @@ static std::atomic<int> g_uiMode{};
 static std::atomic<int> g_fsrUi{};
 #include "OutputColor.h"
 #include "ReShadeLayers.h"
+#include "ShaderCache.h"
 #include "UiComposition.h"
 #include "PlateMotion.h"
 #include "HudResolve.h"
+#include "HiddenScene.h"
 #include "IntelFG.h"
 #ifdef SODIUM_DLSSG
 #include "../DlssG/HostApi.h"
@@ -140,6 +143,34 @@ struct Engine {
     // Each packed total has its own sample count so a poll mid-frame
     // cannot divide a wait by the number of presents from another interval.
     std::atomic<UINT64> nvProducerWait{},nvCopyWait{};
+    std::atomic<UINT64> nvReflexSleep{},nvEarlyWait{};
+    std::atomic<UINT> nvSleepUs{},nvLeadUs{};
+    static UINT64 packed(long long us){return (UINT64(us)<<20)+1;}
+    int beginNv(){
+        const auto start=steady_clock::now();
+        int rc=nv->begin();
+        if(!rc){
+            const auto us=duration_cast<microseconds>(steady_clock::now()-start).count();
+            nvSleepUs=EarlyWait::average(nvSleepUs,us);
+            nvReflexSleep.fetch_add(packed(us),std::memory_order_relaxed);
+        }
+        return rc;
+    }
+    // Producer only, bounded to 2 ms. Yield instead of using a timer whose
+    // resolution could turn a short wait into a whole system tick.
+    bool awaitPresented(){
+        auto done=[&]{return !busy&&(!rendering||nvPresented);};
+        if(done())return true;
+        const auto start=steady_clock::now();
+        const UINT budget=EarlyWait::budgetUs(nvSleepUs,nvLeadUs,duration_cast<microseconds>(start-queuedAt).count());
+        if(!budget)return false;
+        const auto deadline=start+microseconds(budget);
+        bool ready=false;
+        while(!(ready=done())&&!stopping&&!fault&&steady_clock::now()<deadline)
+            if(!SwitchToThread())YieldProcessor();
+        nvEarlyWait.fetch_add(packed(duration_cast<microseconds>(steady_clock::now()-start).count()),std::memory_order_relaxed);
+        return ready;
+    }
     int timedReady(ID3D12Fence* source,UINT64 value,std::atomic<UINT64>& total){
         const auto start=steady_clock::now();
         int rc=awaitInput(source,value);
@@ -202,8 +233,8 @@ struct Engine {
         if(useNv){
             // Once Present consumes the token, only fence retirement remains.
             // The producer cannot publish another frame until this call returns.
-            if(!active||busy||(rendering&&!nvPresented)||!nv->active()||nv->pending())return 0;
-            if(int r=nv->begin()){fault=r==sodium::outOfVram?-3122:-3110;return 0;}
+            if(!active||!awaitPresented()||fault||!nv->active()||nv->pending())return 0;
+            if(int r=beginNv()){fault=r==sodium::outOfVram?-3122:-3110;return 0;}
             earlyAt=steady_clock::now();
             return 3;
         }
@@ -348,6 +379,54 @@ struct Engine {
             coverage.next=now+(candidateUsed&&!reference.ready()?0:health.intervalMs());coverage.due=frame+3;
         }
     }
+    // RenoDX HDR10 keeps the picture in a private FP16 copy and writes the back
+    // buffer from its own Present callback. It drops every copy of the back buffer
+    // made through ReShade's context, without an error, so our input stayed black
+    // (#19). Read the finished image past ReShade, and the scene from its copy.
+    enum class Redirect{unknown,no,yes} redirect=Redirect::no;
+    ComPtr<ID3D11DeviceContext> raw;
+    ComPtr<ID3D11Texture2D> redirectRead;
+    HiddenScene hidden;
+    bool finalOnly()const{return redirect!=Redirect::no;}
+    void resolveHidden(){
+        const bool wanted=hidden.taken;
+        D3D11_TEXTURE2D_DESC d{};input[0].image->GetDesc(&d);
+        if(hidden.resolve(raw.Get(),d,sceneDestination(),compositor.maskFx.gameEnd.Get())||!wanted)return;
+        // Not RenoDX's state after all. Use the finished image for this frame.
+        hidden.nextFrame();
+        gotScene=uiEnded=sceneInMask=false;
+        layers::current.partial=true;
+    }
+    // Render thread, while the producer owns input[0]. Never waits for the GPU.
+    void checkRedirect(ID3D11Texture2D* back){
+        if(redirect!=Redirect::unknown)return;
+        const UINT bytes=4*(color.format==DXGI_FORMAT_R16G16B16A16_FLOAT?8:4);
+        const D3D11_BOX box{0,0,0,4,1,1};
+        if(!redirectRead){
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=8;d.Height=d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;d.Format=color.format;
+            d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            if(FAILED(a->CreateTexture2D(&d,nullptr,&redirectRead))){redirect=Redirect::no;return;}
+            BYTE mark[32];
+            for(UINT i=0;i<sizeof(mark);i++)mark[i]=BYTE(0x31+i);
+            auto image=input[0].image.Get();
+            raw->UpdateSubresource(image,0,&box,mark,bytes,0);
+            ctx->CopyResource(image,back);
+            raw->CopySubresourceRegion(redirectRead.Get(),0,0,0,0,image,0,&box);
+            raw->CopySubresourceRegion(redirectRead.Get(),0,4,0,0,back,0,&box);
+            return;
+        }
+        D3D11_MAPPED_SUBRESOURCE map{};
+        const auto hr=raw->Map(redirectRead.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&map);
+        if(hr==DXGI_ERROR_WAS_STILL_DRAWING)return;
+        redirect=Redirect::no;
+        if(SUCCEEDED(hr)){
+            auto pixels=static_cast<const BYTE*>(map.pData);
+            if(memcmp(pixels,pixels+bytes,bytes))redirect=Redirect::yes;
+            raw->Unmap(redirectRead.Get(),0);
+        }
+        redirectRead.Reset();
+    }
     bool beginLayers(IDXGISwapChain* sc,bool plain,bool protect){
         auto& maskFx=compositor.maskFx;
         const bool maskReady=compositor.maskReady;
@@ -359,7 +438,21 @@ struct Engine {
         auto& s=layers::current;
         s.id=layers::bufferId(back.Get(),true);
         if(!s.id)return false;
+        checkRedirect(back.Get());
         s.context=ctx;s.source=sc;s.finalImage=input[0].image;
+        if(finalOnly()){
+            s.context=raw;
+            s.partial=!plain&&!gotScene;
+            if(redirect!=Redirect::yes)return true;
+            hidden.confirm(raw.Get());
+            s.owner=this;
+            s.resolve=[](void* engine){static_cast<Engine*>(engine)->resolveHidden();};
+            if(!plain&&gotScene&&maskReady){
+                s.before=maskFx.before;s.after=maskFx.after;
+                uiEnded=uiOpen&&uiAccepted&&!uiUnsafe&&hidden.takeEnd(raw.Get());
+            }
+            return true;
+        }
         if(!plain&&protect&&!gotScene&&maskReady){
             // The game HUD is already visible. XeFG needs only the final image
             // in this case. Skip all three full-size layer copies for this frame.
@@ -437,6 +530,10 @@ struct Engine {
         ComPtr<ID3D11DeviceContext> immediate;
         a->GetImmediateContext(&immediate);
         CHECK(immediate.As(&ctx));
+        // Only wide back buffers can hide a private copy of another format.
+        if(SUCCEEDED(immediate->QueryInterface(unwrapped,reinterpret_cast<void**>(raw.ReleaseAndGetAddressOf())))&&raw){
+            if(color.wide())redirect=Redirect::unknown;
+        }else raw=immediate;
         if(hasLayers){
             restLoaded=GetModuleHandleW(L"ReshadeEffectShaderToggler.addon64")||
                        GetModuleHandleW(L"ReshadeEffectShaderToggler.addon")||
@@ -653,7 +750,7 @@ struct Engine {
         if(useIntel&&(!openMarker||intel.markerError)){ready=false;skipped=true;return 2;}
         if(useIntel&&openMarker){
             std::unique_lock lock(latencyLifetime,std::try_to_lock);
-            if(!lock||!initialized||fault||stopping)return 1;
+            if(!lock||!initialized||fault||stopping){skipped=true;return 1;}
             intel.mark(openMarker,XELL_SIMULATION_END);
             intel.mark(openMarker,XELL_RENDERSUBMIT_START);
             queuedMarker=openMarker;queuedBegin=beginTime;openMarker=0;
@@ -690,6 +787,7 @@ struct Engine {
         requestDual=unified&&!useNv&&!useIntel&&!dualFailed&&
             (choice==1||(choice==0&&!hasLayers&&mode==0));
         uiOpen=uiEnded=uiBgTaken=uiUnsafe=resolved=false;offscreen.Reset();
+        hidden.nextFrame();
         uiAccepted=uiRejected=effectsDepth=0;
         ready=true;return 0;
     }
@@ -817,7 +915,7 @@ struct Engine {
             closeEvents();
             return drawCandidate&&!gotScene?differenceScene(nullptr):0;
         }
-        if(!depth||!ready||gotScene||!hasLayers||!runtime||!commands||!compositor.maskReady||
+        if(!depth||!ready||gotScene||finalOnly()||!hasLayers||!runtime||!commands||!compositor.maskReady||
            !protection.active||frameMode!=0||reference.cooldown||!compositor.coverage.read)return 0;
         D3D11_TEXTURE2D_DESC desc{};color->GetDesc(&desc);
         if(desc.Width!=W||desc.Height!=H||!this->color.matches(desc))return 0;
@@ -1011,7 +1109,8 @@ struct Engine {
             g_uiPhase=renderThread;
             return;
         }
-        ctx->CopyResource(offscreen?hud.pre.Get():sceneDestination(),res.Get());
+        if(hidden.taken)hidden.takeScene(raw.Get());
+        else ctx->CopyResource(offscreen?hud.pre.Get():sceneDestination(),res.Get());
         effectCopies.fetch_add(1,std::memory_order_relaxed);
     }
     void resumeRest(ID3D11DeviceContext* c){
@@ -1023,7 +1122,7 @@ struct Engine {
     }
     ID3D11Texture2D* sceneDestination()const{return sceneInMask?compositor.maskFx.scene.Get():input[5].image.Get();}
     int differenceScene(ID3D11Resource* source){
-        if(!ready||gotScene||!unified||!protection.active||frameMode!=0||reference.cooldown||!compositor.coverage.read)return 0;
+        if(!ready||gotScene||finalOnly()||!unified||!protection.active||frameMode!=0||reference.cooldown||!compositor.coverage.read)return 0;
         if(!source){
             if(!candidatePending)return 0;
             candidatePending=false;candidateUsed=gotScene=true;
@@ -1063,6 +1162,7 @@ struct Engine {
         if(!ready)return -1;
         if(gotScene)return -2;
         if(!color)return -3;
+        if(finalOnly())return -12;
         D3D11_TEXTURE2D_DESC d{};color->GetDesc(&d);
         if(d.Width!=W||d.Height!=H||d.ArraySize!=1||d.MipLevels!=1||d.SampleDesc.Count!=1)return -4;
         ComPtr<ID3D11Device> dev;color->GetDevice(&dev);
@@ -1100,6 +1200,14 @@ struct Engine {
         if(!ready)return -1;
         if(gotScene)return -2;
         if(!sc)return -3;
+        if(finalOnly()){
+            if(!hasLayers||redirect!=Redirect::yes||!hidden.takeScene(raw.Get()))return -12;
+            sceneInMask=compositor.maskReady;
+            sceneSource=hidden.source.Get();
+            gotScene=true;
+            uiBegin();
+            return 1;
+        }
         ComPtr<ID3D11Texture2D> color;
         if(FAILED(sc->GetBuffer(0,IID_PPV_ARGS(&color))))return -3;
         D3D11_TEXTURE2D_DESC desc{};color->GetDesc(&desc);
@@ -1127,6 +1235,11 @@ struct Engine {
         error=bd.Format;
         if(bd.Width!=W||bd.Height!=H||!color.matches(bd))return fgcolor::changed;
         ComPtr<ID3D11Device> device;back->GetDevice(&device);if(device.Get()!=a.Get())return -__LINE__;
+        checkRedirect(back.Get());
+        if(finalOnly()){
+            pendingReal=false;skipped=reset=true;
+            return redirect==Redirect::yes?fgcolor::hiddenImage:0;
+        }
         if(midpointCooldown&&!--midpointCooldown){health={};uiState=0;}
         if(protection.passthrough(gotScene&&!midpointCooldown)){
             if(!midpointCooldown)uiState=gotScene?14:13;
@@ -1298,6 +1411,14 @@ struct Engine {
         if(!color.matches(desc)){error=desc.Format;return fgcolor::changed;}
         ComPtr<ID3D11Device> dev;image->GetDevice(&dev);
         if(dev.Get()!=a.Get())return -__LINE__;
+        if(!s.source){
+            checkRedirect(image.Get());
+            // Without our Present callbacks the finished image never reaches us.
+            if(finalOnly()){
+                skipped=true;
+                return redirect==Redirect::yes&&!hasLayers?fgcolor::hiddenImage:0;
+            }
+        }
         auto now=steady_clock::now();
         dt=duration<float,std::milli>(now-last).count();last=now;
         // Offscreen HDR encodes coverage in alpha. The separate UI pass
@@ -1556,6 +1677,7 @@ struct Engine {
         if(useNv&&!plainOutput){
             // No more host calls until the next takeFrame. Keep rendering set
             // for teardown and tests, and leave every texture fence intact.
+            nvLeadUs=EarlyWait::average(nvLeadUs,duration_cast<microseconds>(steady_clock::now()-workAt).count());
             nvPresented=true;
             // Wait for the SDK to finish reading this slot,
             // not for the last interpolated flip. The allocator still uses
@@ -1726,7 +1848,7 @@ struct Engine {
                     if(int r=nv->update(2))return failure(r,-3109);
                 }
                 nvActual=nv->multiplier();
-                if(!nv->pending())if(int r=nv->begin())return failure(r,-3110);
+                if(!nv->pending())if(int r=beginNv())return failure(r,-3110);
             }
             int rc=presentUnified(frame,false,dt,reset,&data);
             nvWarming=false;

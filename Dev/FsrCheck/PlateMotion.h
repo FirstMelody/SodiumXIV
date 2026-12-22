@@ -323,10 +323,8 @@ struct PlateMotion {
                     if(covered)motion[r]=float2(delta)*scale;
                 }
             })";
-        ComPtr<ID3DBlob> blob;
         ComPtr<ID3D11ComputeShader> shader;
-        if(SUCCEEDED(D3DCompile(code,sizeof(code)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&blob,nullptr)))
-            dev->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&shader);
+        shaders::create(dev,code,sizeof(code)-1,nullptr,&shader);
         return shader;
     }
     bool init(ID3D11Device* dev,ID3D11Texture2D* source){
