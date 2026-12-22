@@ -359,6 +359,7 @@ struct Engine {
             ctx->Unmap(coverage.read.Get(),0);
             if(candidateUsed)reference.observe(stats);
             else if(paired)uiDiffTick(stats.changed/2304.f);
+            else filterTick(stats.changed);
             const bool wasUnsafe=health.unsafe;
             health.observe(stats,coverage.native);
             if(!unified&&health.unsafe&&protection.active){
@@ -375,7 +376,8 @@ struct Engine {
         const auto now=GetTickCount64();
         if(now>=coverage.next){
             ctx->ExecuteCommandList(list.Get(),TRUE);
-            coverage.native=native;coverage.paired=paired;
+            // Without effect callbacks a filter drawn after the game frame still floods the mask.
+            coverage.native=native&&(paired||acrylicEdges);coverage.paired=paired;
             coverage.next=now+(candidateUsed&&!reference.ready()?0:health.intervalMs());coverage.due=frame+3;
         }
     }
@@ -781,7 +783,7 @@ struct Engine {
             compositor.coverage.due=compositor.coverage.next=0;
             health={};reference={};sampleStats=0;midpointCooldown=0;
             uiEscalated=uiFallback=false;
-            uiHigh=uiLow=uiGood=uiBad=0;
+            uiHigh=uiLow=uiGood=uiBad=filterHigh=0;
         }
         if(fsrChoice!=choice){dualFailed=false;fsrChoice=choice;}
         requestDual=unified&&!useNv&&!useIntel&&!dualFailed&&
@@ -794,6 +796,13 @@ struct Engine {
     ID3D11Texture2D* sceneSource{}; // only used for identity checks
     int finishHud(IDXGISwapChain* sc){
         closeEvents();
+        if(hidden.waiting()&&!hidden.taken){
+            // The draw that brings the game's picture to RenoDX was not seen.
+            hidden.nextFrame();
+            gotScene=sceneInMask=false;
+            return -12;
+        }
+        hidden.closeGame();
         if(!offscreen)return gotScene?1:0;
         auto src=std::move(offscreen);
         gotScene=false;
@@ -876,7 +885,7 @@ struct Engine {
     void* runtime{};
     void* commands{};
     ComPtr<ID3D11DeviceContext> gameContext;
-    bool acrylicOverlay{},restLoaded{};
+    bool overlayReplay{},restLoaded{};
     void* restCommands{}; // identity only, scoped to this pre-HUD capture
     DWORD renderThread{};
     std::atomic<bool> armed{};
@@ -899,7 +908,7 @@ struct Engine {
         if(drawBudget){drawBudget=0;g_uiPhase=0;}
         renderThread=GetCurrentThreadId();
         fxEngine=this;armed=true;
-        if(requestDual||(!commands&&!acrylicOverlay))return;
+        if(requestDual||(!commands&&!overlayReplay))return;
         drawSeen=false;
         if(uiOpen||!uiWanted()||replayReady.load()!=1)return;
         uiOpen=true;uiLastRtv=nullptr;uiBgTaken=uiBgStale=false;uiBgCopies=0;
@@ -1059,6 +1068,16 @@ struct Engine {
         if(!uiEscalated){if(cover>.75f){if(++uiHigh>=2){uiEscalated=true;uiLow=0;}}else uiHigh=0;}
         else if(cover<.6f){if(++uiLow>=5){uiEscalated=false;uiHigh=0;}}else uiLow=0;
     }
+    // Some ReShade builds (AuroraShade) draw their filter under the HUD without effect callbacks,
+    // so the snapshot is never refreshed and every pixel counts as UI: generated frames stand
+    // still (#13). Two such samples select the native mask. The difference cannot tell when the
+    // filter goes away, so stay there until the session or the setting changes.
+    int filterHigh{};
+    void filterTick(UINT changed){
+        if(uiEscalated||color.wide()||!layers::current.overlayOnly())return;
+        if(changed<=2188)filterHigh=0;
+        else if(++filterHigh>=2){uiEscalated=true;uiLow=0;health={};}
+    }
     bool uiWanted()const{return frameMode==1||(frameMode==0&&uiEscalated.load());}
     bool uiChoose(bool snapshot){
         const int mode=frameMode;
@@ -1090,7 +1109,7 @@ struct Engine {
     void clearRest(){
         if(!restCommands)return;
         restCommands=nullptr;
-        if(!uiOpen&&!drawBudget)g_uiPhase=0;
+        if(!uiOpen&&!drawBudget&&!hidden.waiting())g_uiPhase=0;
     }
     void afterLateEffects(void* cmd,ID3D11View* view){
         clearRest();
@@ -1109,7 +1128,8 @@ struct Engine {
             g_uiPhase=renderThread;
             return;
         }
-        if(hidden.taken)hidden.takeScene(raw.Get());
+        if(hidden.waiting())hidden.takeGame(raw.Get(),sceneSource);
+        else if(hidden.taken)hidden.takeScene(raw.Get());
         else ctx->CopyResource(offscreen?hud.pre.Get():sceneDestination(),res.Get());
         effectCopies.fetch_add(1,std::memory_order_relaxed);
     }
@@ -1162,11 +1182,20 @@ struct Engine {
         if(!ready)return -1;
         if(gotScene)return -2;
         if(!color)return -3;
-        if(finalOnly())return -12;
         D3D11_TEXTURE2D_DESC d{};color->GetDesc(&d);
         if(d.Width!=W||d.Height!=H||d.ArraySize!=1||d.MipLevels!=1||d.SampleDesc.Count!=1)return -4;
         ComPtr<ID3D11Device> dev;color->GetDevice(&dev);
         if(dev.Get()!=a.Get())return -5;
+        if(finalOnly()){
+            if(!hasLayers||!runtime||redirect!=Redirect::yes||!hidden.takeGame(raw.Get(),color))return -12;
+            sceneInMask=compositor.maskReady;
+            sceneSource=color;
+            gotScene=true;
+            uiBegin();
+            std::lock_guard fx(fxLock);
+            g_uiPhase=renderThread;
+            return 1;
+        }
         DXGI_FORMAT fmt;
         switch(d.Format){
         case DXGI_FORMAT_R8G8B8A8_UNORM:
@@ -1399,7 +1428,7 @@ struct Engine {
         const bool sameRuntime=runtime&&runtime==s.runtime;
         // A muted SodiumLight still emits overlay and draw events, but never
         // starts a Present effect pass. A half-finished pass is NOT equivalent.
-        acrylicOverlay=staged&&s.overlayOnly()&&acrylicEdges&&!color.wide()&&!plain;
+        overlayReplay=staged&&s.overlayOnly()&&(acrylicEdges||uiWanted())&&!color.wide()&&!plain;
         if(staged&&s.runtime&&(s.overlay||s.pair)){
             if(runtime!=s.runtime)commands=nullptr;
             runtime=s.runtime;
@@ -1429,9 +1458,10 @@ struct Engine {
         isolated=gotScene;
         if(!staged)ctx->CopyResource(input[0].image.Get(),image.Get());
         const bool maskPath=isolated&&staged&&s.pair&&compositor.maskReady;
-        const bool overlayMask=acrylicOverlay&&sameRuntime&&isolated&&uiEnded;
+        const bool overlayMask=overlayReplay&&sameRuntime&&isolated&&uiEnded;
         const bool native=!dual&&uiChoose((maskPath||overlayMask)&&uiDone&&!s.partial);
-        if(native&&overlayMask)uiState=25;
+        const bool filtered=native&&overlayMask&&!acrylicEdges;
+        if(native&&overlayMask&&!filtered)uiState=25;
         const bool checking=candidateUsed&&(!reference.ready()||referenceChanged()||compositor.coverage.paired!=maskPath);
         if(!plain&&protection.passthrough(gotScene&&!s.partial&&!checking)){
             queuedPlain=true;reset=true;
@@ -1446,16 +1476,17 @@ struct Engine {
             const bool monitor=!dual&&!s.partial&&frameMode==0;
             // RGB10A2 only has two bits of alpha. Keep the exact final colour
             // on covered pixels and avoid bounded SDR alpha math on scRGB.
-            const bool binary=color.wide()||(monitor&&health.binary);
+            // The scene under a filtered HUD is not known either.
+            const bool binary=color.wide()||filtered||(monitor&&health.binary);
             const auto encoding=binary?layers::UiEncoding::Binary:useNv||(useIntel&&intel.canCompose())?layers::UiEncoding::Premultiplied:
                 useIntel?layers::UiEncoding::Binary:layers::UiEncoding::Straight;
             if(monitor&&health.unsafe&&protection.active){
                 queuedPlain=true;reset=true;
                 uiState=health.periodic?17:16;
-            }else if(binary&&!dual&&!queuedPlain)uiState=color.wide()?24:15;
+            }else if(binary&&!filtered&&!dual&&!queuedPlain)uiState=color.wide()?24:15;
             const bool soften=encoding!=layers::UiEncoding::Binary&&(acrylicEdges||(monitor&&health.soften));
             compositor.compose(ctx.Get(),input,{encoding,maskPath,native,native&&uiEnded,native&&uiBgTaken,
-                resolved,soften&&(!hasLayers||native||(acrylicOverlay&&frameMode!=2)),dual,sceneInMask});
+                resolved,soften&&(!hasLayers||native||(overlayReplay&&acrylicEdges&&frameMode!=2)),dual,sceneInMask});
             if(monitor)sampleCoverage(maskPath,native);
             if(candidateUsed){
                 if(!reference.ready()){queuedPlain=reset=true;uiState=reference.cooldown?22:18;}
@@ -2085,7 +2116,8 @@ static bool onDraw(void* cmd,int indexed,UINT count,UINT instances,UINT first,IN
     if(!fx||!fxEngine||fxEngine->renderThread!=owner||fxEngine->effectsDepth)return false;
     if(fxEngine->commands&&cmd!=fxEngine->commands)return false;
     const bool resume=fxEngine->restCommands==cmd;
-    if(!resume&&!fxEngine->commands&&!fxEngine->acrylicOverlay)return false;
+    const bool waiting=fxEngine->hidden.waiting();
+    if(!resume&&!waiting&&!fxEngine->commands&&!fxEngine->overlayReplay)return false;
     // reshade::api::api_object::get_native() is the first virtual function.
     auto native=(*reinterpret_cast<UINT64(***)(void*)>(cmd))[0](cmd);
     auto c=reinterpret_cast<ID3D11DeviceContext*>(native);
@@ -2094,10 +2126,18 @@ static bool onDraw(void* cmd,int indexed,UINT count,UINT instances,UINT first,IN
         return false;
     }
     if(!c)return false;
+    if(waiting&&count&&instances&&c==fxEngine->gameContext.Get()){
+        replaying=true;
+        fxEngine->hidden.repeat(c,[&]{
+            if(indexed)c->DrawIndexedInstanced(count,instances,first,offset,firstInst);
+            else c->DrawInstanced(count,instances,first,firstInst);
+        });
+        replaying=false;
+    }
     if(!fxEngine->commands&&!resume){
         // No effect callback since startup. Never replay an unverified draw
         // from another device, the output swap chain or a deferred context.
-        if(!fxEngine->acrylicOverlay||!fxEngine->uiOpen||c!=fxEngine->gameContext.Get())return false;
+        if(!fxEngine->overlayReplay||!fxEngine->uiOpen||c!=fxEngine->gameContext.Get())return false;
         fxEngine->commands=cmd;
     }
     replaying=true;

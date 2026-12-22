@@ -3,6 +3,8 @@
 // --issue19 needs an add-on build of ReShade 6 as dxgi.dll next to this program.
 // --issue19-effects is the same with a colour-changing effect enabled in its preset.
 // --issue19-renodx also needs renodx-ffxiv.addon64 there, with its default HDR10 output.
+// --issue19-renodx-offscreen draws scene and HUD off screen first, as the game does when its brightness is not 50.
+// --issue13-filter: SDR, the same add-on build without its effect callbacks. Something recolours the scene under the HUD.
 // --issue13-control exercises the CUDA worker/host API only, without desktop focus.
 // Resolution scenarios: --uw1440, --uw2160, --5k, --8k, --8k-direct.
 // The desktop HDR setting is never changed.
@@ -194,7 +196,7 @@ template<class Check> static int run(Engine& e,IDXGISwapChain* sc,ID3D11Device* 
 // without HUD provide the reference.
 namespace renodxTest {
 template<class Check> static int run(Engine& e,IDXGISwapChain* sc,ID3D11DeviceContext* ctx,ID3D11RenderTargetView* view,
-        ID3D11Texture2D* z,ID3D11Texture2D* v,UINT w,UINT h,ID3D11Texture2D* read,Check&& check){
+        ID3D11Texture2D* z,ID3D11Texture2D* v,UINT w,UINT h,ID3D11Texture2D* read,Check&& check,bool offscreen,bool filter=false){
     ComPtr<ID3D11DeviceContext> native;ComPtr<ID3D11Device> device;
     if(FAILED(ctx->QueryInterface(unwrapped,reinterpret_cast<void**>(native.GetAddressOf()))))return 80;
     if(!layers::connect(sc))return 81;
@@ -203,13 +205,22 @@ template<class Check> static int run(Engine& e,IDXGISwapChain* sc,ID3D11DeviceCo
     const char code[]=R"(
         cbuffer P:register(b0){float4 color;};
         float4 vs(uint id:SV_VertexID):SV_Position{float2 uv=float2((id<<1)&2,id&2);return float4(uv*float2(2,-2)+float2(-1,1),0,1);}
-        float4 ps():SV_Target{return color;})";
-    ComPtr<ID3DBlob> blob;ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;ComPtr<ID3D11Buffer> params;
+        float4 ps():SV_Target{return color;}
+        Texture2D<float4> game:register(t0);
+        float4 curve(float4 p:SV_Position):SV_Target{return float4(pow(saturate(game[p.xy].rgb),1.3),1);})";
+    ComPtr<ID3DBlob> blob;ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps,curve;ComPtr<ID3D11Buffer> params;
     CHECK(D3DCompile(code,sizeof(code)-1,nullptr,nullptr,nullptr,"vs","vs_5_0",0,0,&blob,nullptr));
     CHECK(device->CreateVertexShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&vs));
     CHECK(D3DCompile(code,sizeof(code)-1,nullptr,nullptr,nullptr,"ps","ps_5_0",0,0,&blob,nullptr));
     CHECK(device->CreatePixelShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&ps));
+    CHECK(D3DCompile(code,sizeof(code)-1,nullptr,nullptr,nullptr,"curve","ps_5_0",0,0,&blob,nullptr));
+    CHECK(device->CreatePixelShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&curve));
     CD3D11_BUFFER_DESC bd(16,D3D11_BIND_CONSTANT_BUFFER);CHECK(device->CreateBuffer(&bd,nullptr,&params));
+    ComPtr<ID3D11Texture2D> game;ComPtr<ID3D11RenderTargetView> gameTarget;ComPtr<ID3D11ShaderResourceView> gameView;
+    CD3D11_TEXTURE2D_DESC gd(DXGI_FORMAT_B8G8R8A8_UNORM,w,h,1,1,D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE);
+    CHECK(device->CreateTexture2D(&gd,nullptr,&game));
+    CHECK(device->CreateRenderTargetView(game.Get(),nullptr,&gameTarget));
+    CHECK(device->CreateShaderResourceView(game.Get(),nullptr,&gameView));
     CD3D11_RASTERIZER_DESC rd(D3D11_DEFAULT);rd.ScissorEnable=TRUE;
     ComPtr<ID3D11RasterizerState> raster;CHECK(device->CreateRasterizerState(&rd,&raster));
     CD3D11_BLEND_DESC blendDesc(D3D11_DEFAULT);
@@ -224,8 +235,18 @@ template<class Check> static int run(Engine& e,IDXGISwapChain* sc,ID3D11DeviceCo
         ctx->VSSetShader(vs.Get(),nullptr,0);ctx->PSSetShader(ps.Get(),nullptr,0);ctx->PSSetConstantBuffers(0,1,params.GetAddressOf());
         ctx->RSSetState(raster.Get());ctx->RSSetViewports(1,&port);ctx->RSSetScissorRects(1,&area);
         ctx->OMSetBlendState(blend.Get(),nullptr,~0u);
-        ctx->OMSetRenderTargets(1,&view,nullptr);
+        ctx->OMSetRenderTargets(1,offscreen?gameTarget.GetAddressOf():&view,nullptr);
         ctx->Draw(3,0);
+    };
+    auto blit=[&]{
+        ID3D11ShaderResourceView* none=nullptr;
+        ctx->OMSetRenderTargets(1,&view,nullptr);
+        ctx->OMSetBlendState(nullptr,nullptr,~0u);
+        ctx->RSSetScissorRects(1,std::addressof(static_cast<const D3D11_RECT&>(CD3D11_RECT(0,0,LONG(w),LONG(h)))));
+        ctx->PSSetShader(curve.Get(),nullptr,0);
+        ctx->PSSetShaderResources(0,1,gameView.GetAddressOf());
+        ctx->Draw(3,0);
+        ctx->PSSetShaderResources(0,1,&none);
     };
     auto pixel=[&](ID3D11Texture2D* image,UINT x,UINT y){
         D3D11_BOX point{x,y,0,x+1,y+1,1};
@@ -236,16 +257,63 @@ template<class Check> static int run(Engine& e,IDXGISwapChain* sc,ID3D11DeviceCo
     };
     const D3D11_RECT all{0,0,LONG(w),LONG(h)},hud{640,600,832,664};
     UINT world=0,panel=0;
+    if(filter){
+        // Every pixel differs from the snapshot. Without the native mask the generated frames repeat the real one.
+        auto drop=reinterpret_cast<void(*)(UINT,void*)>(GetProcAddress(layers::host,"ReShadeUnregisterEvent"));
+        if(!drop)return 82;
+        drop(76,reinterpret_cast<void*>(&layers::relayBegin));drop(77,reinterpret_cast<void*>(&layers::relayEnd));
+        int flooded=0,separated=0,lost=0;
+        UINT64 began=GetTickCount64();
+        for(int i=0;GetTickCount64()-began<6000;i++){
+            fill(all,.35f,.5f,.2f,1);
+            if(e.capture(z,v,w,h,0,0,w,h,i==0))return 83;
+            const int saved=e.saveOffscreen(game.Get());
+            if(saved==-11){
+                if(i||!e.hud.prepare(e.a.Get(),e.input,e.work,e.hudRequest.load(),nullptr))return 84;
+                e.hudRequest=DXGI_FORMAT_UNKNOWN;
+            }else if(saved!=1){printf("save %d\n",saved);return 84;}
+            const float graded[]={.8f,.3f,.6f,1};
+            native->ClearRenderTargetView(gameTarget.Get(),graded);
+            fill(hud,.9f,.8f,.7f,.75f);
+            blit();
+            e.finishHud(sc);
+            if(!e.beginLayers(sc,false,true))return 85;
+            if(sc->Present(0,0)!=S_OK)return 94;
+            const int stage=stageLayers(1);
+            if(saved==1&&stage!=2){printf("stage %d\n",stage);return 86;}
+            if(e.enqueue(sc)!=1)return 87;
+            stageLayers(2);
+            if(saved==1){
+                const UINT outside=pixel(e.input[3].image.Get(),100,600)>>24,inside=pixel(e.input[3].image.Get(),700,620)>>24;
+                if(inside!=255&&!e.queuedPlain){printf("HUD alpha %u at %d\n",inside,i);return 88;}
+                if(outside){++flooded;if(separated)++lost;}
+                else if(!e.queuedPlain&&pixel(e.input[5].image.Get(),100,600)==pixel(e.input[0].image.Get(),100,600))++separated;
+            }
+            if(int rc=e.generate()){printf("generate %d\n",rc);return 89;}
+            e.rendering=false;
+            Sleep(8);
+        }
+        printf("Filter without callbacks: whole picture as UI %d, separated %d, lost again %d, state %d\n",flooded,separated,lost,e.uiState.load());
+        if(!flooded||separated<100||lost||e.uiState!=6||e.health.unsafe)return 97;
+        puts("PASS: #13 HUD separated from a filter drawn without effect callbacks");
+        return 0;
+    }
     int scenes=0,clean=0,generated=0;
     for(int i=0;i<60;i++){
         const bool plain=i<12;
         fill(all,.35f,.5f,.2f,1);
         if(!plain){
             if(e.capture(z,v,w,h,0,0,w,h,i==12))return 83;
-            const int saved=e.saveScene(sc);
+            const int saved=offscreen?e.saveOffscreen(game.Get()):e.saveScene(sc);
             if(saved==1)++scenes;
             else if(saved!=-12){printf("save %d\n",saved);return 84;}
             fill(hud,.9f,.8f,.7f,.75f);
+        }
+        if(offscreen){
+            // The brightness pass is missing in one frame: show that one as it is.
+            if(i!=40)blit();
+            if(!plain)e.finishHud(sc);
+            if(i==40&&e.gotScene)return 99;
         }
         if(!e.beginLayers(sc,plain,true))return 85;
         if(sc->Present(0,0)!=S_OK)return 94;
@@ -321,7 +389,7 @@ int main(int argc,char** argv){
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<IDXGISwapChain> sc;
     UINT error{};
-    const bool renodx=scenario=="--issue19-renodx";
+    const bool renodx=scenario=="--issue19-renodx"||scenario=="--issue19-renodx-offscreen";
     if(renodx)d.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
     CHECK(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d,&sc,&device,nullptr,&ctx));
     if(renodx){
@@ -461,9 +529,11 @@ int main(int argc,char** argv){
             if(!ten)return 93;
             return redirectTest::run(e,sc.Get(),device.Get(),ctx.Get(),back.Get(),target.Get(),z.Get(),v.Get(),w,h,scenario=="--issue19-effects",checkPixel);
         }
+        if(scenario=="--issue13-filter")
+            return mode!="sdr"?93:renodxTest::run(e,sc.Get(),ctx.Get(),target.Get(),z.Get(),v.Get(),w,h,read.Get(),checkPixel,true,true);
         if(renodx){
             if(!ten)return 93;
-            return renodxTest::run(e,sc.Get(),ctx.Get(),target.Get(),z.Get(),v.Get(),w,h,read.Get(),checkPixel);
+            return renodxTest::run(e,sc.Get(),ctx.Get(),target.Get(),z.Get(),v.Get(),w,h,read.Get(),checkPixel,scenario=="--issue19-renodx-offscreen");
         }
         if(issue10){
             // Kernel::SwapChain::Present can resize between beginLayers and
