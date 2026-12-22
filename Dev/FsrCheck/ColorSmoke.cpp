@@ -7,12 +7,18 @@
 // --issue13-filter: SDR, the same add-on build without its effect callbacks. Something recolours the scene under the HUD.
 // --issue13-control exercises the CUDA worker/host API only, without desktop focus.
 // Resolution scenarios: --uw1440, --uw2160, --5k, --8k, --8k-direct.
+// --glass and --glass-renodx pan a striped scene under a translucent window for a few seconds. They need the
+// same files as --issue19 and --issue19-renodx. --glass-renodx-black uses a pure black window.
+// Run "ColorSmoke watch [pixels] [verbose]" from a folder without ReShade at the same time: it reads the desktop and
+// fails when the window flickers or the scene under it is out of place by more than the limit (1.5 pixels; a full
+// split is 4). The CUDA backend has two alpha bits in HDR10 and needs a limit of 2.5.
 // The desktop HDR setting is never changed.
 #define FPCN_COLOR_TEST
 #include "Bridge.cpp"
 #include <DirectXMath.h>
 #include <DirectXPackedVector.h>
 #include "../DlssG/ProbeFocus.h"
+#include "PixelPack.h"
 
 static int rules(){
     D3D11_TEXTURE2D_DESC d{};
@@ -344,8 +350,190 @@ template<class Check> static int run(Engine& e,IDXGISwapChain* sc,ID3D11DeviceCo
     return 0;
 }
 }
+// Generated frames must show the scene behind a translucent window where the scene around it is.
+namespace glassTest {
+constexpr int step=8,period=160,frames=150;
+constexpr RECT glass{400,200,900,500},text{420,440,470,480};
+static int run(Engine& e,IDXGISwapChain* sc,ID3D11DeviceContext* ctx,ID3D11RenderTargetView* view,ID3D11Texture2D* z,ID3D11Texture2D* v,
+        UINT w,UINT h,HWND owner,float tint){
+    if(!layers::connect(sc)){puts("ReShade not registered");return 81;}
+    UINT error{};
+    ComPtr<ID3D11Device> device;ctx->GetDevice(&device);
+    const char code[]=R"(
+        cbuffer P:register(b0){float4 color;};
+        float4 vs(uint id:SV_VertexID):SV_Position{float2 uv=float2((id<<1)&2,id&2);return float4(uv*float2(2,-2)+float2(-1,1),0,1);}
+        float4 ps():SV_Target{return color;})";
+    ComPtr<ID3DBlob> blob;ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps;ComPtr<ID3D11Buffer> params;
+    CHECK(D3DCompile(code,sizeof(code)-1,nullptr,nullptr,nullptr,"vs","vs_5_0",0,0,&blob,nullptr));
+    CHECK(device->CreateVertexShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&vs));
+    CHECK(D3DCompile(code,sizeof(code)-1,nullptr,nullptr,nullptr,"ps","ps_5_0",0,0,&blob,nullptr));
+    CHECK(device->CreatePixelShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&ps));
+    CD3D11_BUFFER_DESC bd(16,D3D11_BIND_CONSTANT_BUFFER);CHECK(device->CreateBuffer(&bd,nullptr,&params));
+    CD3D11_RASTERIZER_DESC rd(D3D11_DEFAULT);rd.ScissorEnable=TRUE;
+    ComPtr<ID3D11RasterizerState> raster;CHECK(device->CreateRasterizerState(&rd,&raster));
+    CD3D11_BLEND_DESC blendDesc(D3D11_DEFAULT);
+    auto& target=blendDesc.RenderTarget[0];
+    target.BlendEnable=TRUE;target.SrcBlend=D3D11_BLEND_SRC_ALPHA;target.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;
+    ComPtr<ID3D11BlendState> blend;CHECK(device->CreateBlendState(&blendDesc,&blend));
+    const D3D11_VIEWPORT port{0,0,float(w),float(h),0,1};
+    auto fill=[&](RECT area,float grey,float a){
+        const float color[]{grey,grey,grey,a};
+        ctx->UpdateSubresource(params.Get(),0,nullptr,color,0,0);
+        ctx->IASetInputLayout(nullptr);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(vs.Get(),nullptr,0);ctx->PSSetShader(ps.Get(),nullptr,0);ctx->PSSetConstantBuffers(0,1,params.GetAddressOf());
+        ctx->RSSetState(raster.Get());ctx->RSSetViewports(1,&port);ctx->RSSetScissorRects(1,&area);
+        ctx->OMSetBlendState(blend.Get(),nullptr,~0u);
+        ctx->OMSetRenderTargets(1,&view,nullptr);
+        ctx->Draw(3,0);
+    };
+    ComPtr<ID3D11RenderTargetView> motion;CHECK(device->CreateRenderTargetView(v,nullptr,&motion));
+    const float pan[]{-float(step)/w,0,0,0};
+    ctx->ClearRenderTargetView(motion.Get(),pan);
+    SetWindowPos(owner,HWND_TOPMOST,0,0,int(w),int(h),SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    SetWindowPos(e.window,HWND_TOPMOST,0,0,int(w),int(h),SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    // Streamline only generates for the foreground window.
+    HWND previous=GetForegroundWindow();
+    if(e.useNv)ForceForeground(owner);
+    uiSetMode(1);
+    int generated=0,native=0,focused=0;
+    for(int i=0;i<frames;i++){
+        const auto start=steady_clock::now();
+        MSG msg{};
+        while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
+        const bool plain=i<12;
+        if(e.useNv&&plain&&GetForegroundWindow()!=owner)ForceForeground(owner);
+        focused+=GetForegroundWindow()==owner;
+        if(e.useIntel&&e.startLatency(!plain,false)<0)return 13;
+        fill({0,0,LONG(w),LONG(h)},.25f,1);
+        for(int x=i*step%period-period;x<int(w);x+=period)fill({std::max(x,0),0,std::max(x+period/2,0),LONG(h)},.7f,1);
+        if(!plain){
+            if(e.capture(z,v,w,h,0,0,w,h,i==12))return 83;
+            if(int saved=e.saveScene(sc);saved!=1&&saved!=-12){printf("save %d\n",saved);return 84;}
+            e.protection.active=true;
+        }
+        fill(glass,tint,.6f);fill(text,.85f,1);
+        if(!plain)finishHud(&e,sc,1);
+        if(!e.beginLayers(sc,plain,true))return 85;
+        if(sc->Present(0,0)!=S_OK)return 94;
+        if(!stageLayers(1))return 86;
+        if(int rc=e.enqueue(sc,plain);rc!=1){printf("enqueue %d\n",rc);return 87;}
+        stageLayers(2);
+        generated+=!e.queuedPlain;native+=!e.queuedPlain&&(e.uiState==25||e.uiState==1);
+        if(int rc=e.generate()){printf("generate %d detail=%08x\n",rc,e.error.load());return 89;}
+        e.rendering=false;
+        std::this_thread::sleep_until(start+milliseconds(33));
+    }
+    if(GetForegroundWindow()==owner&&IsWindow(previous))SetForegroundWindow(previous);
+    uiSetMode(0);
+    printf("glass: generated inputs %d, native mask %d, state %d, presented %u, foreground %d of %d\n",generated,native,e.uiState.load(),e.displayCount.load(),focused,frames);
+    if(e.useNv&&focused<frames-12){puts("the test window lost the foreground: nothing measured");return 98;}
+    return generated<120?90:0;
+}
+// Position of the stripes along a row, from the first harmonic.
+static float phase(const float* row){
+    float x=0,y=0;
+    for(int i=0;i<2*period;i++){
+        const float angle=6.2831853f*i/period;
+        x+=row[i]*cosf(angle);y+=row[i]*sinf(angle);
+    }
+    return atan2f(y,x)*period/6.2831853f;
+}
+static int watch(float limit,bool verbose){
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    auto find=[]{return FindWindowW(L"STATIC",L"Sodium color test");};
+    UINT error{};
+    HWND window=nullptr;
+    for(auto until=GetTickCount64()+30000;!window||!IsWindowVisible(window);window=find()){
+        if(GetTickCount64()>until){puts("no test window");return 1;}
+        Sleep(5);
+    }
+    const auto monitor=MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST);
+    ComPtr<IDXGIFactory1> factory;CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+    ComPtr<IDXGIAdapter1> adapter;ComPtr<IDXGIOutput5> output;RECT desktop{};
+    for(UINT i=0;!output&&SUCCEEDED(factory->EnumAdapters1(i,adapter.ReleaseAndGetAddressOf()));i++){
+        ComPtr<IDXGIOutput> next;
+        for(UINT j=0;!output&&SUCCEEDED(adapter->EnumOutputs(j,next.ReleaseAndGetAddressOf()));j++){
+            DXGI_OUTPUT_DESC d{};next->GetDesc(&d);
+            if(d.Monitor==monitor){desktop=d.DesktopCoordinates;CHECK(next.As(&output));break;}
+        }
+        if(output)break;
+    }
+    if(!output)return 2;
+    ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> ctx;
+    CHECK(D3D11CreateDevice(adapter.Get(),D3D_DRIVER_TYPE_UNKNOWN,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&ctx));
+    ComPtr<IDXGIOutputDuplication> copy;
+    const DXGI_FORMAT formats[]{DXGI_FORMAT_R16G16B16A16_FLOAT};
+    CHECK(output->DuplicateOutput1(device.Get(),0,1,formats,&copy));
+    ComPtr<ID3D11Texture2D> read;
+    D3D11_TEXTURE2D_DESC td{};td.Width=2*period;td.Height=3;td.MipLevels=td.ArraySize=td.SampleDesc.Count=1;
+    td.Format=formats[0];td.Usage=D3D11_USAGE_STAGING;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    CHECK(device->CreateTexture2D(&td,nullptr,&read));
+    std::vector<float> outside,inside,dark,bright,label;
+    while(IsWindow(window)&&IsWindowVisible(window)){
+        DXGI_OUTDUPL_FRAME_INFO info{};ComPtr<IDXGIResource> frame;
+        const auto hr=copy->AcquireNextFrame(50,&info,&frame);
+        if(hr==DXGI_ERROR_WAIT_TIMEOUT)continue;
+        CHECK(hr);
+        if(info.LastPresentTime.QuadPart){
+            ComPtr<ID3D11Texture2D> image;CHECK(frame.As(&image));
+            // The reference row is below ReShade's start-up banner.
+            const UINT rows[]{600,320,460},from[]{480,480,430};
+            for(UINT i=0;i<3;i++){
+                const UINT x=from[i]-desktop.left,y=rows[i]-desktop.top,n=i==2?20:2*period;
+                D3D11_BOX box{x,y,0,x+n,y+1,1};
+                ctx->CopySubresourceRegion(read.Get(),0,0,i,0,image.Get(),0,&box);
+            }
+            D3D11_MAPPED_SUBRESOURCE map{};CHECK(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&map));
+            float line[3][2*period]{};
+            for(int i=0;i<3;i++)for(int x=0;x<2*period;x++)
+                line[i][x]=DirectX::PackedVector::XMConvertHalfToFloat(reinterpret_cast<const UINT16*>(static_cast<const BYTE*>(map.pData)+i*map.RowPitch)[4*x+1]);
+            ctx->Unmap(read.Get(),0);
+            auto range=[](const float* v){return std::minmax_element(v,v+2*period);};
+            const auto [low,high]=range(line[0]);const auto [dim,lit]=range(line[1]);
+            if(*high>2* *low&&*lit>2* *dim){
+                outside.push_back(phase(line[0]));inside.push_back(phase(line[1]));
+                if(verbose)printf("%.1f %.1f %.4f %.4f %.4f %.4f\n",outside.back(),inside.back(),*low,*high,*dim,*lit);
+                dark.push_back(*dim/ *low);bright.push_back(*lit/ *high);label.push_back(line[2][10]);
+            }
+        }
+        copy->ReleaseFrame();
+    }
+    // The first inputs are shown without generation while the runtimes warm up.
+    const size_t skip=outside.size()/4;
+    if(outside.size()<100){printf("only %zu frames seen\n",outside.size());return 3;}
+    int split=0,moved=0,half=0;float worst=0;
+    auto wrap=[](float d){return d-period*std::round(d/period);};
+    for(size_t i=skip;i<outside.size();i++){
+        const float d=std::abs(wrap(inside[i]-outside[i]));
+        worst=std::max(worst,d);split+=d>limit;
+        const float s=wrap(outside[i]-outside[i-1]);
+        moved+=std::abs(s)>.5f;half+=std::abs(s)>.5f&&std::abs(s)<step*.75f;
+    }
+    auto report=[&](const char* name,std::vector<float>& v){
+        std::sort(v.begin()+skip,v.end());const size_t n=v.size()-skip;
+        printf("  %s %.4f .. %.4f (median %.4f)\n",name,v[skip+n/50],v[skip+n-1-n/50],v[skip+n/2]);
+    };
+    const int seen=int(outside.size()-skip);
+    printf("watched %d frames, %d moved, %d by less than a full step; under the window %d out of place, worst %.1f px\n",seen,moved,half,split,worst);
+    report("window over dark",dark);report("window over bright",bright);report("opaque text",label);
+    if(half<10){puts("FAIL: no generated frames seen");return 4;}
+    if(split>seen/50){puts("FAIL: the scene under the window is split from the scene around it");return 5;}
+    // Generated frames may not change the window's brightness.
+    int flicker=0;
+    for(auto* v:{&dark,&bright}){
+        const float middle=(*v)[skip+seen/2];
+        for(size_t i=skip;i<v->size();i++)flicker+=std::abs((*v)[i]/middle-1)>.03f;
+    }
+    printf("window brightness off in %d samples\n",flicker);
+    if(flicker>seen/50){puts("FAIL: the window flickers");return 6;}
+    puts("PASS: the scene under a translucent window moves with the scene around it");
+    return 0;
+}
+}
+
 int main(int argc,char** argv){
     setvbuf(stdout,nullptr,_IONBF,0);
+    if(argc>1&&std::string_view(argv[1])=="watch")return glassTest::watch(argc>2?float(atof(argv[2])):1.5f,argc>3);
     if(int rc=rules())return rc;
     const std::string_view mode=argc>1?argv[1]:"rgb10",backend=argc>2?argv[2]:"fsr";
     const bool fp16=mode=="scrgb",ten=mode=="rgb10"||mode=="pq",nv=backend=="cuda"||backend=="dlss";
@@ -389,7 +577,9 @@ int main(int argc,char** argv){
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<IDXGISwapChain> sc;
     UINT error{};
-    const bool renodx=scenario=="--issue19-renodx"||scenario=="--issue19-renodx-offscreen";
+    const bool glass=scenario=="--glass"||scenario.starts_with("--glass-renodx");
+    const bool renodx=scenario.starts_with("--issue19-renodx")||scenario.starts_with("--glass-renodx");
+    if(glass)SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if(renodx)d.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
     CHECK(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&d,&sc,&device,nullptr,&ctx));
     if(renodx){
@@ -447,6 +637,8 @@ int main(int argc,char** argv){
         CHECK(fgcolor::probe(sc.Get(),original,e.color,output,&info));
         if(!e.color.followSource||e.color.space!=fgcolor::pq)return 57;
     }else CHECK(e.color.select(td,&testDisplay));
+    // RenoDX writes PQ even while the test display stays in SDR.
+    if(scenario.starts_with("--glass-renodx"))e.color.pqBlend=true;
     if(issue5&&(!e.color.wide()||e.color.hdr()||e.color.space!=fgcolor::sdr))return 43;
     td.MiscFlags=td.BindFlags=0;td.Usage=D3D11_USAGE_STAGING;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     auto motionSample=td;
@@ -491,13 +683,22 @@ int main(int argc,char** argv){
     XMStoreFloat4x4(matrices,XMMatrixIdentity());
     XMStoreFloat4x4(matrices+1,XMMatrixPerspectiveFovRH(1.f,float(w)/h,1000.f,.1f));
     memcpy(e.camera,matrices,sizeof(matrices));
+    ComPtr<ID3D11Texture2D> readLayer;
     const auto checkPixel=[&](ID3D11Texture2D* tex,UINT64 expected,UINT x=0,UINT y=0,bool mv=false){
         D3D11_BOX point{x,y,0,x+1,y+1,1};
-        auto sample=mv?readMotion.Get():read.Get();
+        D3D11_TEXTURE2D_DESC td{};tex->GetDesc(&td);
+        // HDR10 keeps its interface layer in RGBA16F: compare it as packed RGB10.
+        const bool layer=!fp16&&!mv&&td.Format==DXGI_FORMAT_R16G16B16A16_FLOAT;
+        if(layer&&!readLayer){
+            read->GetDesc(&td);td.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
+            if(FAILED(device->CreateTexture2D(&td,nullptr,&readLayer)))return false;
+        }
+        auto sample=mv?readMotion.Get():layer?readLayer.Get():read.Get();
         ctx->CopySubresourceRegion(sample,0,0,0,0,tex,0,&point);
         D3D11_MAPPED_SUBRESOURCE map{};
         if(FAILED(ctx->Map(sample,0,D3D11_MAP_READ,0,&map)))return false;
-        UINT64 pixel=0;memcpy(&pixel,map.pData,fp16&&!mv?8:4);ctx->Unmap(sample,0);
+        UINT64 pixel=0;memcpy(&pixel,map.pData,(fp16&&!mv)||layer?8:4);ctx->Unmap(sample,0);
+        if(layer)pixel=packedPixel(pixel);
         // A typed R16G16_FLOAT store can truncate instead of rounding.
         // At 18 px / 1920 the adjacent values give 17.9883 and 18.0029 px.
         // Allow that pair only if it brackets the requested integer shift.
@@ -531,6 +732,7 @@ int main(int argc,char** argv){
         }
         if(scenario=="--issue13-filter")
             return mode!="sdr"?93:renodxTest::run(e,sc.Get(),ctx.Get(),target.Get(),z.Get(),v.Get(),w,h,read.Get(),checkPixel,true,true);
+        if(glass)return glassTest::run(e,sc.Get(),ctx.Get(),target.Get(),z.Get(),v.Get(),w,h,d.OutputWindow,scenario=="--glass-renodx-black"?0.f:.1f);
         if(renodx){
             if(!ten)return 93;
             return renodxTest::run(e,sc.Get(),ctx.Get(),target.Get(),z.Get(),v.Get(),w,h,read.Get(),checkPixel,scenario=="--issue19-renodx-offscreen");

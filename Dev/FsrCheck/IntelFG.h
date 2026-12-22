@@ -109,7 +109,8 @@ struct IntelFG{
             p.maxInterpolatedFrames=3;
         }
         p.initFlags=XEFG_SWAPCHAIN_INIT_FLAG_INVERTED_DEPTH;
-        p.uiMode=XEFG_SWAPCHAIN_UI_MODE_AUTO;
+        // Automatic selection treats any interface over RGB10 output as opaque.
+        p.uiMode=format==DXGI_FORMAT_R10G10B10A2_UNORM?XEFG_SWAPCHAIN_UI_MODE_BACKBUFFER_HUDLESS_UITEXTURE:XEFG_SWAPCHAIN_UI_MODE_AUTO;
         // Use the pre-allocation snapshot: input textures may already be
         // allocated on the parallel worker by the time the SDK answers.
         decltype(&::xefgSwapChainD3D12GetProperties) query{};

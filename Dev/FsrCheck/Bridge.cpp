@@ -335,6 +335,14 @@ struct Engine {
         return false;
 #endif
     }
+    bool measuredHdr()const{return unified&&color.format==DXGI_FORMAT_R10G10B10A2_UNORM;}
+    DXGI_FORMAT uiFormat()const{
+#ifdef SODIUM_DLSSG
+        return color.uiFormat(unified,useNv&&(nvFlags&1));
+#else
+        return color.uiFormat(unified,false);
+#endif
+    }
     layers::Protection protection;
     layers::UiHealth health;
     layers::CandidateCheck reference;
@@ -550,7 +558,7 @@ struct Engine {
         ComPtr<IDXGIAdapter> adapter;CHECK(dxDevice->GetAdapter(&adapter));
         const int slotCount=unified?(retainHistory()?3:2):1;
         UINT64 remaining;
-        if(int rc=fgsize::preflight(a.Get(),adapter.Get(),W,H,color.format,slotCount,hasLayers,remaining))return rc;
+        if(int rc=fgsize::preflight(a.Get(),adapter.Get(),W,H,color.format,uiFormat(),slotCount,hasLayers,remaining))return rc;
         ComPtr<IDXGIFactory4> fac;CHECK(CreateDXGIFactory1(IID_PPV_ARGS(&fac)));
         DXGI_ADAPTER_DESC gpu{};
         amdAdapter=SUCCEEDED(adapter->GetDesc(&gpu))&&gpu.VendorId==0x1002;
@@ -596,7 +604,7 @@ struct Engine {
         }
         D3D12_COMMAND_QUEUE_DESC qd{};
         CHECK(b->CreateCommandQueue(&qd,IID_PPV_ARGS(&queue)));
-        const DXGI_FORMAT formats[]={color.format,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R16G16_FLOAT,color.format,color.format,color.format};
+        const DXGI_FORMAT formats[]={color.format,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R16G16_FLOAT,uiFormat(),color.format,color.format};
         auto prepareInputs=[&]() -> int {
             Surface* sets[]={input,work,historySlot};
             CHECK(b->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&fence)));
@@ -651,7 +659,7 @@ struct Engine {
                     CHECK(recordDepth(slot==2?historyQualityConvert:slot?workQualityConvert:qualityConvert,qualityGroups(W),qualityGroups(H)));
             }
             if(canSmoothPlates())plateShader=PlateMotion::compile(a.Get());
-            return compositor.init(a.Get(),deferred.Get(),input,work,W,H,unified,hasLayers,error,slotCount==3?historySlot:nullptr);
+            return compositor.init(a.Get(),deferred.Get(),input,work,W,H,unified,hasLayers,error,slotCount==3?historySlot:nullptr,color.pqBlend);
         };
         int inputResult=0;
         // RAII joins on every early return, before device/context teardown.
@@ -1428,7 +1436,8 @@ struct Engine {
         const bool sameRuntime=runtime&&runtime==s.runtime;
         // A muted SodiumLight still emits overlay and draw events, but never
         // starts a Present effect pass. A half-finished pass is NOT equivalent.
-        overlayReplay=staged&&s.overlayOnly()&&(acrylicEdges||uiWanted())&&!color.wide()&&!plain;
+        overlayReplay=staged&&s.overlayOnly()&&!plain&&
+            (color.wide()?measuredHdr()&&acrylicEdges:acrylicEdges||uiWanted());
         if(staged&&s.runtime&&(s.overlay||s.pair)){
             if(runtime!=s.runtime)commands=nullptr;
             runtime=s.runtime;
@@ -1474,16 +1483,17 @@ struct Engine {
         }
         if(isolated&&(!queuedPlain||checking)){
             const bool monitor=!dual&&!s.partial&&frameMode==0;
-            // RGB10A2 only has two bits of alpha. Keep the exact final colour
-            // on covered pixels and avoid bounded SDR alpha math on scRGB.
+            // Measured coverage survives in RGB10 output. Otherwise keep the exact
+            // final colour, and avoid bounded alpha math on scRGB.
             // The scene under a filtered HUD is not known either.
-            const bool binary=color.wide()||filtered||(monitor&&health.binary);
+            const bool opaque=color.wide()&&!(native&&measuredHdr()&&(uiBgTaken||acrylicEdges));
+            const bool binary=opaque||filtered||(monitor&&health.binary);
             const auto encoding=binary?layers::UiEncoding::Binary:useNv||(useIntel&&intel.canCompose())?layers::UiEncoding::Premultiplied:
                 useIntel?layers::UiEncoding::Binary:layers::UiEncoding::Straight;
             if(monitor&&health.unsafe&&protection.active){
                 queuedPlain=true;reset=true;
                 uiState=health.periodic?17:16;
-            }else if(binary&&!filtered&&!dual&&!queuedPlain)uiState=color.wide()?24:15;
+            }else if(binary&&!filtered&&!dual&&!queuedPlain)uiState=opaque?24:15;
             const bool soften=encoding!=layers::UiEncoding::Binary&&(acrylicEdges||(monitor&&health.soften));
             compositor.compose(ctx.Get(),input,{encoding,maskPath,native,native&&uiEnded,native&&uiBgTaken,
                 resolved,soften&&(!hasLayers||native||(overlayReplay&&acrylicEdges&&frameMode!=2)),dual,sceneInMask});
@@ -1830,7 +1840,7 @@ struct Engine {
         if(useNv){
             // A missing HUD-less pair must never interpolate the game's interface.
             plain|=!isolated;
-            if(!plain&&(nvFlags&1))plain=!sodium::validHudPair(input[5].shared.Get(),input[3].shared.Get(),W,H,color.format);
+            if(!plain&&(nvFlags&1))plain=!sodium::validHudPair(input[5].shared.Get(),input[3].shared.Get(),W,H,color.format,uiFormat());
             // Only the worker owns SDK tokens. Re-issue Off/On after a
             // deliberate queue drain even when the cached multiplier is x2.
             // Some sessions accept a live multiplier change but continue to

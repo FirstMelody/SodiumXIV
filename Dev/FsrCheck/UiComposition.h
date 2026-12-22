@@ -18,6 +18,42 @@ inline constexpr char straightAlpha[]=R"(
         return premultiply?float4(value.rgb*value.a,value.a):value;
     }
 )";
+// HDR add-ons blend the interface in gamma space and encode PQ afterwards, but the
+// generators compose this layer in PQ. Rebuild that blend over two scene levels
+// (2 and 100 nits) and return the coverage whose straight line in PQ meets both,
+// so no trace of the current background stays in the layer. A brightness scale
+// ahead of PQ cancels out.
+inline constexpr char pqCoverage[]=R"(
+    float3 fromPq(float3 v){
+        float3 e=pow(saturate(v),1/78.84375);
+        return pow(max(e-0.8359375,0)/(18.8515625-18.6875*e),1/(0.1593017578125*2.2));
+    }
+    float3 toPq(float3 x){
+        float3 y=pow(max(x,0),2.2*0.1593017578125);
+        return pow((0.8359375+18.8515625*y)/(1+18.6875*y),78.84375);
+    }
+    float pqCover(float3 base,float3 finalRgb,float cover){
+        const float2 level=pow(float2(2,100)/10000,1/2.2);
+        float3 added=max(fromPq(finalRgb)-(1-cover)*fromPq(base),0);
+        float3 kept=toPq(added+(1-cover)*level.y)-toPq(added+(1-cover)*level.x);
+        float2 scene=toPq(level.xyy).xy;
+        return 1-saturate(dot(kept,float3(0.2627,0.678,0.0593))/(scene.y-scene.x));
+    }
+    // A premultiplied layer with two alpha bits. Take the nearest level and rebuild the
+    // colour for it, so a still scene stays exact. Dithering between levels would not:
+    // the CUDA backend filters neighbouring pixels and the window would flicker.
+    float4 coarseUi(float3 base,float3 finalRgb,float cover){
+        float3 room=lerp(base,1-base,step(base,finalRgb));
+        float3 bound=abs(finalRgb-base)/max(room,1.0/1023);
+        float least=max(1,ceil(saturate(max(bound.r,max(bound.g,bound.b)))*3-0.0001));
+        float alpha=clamp(round(saturate(cover)*3),least,3)/3;
+        float3 color=finalRgb-base*(1-alpha);
+        // Measured: the backend drops a very dark colour at the lowest level (0.03 is
+        // lost, 0.066 is kept), which would make dark windows flicker.
+        if(alpha<0.5&&max(color.r,max(color.g,color.b))<0.066){alpha=2.0/3;color=finalRgb-base*(1-alpha);}
+        return float4(saturate(color),alpha);
+    }
+)";
 struct Mask {
     ComPtr<ID3D11Texture2D> before,after,scene,gameEnd,uiBg;
     ComPtr<ID3D11CommandList> dispatch[3],replay[3];
@@ -26,14 +62,14 @@ struct Mask {
         ComPtr<ID3D11Texture2D> finalImage;
         ComPtr<ID3D11UnorderedAccessView> clean,ui;
     } slots[3];
-    bool init(ID3D11Device* dev,Surface* first,Surface* second,ID3D11Buffer* params,ID3D11ShaderResourceView* transmittance,Surface* third=nullptr){
+    bool init(ID3D11Device* dev,Surface* first,Surface* second,ID3D11Buffer* params,ID3D11ShaderResourceView* transmittance,Surface* third=nullptr,bool pq=false){
         // Compare only within each colour space. A full-screen effect is not UI.
         // k.x: offscreen HUD coverage stored in scene alpha, k.w: tolerance.
         // m.x: 0 colour difference, 1 native HUD with effects, 2 native HUD with overlays only.
         // m.y: binary UI layer (XeFG). m.z: pixels changed between
         // the end of the game frame (t5) and Present are overlays too (Dalamud ImGui text, icons).
         // m.w: t6 holds the target as the first HUD draw found it.
-        const std::string shader=std::string(straightAlpha)+R"(
+        const std::string shader=std::string(straightAlpha)+pqCoverage+R"(
             cbuffer P:register(b0){float4 k;float4 m;};
             Texture2D<float4> scene:register(t0), pre:register(t1), post:register(t2), last:register(t3);
             Texture2D<float> trans:register(t4);
@@ -63,14 +99,17 @@ struct Mask {
                     // Unknown replacement passes still require an opaque layer.
                     if(k.y<0.5&&m.w>0.5&&any(abs(bg[p.xy].rgb-raw)>3.0/255.0)){ui[p.xy]=float4(d.rgb,1);return;}
                     if(m.y>0.5||cover>254.5/255.0){ui[p.xy]=float4(d.rgb,1);return;}
-                    ui[p.xy]=encodeUi(a.rgb,d.rgb,cover,k.z>0.5);
+                    if(PQ)cover=pqCover(a.rgb,d.rgb,cover);
+                    ui[p.xy]=COARSE?coarseUi(a.rgb,d.rgb,cover):encodeUi(a.rgb,d.rgb,cover,k.z>0.5);
                     return;
                 }
                 bool early=gameHud||any(abs(a.rgb-b.rgb)>k.w);
                 clean[p.xy]=early?a:c;
                 ui[p.xy]=(early||late)?float4(d.rgb,1):0;
             })";
-        if(FAILED(shaders::create(dev,shader.data(),shader.size(),nullptr,&cs)))return false;
+        D3D11_TEXTURE2D_DESC layer{};first[3].image->GetDesc(&layer);
+        const D3D_SHADER_MACRO macros[]={{"PQ",pq?"1":"0"},{"COARSE",layer.Format==DXGI_FORMAT_R10G10B10A2_UNORM?"1":"0"},{}};
+        if(FAILED(shaders::create(dev,shader.data(),shader.size(),macros,&cs)))return false;
         D3D11_TEXTURE2D_DESC d{};first[0].image->GetDesc(&d);
         d.MiscFlags=0;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         for(auto t:{before.GetAddressOf(),after.GetAddressOf(),scene.GetAddressOf()})
@@ -140,7 +179,7 @@ struct UiCompositor {
     float tolerance=.5f/255;
     UINT lastFlags=~0u;
     int init(ID3D11Device* device,ID3D11DeviceContext* deferred,Surface* input,Surface* work,
-             UINT W,UINT H,bool unified,bool hasLayers,std::atomic<unsigned>& error,Surface* third=nullptr){
+             UINT W,UINT H,bool unified,bool hasLayers,std::atomic<unsigned>& error,Surface* third=nullptr,bool pq=false){
         D3D11_TEXTURE2D_DESC image{};input[0].image->GetDesc(&image);
         tolerance=image.Format==DXGI_FORMAT_R10G10B10A2_UNORM?.5f/1023:
                   image.Format==DXGI_FORMAT_R16G16B16A16_FLOAT?0.f:.5f/255;
@@ -204,7 +243,7 @@ struct UiCompositor {
             firstSlot=input[0].image.Get();
             thirdSlot=third?third[0].image.Get():nullptr;
             if(hasLayers){
-                maskReady=maskFx.init(device,input,work,maskParams.Get(),nullptr,third);
+                maskReady=maskFx.init(device,input,work,maskParams.Get(),nullptr,third,pq);
             }
             if(!coverage.init(device,input,work,maskParams.Get(),maskReady?maskFx.scene.Get():nullptr,
                               maskReady?maskFx.before.Get():nullptr,third))coverage={};

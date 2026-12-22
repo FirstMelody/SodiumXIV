@@ -329,7 +329,7 @@ struct PlateMotion {
     }
     bool init(ID3D11Device* dev,ID3D11Texture2D* source){
         D3D11_TEXTURE2D_DESC d{};source->GetDesc(&d);
-        if(!supports(d.Format)||FAILED(dev->CreateDeferredContext(0,&recorder)))return false;
+        if((!supports(d.Format)&&d.Format!=DXGI_FORMAT_R16G16B16A16_FLOAT)||FAILED(dev->CreateDeferredContext(0,&recorder)))return false;
         D3D11_BUFFER_DESC bd{};bd.ByteWidth=sizeof(Params);bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         if(FAILED(dev->CreateBuffer(&bd,nullptr,&constants)))return false;
         bd.ByteWidth=2*limit*sizeof(UINT);bd.BindFlags=D3D11_BIND_UNORDERED_ACCESS;

@@ -32,6 +32,7 @@ inline UINT sourceEncoding(IDXGISwapChain* sc){
 struct Color {
     DXGI_FORMAT format=DXGI_FORMAT_R8G8B8A8_UNORM;
     DXGI_COLOR_SPACE_TYPE space=sdr;
+    bool pqBlend=false; // the UI layer is composed over PQ values
     float minNits{},maxNits=80;
     bool followSource=false;
     UINT sourceMode=0,desktopMode=0;
@@ -46,6 +47,13 @@ struct Color {
     }
     bool hdr()const{return space==pq||space==linear;}
     bool wide()const{return format!=DXGI_FORMAT_R8G8B8A8_UNORM;}
+    // Two alpha bits cannot hold the coverage of a translucent window, and Streamline
+    // rules RGB10A2 out for this layer. The CUDA backend only blends a layer in the
+    // output's own format, so its coverage is rounded instead (UiComposition.h).
+    // Standalone output copies this image to the back buffer.
+    DXGI_FORMAT uiFormat(bool unified,bool cuda)const{
+        return unified&&!cuda&&format==DXGI_FORMAT_R10G10B10A2_UNORM?DXGI_FORMAT_R16G16B16A16_FLOAT:format;
+    }
     bool supports(bool xe,bool compatDlss)const{
         return space!=linear||(!xe&&!compatDlss);
     }
@@ -69,6 +77,7 @@ struct Color {
         case DXGI_FORMAT_R16G16B16A16_FLOAT:space=linear;break;
         default:return invalidSurface;
         }
+        pqBlend=space==pq;
         if(hdr()){
             maxNits=display&&display->MaxLuminance>=80&&display->MaxLuminance<=10000?display->MaxLuminance:1000;
             if(display&&display->MinLuminance>0&&display->MinLuminance<maxNits)minNits=display->MinLuminance;

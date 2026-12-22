@@ -81,6 +81,7 @@ int main(int argc,char** argv){
         constexpr auto need=fgsize::minimumBytes(5120,2160,DXGI_FORMAT_R8G8B8A8_UNORM,2);
         static_assert(need==5120ull*2160*56);
         static_assert(fgsize::minimumBytes(5120,2160,DXGI_FORMAT_R10G10B10A2_UNORM,1)==5120ull*2160*40);
+        static_assert(fgsize::minimumBytes(5120,2160,DXGI_FORMAT_R10G10B10A2_UNORM,2,false,true)==5120ull*2160*64);
         static_assert(fgsize::minimumBytes(16384,16384,DXGI_FORMAT_R16G16B16A16_FLOAT,3)==16384ull*16384*124);
         static_assert(fgsize::fits(need,5,need+5)&&!fgsize::fits(need,6,need+5));
         static_assert(fgsize::fits(need,5,0)&&!fgsize::fits(need,UINT64_MAX,need));

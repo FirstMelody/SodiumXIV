@@ -1,7 +1,9 @@
 #pragma once
+#include "PixelPack.h"
 
 static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMAT format){
     unsigned error{};
+    const auto layer=format==DXGI_FORMAT_R10G10B10A2_UNORM?DXGI_FORMAT_R16G16B16A16_FLOAT:format;
     constexpr int W=128,H=64;
     Surface set[6];
     D3D11_TEXTURE2D_DESC d{};
@@ -9,7 +11,7 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
     d.BindFlags=D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE;
     ComPtr<ID3D11Texture2D> read[6];
     for(int i:{0,2,3,5}){
-        d.Format=i==2?DXGI_FORMAT_R16G16_FLOAT:format;
+        d.Format=i==2?DXGI_FORMAT_R16G16_FLOAT:i==3?layer:format;
         CHECK(dev->CreateTexture2D(&d,nullptr,&set[i].image));
         CHECK(dev->CreateUnorderedAccessView(set[i].image.Get(),nullptr,&set[i].uav));
         auto s=d;s.Usage=D3D11_USAGE_STAGING;s.BindFlags=0;s.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -20,7 +22,8 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
         ctx->CopyResource(read[i].Get(),set[i].image.Get());
         D3D11_MAPPED_SUBRESOURCE m{};
         if(FAILED(ctx->Map(read[i].Get(),0,D3D11_MAP_READ,0,&m)))return ~0u;
-        auto value=reinterpret_cast<UINT*>(static_cast<char*>(m.pData)+m.RowPitch*y)[x];
+        const auto row=static_cast<char*>(m.pData)+m.RowPitch*y;
+        const UINT value=i==3&&layer!=format?packedPixel(reinterpret_cast<UINT64*>(row)[x]):reinterpret_cast<UINT*>(row)[x];
         ctx->Unmap(read[i].Get(),0);return value;
     };
     PlateMotion plates;
@@ -51,9 +54,9 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
         if(mode==12||mode==14)for(int y=mode==12?5:0;y<10;y++)data[y*W+x+2]=data[y*W+x+3]=text;
         if(mode==13)data[12*W+x+47]=ui; // unrelated ink in the outer click margin
         if(mode==15)data[12*W+x+4]=0x01000001; // new, barely visible AA against a previously empty pixel
-        ctx->UpdateSubresource(set[3].image.Get(),0,nullptr,data,W*4,0);
+        uploadPixels(ctx,set[3].image.Get(),nullptr,data,W*4);
         if(mode==8)data[12*W+x+4]=0xff7060a2; // actual edge over a coloured background
-        ctx->UpdateSubresource(set[0].image.Get(),0,nullptr,data,W*4,0);
+        uploadPixels(ctx,set[0].image.Get(),nullptr,data,W*4);
         float zero[4]{};
         for(auto i:{2,5})ctx->ClearUnorderedAccessViewFloat(set[i].uav.Get(),zero);
         if(mode==10)plates.apply(dev,ctx,set,W,H,85,42,-85,42,allow,cut,shader.Get(),0);
@@ -150,7 +153,7 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
         PlateMotion::Box b[]={{x,8,24,16,1},{x+64,8,24,16,UINT(i/2+2)}};
         UINT data[W*H]{};
         for(int y=11;y<=16;y++)for(int dx:{4,5,68,69})data[y*W+x+dx]=text;
-        for(int s:{0,3})ctx->UpdateSubresource(set[s].image.Get(),0,nullptr,data,W*4,0);
+        for(int s:{0,3})uploadPixels(ctx,set[s].image.Get(),nullptr,data,W*4);
         float zero[4]{};
         for(int s:{2,5})ctx->ClearUnorderedAccessViewFloat(set[s].uav.Get(),zero);
         if(i&1)std::swap(b[0],b[1]);
@@ -166,7 +169,7 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
         PlateMotion::Box b[]={{x,10,32,18,1},{x2,10,32,18,2}};
         UINT data[W*H]{};
         for(int y=3;y<=16;y++)for(int sx:{x+10,x+11,x2+10,x2+11})data[y*W+sx]=text;
-        for(int s:{0,3})ctx->UpdateSubresource(set[s].image.Get(),0,nullptr,data,W*4,0);
+        for(int s:{0,3})uploadPixels(ctx,set[s].image.Get(),nullptr,data,W*4);
         float zero[4]{};
         for(int s:{2,5})ctx->ClearUnorderedAccessViewFloat(set[s].uav.Get(),zero);
         plates.set(b,2);
@@ -187,7 +190,7 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
         for(int y=7;y<46;y++)for(int k=4;k<8;k++)data[y*W+x+k]=text;
         for(int y=36;y<42;y++)for(int k=-23;k<32;k++)data[y*W+x+k]=text;
         for(int y=0;y<4;y++)for(int k=0;k<W;k++)data[y*W+k]=ui;
-        for(int s:{0,3})ctx->UpdateSubresource(set[s].image.Get(),0,nullptr,data,W*4,0);
+        for(int s:{0,3})uploadPixels(ctx,set[s].image.Get(),nullptr,data,W*4);
         float zero[4]{};
         for(int s:{2,5})ctx->ClearUnorderedAccessViewFloat(set[s].uav.Get(),zero);
         plates.set(&b,1);
@@ -208,7 +211,7 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
         UINT data[W*H]{};
         for(int y=13;y<35;y++)for(int dx:{8,9,10,18,19,20,47,48,49})data[y*W+x+dx]=text;
         if(i%2)for(int y=15;y<20;y++)for(int dx=mode?50:60;dx<68;dx++)data[y*W+x+dx]=ui;
-        for(int s:{0,3})ctx->UpdateSubresource(set[s].image.Get(),0,nullptr,data,W*4,0);
+        for(int s:{0,3})uploadPixels(ctx,set[s].image.Get(),nullptr,data,W*4);
         float zero[4]{};
         for(int s:{2,5})ctx->ClearUnorderedAccessViewFloat(set[s].uav.Get(),zero);
         plates.set(&b,1);
@@ -225,7 +228,7 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
         PlateMotion::Box pair[]={{x,10,36,22,1},{x+38,10,36,22,2}};
         UINT data[W*H]{};
         for(int y=12;y<26;y++)for(int dx:{32,33,34,35,38,39,40,41})data[y*W+x+dx]=text;
-        for(int s:{0,3})ctx->UpdateSubresource(set[s].image.Get(),0,nullptr,data,W*4,0);
+        for(int s:{0,3})uploadPixels(ctx,set[s].image.Get(),nullptr,data,W*4);
         float zero[4]{};
         for(int s:{2,5})ctx->ClearUnorderedAccessViewFloat(set[s].uav.Get(),zero);
         plates.set(pair,2);
@@ -244,7 +247,7 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
         UINT data[W*H]{};
         for(int y=15;y<34;y++)data[y*W+x+9]=text;
         for(int y=15;y<34;y++)data[y*W+x+41]=ui;
-        for(int s:{0,3})ctx->UpdateSubresource(set[s].image.Get(),0,nullptr,data,W*4,0);
+        for(int s:{0,3})uploadPixels(ctx,set[s].image.Get(),nullptr,data,W*4);
         float zero[4]{};
         for(int s:{2,5})ctx->ClearUnorderedAccessViewFloat(set[s].uav.Get(),zero);
         plates.set(&b,1);
@@ -266,7 +269,7 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
         for(int y=14;y<=28;y++)for(int dx:{1,2,9,10,11,16,17,18})data[y*W+x+dx]=text;
         bool outline=i%2||i==6; // include several successive edge hits
         if(outline)data[(i==13?10:18)*W+x]=text;
-        for(int s:{0,3})ctx->UpdateSubresource(set[s].image.Get(),0,nullptr,data,W*4,0);
+        for(int s:{0,3})uploadPixels(ctx,set[s].image.Get(),nullptr,data,W*4);
         float zero[4]{};
         for(int s:{2,5})ctx->ClearUnorderedAccessViewFloat(set[s].uav.Get(),zero);
         plates.set(&b,1);
@@ -285,7 +288,7 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
             for(int dx:{8,9,24,25})data[y*W+x+dx]=data[y*W+x2+dx]=text;
             if(i==15)for(int k=x+25;k<x2+8;k++)data[y*W+k]=text;
         }
-        for(int s:{0,3})ctx->UpdateSubresource(set[s].image.Get(),0,nullptr,data,W*4,0);
+        for(int s:{0,3})uploadPixels(ctx,set[s].image.Get(),nullptr,data,W*4);
         float zero[4]{};
         for(int s:{2,5})ctx->ClearUnorderedAccessViewFloat(set[s].uav.Get(),zero);
         if(i%2)std::swap(pair[0],pair[1]);
@@ -311,7 +314,7 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
             if(mode==3)for(int k=28;k<=x+18;k++)data[y*W+k]=ui; // no clear gap
         }
         if(offset)data[13*W+x+21+offset]=text;
-        for(int s:{0,3})ctx->UpdateSubresource(set[s].image.Get(),0,nullptr,data,W*4,0);
+        for(int s:{0,3})uploadPixels(ctx,set[s].image.Get(),nullptr,data,W*4);
         float zero[4]{};
         for(int s:{2,5})ctx->ClearUnorderedAccessViewFloat(set[s].uav.Get(),zero);
         plates.set(&b,1);
@@ -335,7 +338,7 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
         PlateMotion::Box b{x,8,64,24,1};
         UINT data[W*H]{};
         for(int y=11;y<=22;y++)for(int dx:{0,1,2,11,12,13})data[y*W+ink+dx]=text;
-        for(int s:{0,3})ctx->UpdateSubresource(set[s].image.Get(),0,nullptr,data,W*4,0);
+        for(int s:{0,3})uploadPixels(ctx,set[s].image.Get(),nullptr,data,W*4);
         float zero[4]{};
         for(int s:{2,5})ctx->ClearUnorderedAccessViewFloat(set[s].uav.Get(),zero);
         plates.set(&b,1);
@@ -367,8 +370,8 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
             layer[y*W+k]=ink?(text&0x00ffffffu)|(ten?0xc0000000u:0xf0000000u):glass;
             image[y*W+k]=ink?text:shown;
         }
-        ctx->UpdateSubresource(set[3].image.Get(),0,nullptr,layer,W*4,0);
-        ctx->UpdateSubresource(set[0].image.Get(),0,nullptr,image,W*4,0);
+        uploadPixels(ctx,set[3].image.Get(),nullptr,layer,W*4);
+        uploadPixels(ctx,set[0].image.Get(),nullptr,image,W*4);
         float zero[4]{};
         for(int s:{2,5})ctx->ClearUnorderedAccessViewFloat(set[s].uav.Get(),zero);
         plates.set(&b,1);
@@ -410,7 +413,7 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
     Surface large[6];
     d.Width=w4;d.Height=h4;
     for(int i:{0,2,3,5}){
-        d.Format=i==2?DXGI_FORMAT_R16G16_FLOAT:format;
+        d.Format=i==2?DXGI_FORMAT_R16G16_FLOAT:i==3?layer:format;
         CHECK(dev->CreateTexture2D(&d,nullptr,&large[i].image));
         CHECK(dev->CreateUnorderedAccessView(large[i].image.Get(),nullptr,&large[i].uav));
     }
@@ -432,8 +435,8 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
         for(auto b:labels){
             UINT stroke[12]={text,text,text,text,text,text,text,text,text,text,text,text};
             D3D11_BOX rect{UINT(b.x+8),UINT(b.y+8),0,UINT(b.x+10),UINT(b.y+14),1};
-            ctx->UpdateSubresource(large[3].image.Get(),0,&rect,stroke,8,0);
-            ctx->UpdateSubresource(large[0].image.Get(),0,&rect,stroke,8,0);
+            uploadPixels(ctx,large[3].image.Get(),&rect,stroke,8);
+            uploadPixels(ctx,large[0].image.Get(),&rect,stroke,8);
         }
         plates.set(labels,3);
         plates.apply(dev,ctx,large,w4,h4,w4,h4,w4,h4,true,false,shader.Get(),0);

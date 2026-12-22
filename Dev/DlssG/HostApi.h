@@ -6,14 +6,15 @@
 
 namespace sodium {
 inline constexpr int outOfVram=0x27;
-inline bool validHudPair(ID3D12Resource* scene,ID3D12Resource* ui,UINT width,UINT height,DXGI_FORMAT format=DXGI_FORMAT_R8G8B8A8_UNORM){
+inline bool validHudPair(ID3D12Resource* scene,ID3D12Resource* ui,UINT width,UINT height,
+                         DXGI_FORMAT format=DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT uiFormat=DXGI_FORMAT_UNKNOWN){
     if(!scene||!ui||scene==ui||!width||!height)return false;
-    auto matches=[&](ID3D12Resource* plane){
+    auto matches=[&](ID3D12Resource* plane,DXGI_FORMAT expected){
         const auto desc=plane->GetDesc();
         return desc.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D&&desc.Width==width&&desc.Height==height&&
-            desc.Format==format&&desc.SampleDesc.Count==1&&desc.DepthOrArraySize==1&&desc.MipLevels==1;
+            desc.Format==expected&&desc.SampleDesc.Count==1&&desc.DepthOrArraySize==1&&desc.MipLevels==1;
     };
-    return matches(scene)&&matches(ui);
+    return matches(scene,format)&&matches(ui,uiFormat?uiFormat:format);
 }
 
 struct Frame {
