@@ -1,7 +1,7 @@
 param([string]$Csv,[int]$GamePid,[UInt64]$Address,[string]$PackagePath="$PSScriptRoot/../bin/Release/SodiumXIV")
 $ErrorActionPreference='Stop'
 $lib=if($env:DALAMUD_LIB_PATH){$env:DALAMUD_LIB_PATH}else{Join-Path $env:APPDATA 'XIVLauncherCN\addon\Hooks\dev'}
-foreach($name in 'TerraFX.Interop.Windows','Dalamud.Bindings.ImGui','InteropGenerator.Runtime','FFXIVClientStructs','Dalamud'){
+foreach($name in 'TerraFX.Interop.Windows','Dalamud.Bindings.ImGui','InteropGenerator.Runtime','FFXIVClientStructs','Dalamud','0Harmony'){
     [void][Reflection.Assembly]::LoadFrom("$lib\$name.dll")
 }
 $package=(Resolve-Path -LiteralPath $PackagePath).Path
@@ -83,10 +83,14 @@ foreach($mask in 0..63){
 $modeType=$asm.GetType('FramePerfect.ReflexMode',$true)
 $effective=$asm.GetType('FramePerfect.FramePacing',$true).GetMethod('EffectiveMode',$static)
 foreach($mode in [Enum]::GetValues($modeType)){
-    if([int]$effective.Invoke($null,@($mode,$true)) -ne 0){throw 'Reflex must yield to XeLL'}
-    if($effective.Invoke($null,@($mode,$false)) -ne $mode){throw 'Reflex preference was lost'}
+    foreach($background in $true,$false){
+        if([int]$effective.Invoke($null,@($mode,$true,$background)) -ne 0){throw 'Reflex must yield to XeLL'}
+    }
+    if($effective.Invoke($null,@($mode,$false,$false)) -ne $mode){throw 'Reflex preference was lost'}
+    $expected=if($mode.ToString() -eq 'Boost'){'On'}else{$mode.ToString()}
+    if($effective.Invoke($null,@($mode,$false,$true)).ToString() -ne $expected){throw 'Background Reflex mode'}
 }
-'PASS: XeLL exclusivity and Reflex preference'
+'PASS: XeLL exclusivity, Reflex preference and no Boost in the background'
 $recover=$type.GetMethod('XeLLRecovery',$static)
 if($recover.Invoke($null,@($false,$false)).ToString() -ne 'IntelFlip' -or
    $recover.Invoke($null,@($true,$true)).ToString() -ne 'FsrFlip' -or
@@ -1589,7 +1593,10 @@ foreach($cancelled in $false,$true){
     }finally{$done.Dispose();$probe.Dispose()}
 }
 'PASS: Intel XeFG switch during cancelled SDK startup and delayed Streamline retirement'
-if('0Harmony' -in $asm.GetReferencedAssemblies().Name -or $type.GetMethod('SetCaptureConflict',$flags)){
+# Harmony is reserved for the AcrylicXIV nameplate patch.
+$members=[Reflection.BindingFlags]'NonPublic,Public,Instance,Static,DeclaredOnly'
+$harmonyUsers=@($asm.GetTypes()|Where-Object{$_.GetFields($members).FieldType.Namespace -contains 'HarmonyLib'}|ForEach-Object FullName)
+if(($harmonyUsers -join ',') -ne 'FramePerfect.AcrylicNameplates' -or $type.GetMethod('SetCaptureConflict',$flags)){
     throw 'CleanWindow detour dependency or output guard still present'
 }
 $noticeType=$asm.GetType('FramePerfect.CleanWindowCompat',$true)
