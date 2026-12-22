@@ -4,14 +4,28 @@ namespace FramePerfect;
 // never retain or dereference a previous command's resources.
 internal struct XeUiPair
 {
-    private nint back,color,depth;
-    internal bool Match(nint swap,nint swapDepth,nint target,nint uiDepth,bool hasDepth,bool full){
-        bool ready=full&&hasDepth&&swap!=0&&swapDepth!=0&&target!=0&&target!=swap&&
-            swap==back&&swapDepth==depth&&uiDepth==depth&&color==target;
+    private nint back,color,depth,scene;
+    // sceneDepth is only set where the game draws UI on the scene depth, see UiDepth.
+    internal bool Match(nint swap,nint swapDepth,nint target,nint uiDepth,bool hasDepth,bool full,nint sceneDepth=0){
+        bool ready=full&&hasDepth&&swap!=0&&target!=0&&target!=swap&&swap==back&&color==target&&
+            (swapDepth==depth&&UiDepth.Matches(uiDepth,swapDepth,0)||
+             sceneDepth==scene&&UiDepth.Matches(uiDepth,0,sceneDepth));
         this=default;
-        if(!hasDepth&&full&&target!=swap){back=swap;color=target;depth=swapDepth;}
+        if(!hasDepth&&full&&target!=swap){back=swap;color=target;depth=swapDepth;scene=sceneDepth;}
         return ready;
     }
+}
+
+// The game draws UI on the scene depth when it has the size of the UI target
+// (100% render scale), and on the swap chain depth otherwise. Full-size FP16
+// scene passes bind colour, then scene depth, in the same order. Only the
+// 8-bit UI target may use this rule.
+internal static class UiDepth
+{
+    internal static nint Scene(nint depth,uint depthW,uint depthH,uint targetW,uint targetH,bool uiFormat)=>
+        uiFormat&&depthW==targetW&&depthH==targetH?depth:0;
+    internal static bool Matches(nint bound,nint swapDepth,nint sceneDepth)=>
+        bound!=0&&(bound==swapDepth||bound==sceneDepth);
 }
 
 // Applies only to the game's spatial input path. The RTX DLSS input path

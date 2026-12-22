@@ -55,6 +55,12 @@ internal sealed unsafe partial class FrameGeneration
             log("HUD · "+e.Message);
         }
     }
+    private static nint SceneUiDepth(Texture* target){
+        var manager=RenderTargetManager.Instance();
+        var depth=manager==null?null:manager->DepthStencil;
+        return depth==null||target==null?0:UiDepth.Scene((nint)depth->D3D11Texture2D,depth->ActualWidth,depth->ActualHeight,
+            target->ActualWidth,target->ActualHeight,target->TextureFormat is TextureFormat.B8G8R8A8_UNORM or TextureFormat.B8G8R8X8_UNORM);
+    }
     private void OnTarget(ImmediateContext* ctx,RenderCommandSetTarget* cmd)
     {
         using var lease=targetCallbacks.Enter();
@@ -85,7 +91,8 @@ internal sealed unsafe partial class FrameGeneration
                 bool swapDepth=full&&depth!=null&&sc->DepthStencil!=null&&(depth==sc->DepthStencil||
                     depth->D3D11Texture2D!=null&&depth->D3D11Texture2D==sc->DepthStencil->D3D11Texture2D);
                 if(hudRouter.CheckOffscreen&&target!=null&&
-                    hudProbe.Scene.Match((nint)target->D3D11Texture2D,back,full,depth!=null,swapDepth,
+                    hudProbe.Scene.Match((nint)target->D3D11Texture2D,back,full,depth!=null,
+                        swapDepth||full&&!back&&depth!=null&&UiDepth.Matches((nint)depth->D3D11Texture2D,0,SceneUiDepth(target)),
                         hudRouter.Enabled&&sceneBound&&!hudProbe.Depth)){
                     lock(gate){
                         if(InWorld&&!disposed&&(Enabled||Combined)&&engine!=0&&saveOffscreen!=null){

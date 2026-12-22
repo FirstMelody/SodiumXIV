@@ -46,7 +46,7 @@ static int snapshotScene(EasuFrame** ref,ID3D11DeviceContext* ctx,ID3D11Texture2
     D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};output->GetDesc(&uav);
     const auto format=easuFormat(srv.Format);
     if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D||srv.Texture2D.MostDetailedMip||
-       !inputFormat(format)||uav.ViewDimension!=D3D11_UAV_DIMENSION_TEXTURE2D||uav.Texture2D.MipSlice)return -5;
+       !allowed(format)||uav.ViewDimension!=D3D11_UAV_DIMENSION_TEXTURE2D||uav.Texture2D.MipSlice)return -5;
     ComPtr<ID3D11Resource> src,dst;input->GetResource(&src);output->GetResource(&dst);
     ComPtr<ID3D11Device> srcDevice,dstDevice;
     src->GetDevice(&srcDevice);dst->GetDevice(&dstDevice);

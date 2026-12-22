@@ -5,17 +5,17 @@ internal struct SceneTarget
 {
     private nint candidate;
     private bool seenBack;
-    internal bool LatePair,FullDepth,SameColor,SwapDepth;
+    internal bool LatePair,FullDepth,SameColor,UiDepth;
     // Keep only an identity for this input. Never dereference an old texture.
-    internal bool Match(nint target,bool back,bool full,bool depth,bool swapDepth,bool allowLate=false)
+    internal bool Match(nint target,bool back,bool full,bool depth,bool uiDepth,bool allowLate=false)
     {
         if(back){seenBack=true;return false;}
         if(target==0||!full)return false;
         if(!depth){candidate=target;return false;}
         FullDepth=true;
         SameColor|=candidate==target;
-        SwapDepth|=swapDepth;
-        if(!swapDepth||candidate!=target)return false;
+        UiDepth|=uiDepth;
+        if(!uiDepth||candidate!=target)return false;
         if(!seenBack)return true;
         LatePair=true;
         return allowLate;
@@ -100,7 +100,7 @@ internal struct HudProbe
         _ when Commands==0=>"超分后无目标切换",
         _ when Color&&Depth=>"深度早于颜色",
         _ when Scene.LatePair=>"等待确认延后离屏匹配",
-        _ when Scene.FullDepth=>$"离屏深度未匹配（同颜色 {Scene.SameColor} / 交换链深度 {Scene.SwapDepth}）",
+        _ when Scene.FullDepth=>$"离屏深度未匹配（同颜色 {Scene.SameColor} / 界面深度 {Scene.UiDepth}）",
         _ when Color=>"颜色后未绑定同目标深度",
         _ when Depth=>"只有深度绑定",
         _=>"未匹配单个后缓冲"

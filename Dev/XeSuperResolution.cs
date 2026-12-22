@@ -528,7 +528,8 @@ internal sealed unsafe partial class FrameGeneration
         bool full=!unbind&&!output&&target->ActualWidth==dev->Width&&target->ActualHeight==dev->Height;
         var uiDepth=cmd->DepthBuffer;
         bool offscreen=xeUiPair.Match((nint)back,sc->DepthStencil==null?0:(nint)sc->DepthStencil->D3D11Texture2D,
-            full?(nint)target->D3D11Texture2D:0,uiDepth==null?0:(nint)uiDepth->D3D11Texture2D,uiDepth!=null,full);
+            full?(nint)target->D3D11Texture2D:0,uiDepth==null?0:(nint)uiDepth->D3D11Texture2D,uiDepth!=null,full,
+            full?SceneUiDepth(target):0);
         if(fsrTrace){
             if(output)xeBackBinds++;
             if(full)xeFullBinds++;
@@ -677,8 +678,8 @@ internal sealed unsafe partial class FrameGeneration
                     string route=Rtx?"RTX":!InWorld?"未进入游戏":!(Enabled||Combined)?"未开启补帧":
                         Paused||PlainFrames?"补帧暂停":pendingColorChange?"颜色模式变化":
                         dev->RequestResolutionChange!=0||outWidth!=dev->Width||outHeight!=dev->Height?"尺寸变化":
-                        sc->DepthStencil==null||cmd->DepthBuffer->D3D11Texture2D==null||
-                        cmd->DepthBuffer->D3D11Texture2D!=sc->DepthStencil->D3D11Texture2D?"交换链深度不匹配":"";
+                        !UiDepth.Matches((nint)uiDepth->D3D11Texture2D,sc->DepthStencil==null?0:(nint)sc->DepthStencil->D3D11Texture2D,
+                            SceneUiDepth(target))?"界面深度不匹配":"";
                     capturingSpatialGame=route.Length==0;
                     LogSpatialMiss(w,h,rc,probe,capturingSpatialGame?"使用游戏画面补帧":route);
                 }else if(rc==3)LogSpatialMiss(w,h,rc,probe,"无法验证游戏画面");

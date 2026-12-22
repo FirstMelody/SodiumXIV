@@ -27,6 +27,17 @@ static void Check(bool ok,string reason)
     Check(!Bind(3),"#8 colour");
     uiPair=default;
     Check(!Bind(3,2),"#8 candidate cannot survive Present");
+    uiPair=default;
+    // At 100% the game binds the scene depth (6) for UI instead of the swap chain depth (2).
+    bool Native(nint color,nint depth=0,nint scene=6)=>uiPair.Match(1,2,color,depth,depth!=0,true,scene);
+    Check(!Native(3)&&Native(3,6)&&!Native(3,6),"#8 native UI uses scene depth");
+    Check(!Native(3)&&Native(3,2)&&!Native(3)&&!Native(3,7),"#8 native accepts only known depths");
+    Check(!Native(3)&&!Native(3,6,scene:7)&&!Native(3)&&!Native(4,6),"#8 native replaced depth and colour");
+    // Same order as the UI, but an FP16 scene pass or a scaled scene depth.
+    Check(UiDepth.Scene(6,1920,1080,1920,1080,true)==6&&UiDepth.Scene(6,1920,1080,1920,1080,false)==0&&
+        UiDepth.Scene(6,1476,830,1920,1080,true)==0,"#8 scene depth only at native scale");
+    Check(!Native(3,scene:0)&&!Native(3,6,scene:0),"#8 FP16 scene pass is not UI");
+    Check(!UiDepth.Matches(0,0,0)&&UiDepth.Matches(2,2,0)&&!UiDepth.Matches(6,2,0),"#8 missing depth never matches");
     Console.WriteLine("PASS #8 offscreen scene and UI depth identity");
     for(int i=1;i<=7;i++){
         var xe=XeScale.From(i,75,true,0);

@@ -107,7 +107,11 @@ struct Xe{
             HR(dxgi->CreateSharedHandle(nullptr,DXGI_SHARED_RESOURCE_READ|DXGI_SHARED_RESOURCE_WRITE,nullptr,&handle));
             hr=gpu->OpenSharedHandle(handle,IID_PPV_ARGS(&a.res));CloseHandle(handle);HR(hr);
         }
-        d.MiscFlags=0;d.Format=out;HR(dev->CreateTexture2D(&d,nullptr,&dest));
+        // Typed BGRA stores are optional in D3D11. Pack BGRA through a uint view
+        // of a typeless texture, which still copies to the game's typed target.
+        const bool bgra=out==DXGI_FORMAT_B8G8R8A8_UNORM||out==DXGI_FORMAT_B8G8R8X8_UNORM;
+        d.MiscFlags=0;d.Format=!bgra?out:out==DXGI_FORMAT_B8G8R8A8_UNORM?DXGI_FORMAT_B8G8R8A8_TYPELESS:DXGI_FORMAT_B8G8R8X8_TYPELESS;
+        HR(dev->CreateTexture2D(&d,nullptr,&dest));
         d.Width=w;d.Height=h;d.Format=color;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         HR(dev->CreateTexture2D(&d,nullptr,&src));d.Format=DXGI_FORMAT_R24G8_TYPELESS;
         HR(dev->CreateTexture2D(&d,nullptr,&z));
@@ -116,16 +120,19 @@ struct Xe{
         D3D11_SHADER_RESOURCE_VIEW_DESC vd{};vd.Format=DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
         vd.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;vd.Texture2D.MipLevels=1;
         HR(dev->CreateShaderResourceView(z.Get(),&vd,&zView));
-        ComPtr<ID3D11UnorderedAccessView> result;HR(dev->CreateUnorderedAccessView(dest.Get(),nullptr,&result));
+        D3D11_UNORDERED_ACCESS_VIEW_DESC packed{};packed.Format=DXGI_FORMAT_R32_UINT;packed.ViewDimension=D3D11_UAV_DIMENSION_TEXTURE2D;
+        ComPtr<ID3D11UnorderedAccessView> result;HR(dev->CreateUnorderedAccessView(dest.Get(),bgra?&packed:nullptr,&result));
         ComPtr<ID3D11DeviceContext> deferred;HR(dev->CreateDeferredContext(0,&deferred));
+        const char* store=bgra?
+            "RWTexture2D<uint> o:register(u0);uint enc(float3 c){uint3 v=uint3(saturate(c)*255+.5);return 0xff000000|v.r<<16|v.g<<8|v.b;}":
+            "RWTexture2D<float4> o:register(u0);float4 enc(float3 c){return float4(c,1);}";
         const char* shaders[]={
             "Texture2D<float4> c:register(t0);Texture2D<float> z:register(t1);RWTexture2D<float4> o:register(u0);RWTexture2D<float> d:register(u1);[numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){o[p.xy]=c[p.xy];d[p.xy]=z[p.xy];}",
-            "Texture2D<float4> c:register(t0);RWTexture2D<float4> o:register(u0);[numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){o[p.xy]=float4(c[p.xy].rgb,1);}",
+            "Texture2D<float4> c:register(t0);[numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID){o[p.xy]=enc(c[p.xy].rgb);}",
             // Same CAS curve as Sharpener.cs, fused into the existing XeSS
             // output conversion. Never retain an application back buffer.
             R"(
             Texture2D<float4> c:register(t0);
-            RWTexture2D<float4> o:register(u0);
             cbuffer Settings:register(b0){float strength;float pad;uint W;uint H;};
             float3 L(int2 p){return c.Load(int3(clamp(p,int2(0,0),int2(W-1,H-1)),0)).rgb;}
             [numthreads(8,8,1)] void main(uint3 id:SV_DispatchThreadID){
@@ -139,7 +146,7 @@ struct Xe{
                 mx+=saturate(max(mx,max(max(a,i),max(j,g))));
                 float3 weight=-sqrt(max(1e-5,saturate(min(mn,2-mx)/max(mx,1e-5))))/(8-3*strength);
                 float3 result=max(0,(e+(b+d+f+h)*weight)/(1+4*weight));
-                o[p]=float4(lerp(e,result,saturate(2*strength)),1);
+                o[p]=enc(lerp(e,result,saturate(2*strength)));
             })"};
         for(int i=0;i<3;i++){
             if(i==2){
@@ -148,7 +155,8 @@ struct Xe{
                 deferred->CSSetConstantBuffers(0,1,casParams.GetAddressOf());
             }
             ComPtr<ID3DBlob> blob;ComPtr<ID3D11ComputeShader> shader;
-            HR(D3DCompile(shaders[i],strlen(shaders[i]),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&blob,nullptr));
+            const std::string hlsl=std::string(i?store:"")+shaders[i];
+            HR(D3DCompile(hlsl.data(),hlsl.size(),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&blob,nullptr));
             HR(dev->CreateComputeShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&shader));
             deferred->CSSetShader(shader.Get(),nullptr,0);
             ID3D11ShaderResourceView* in[]={i?image[3].srv.Get():colorView.Get(),zView.Get()};
@@ -219,10 +227,8 @@ struct Session:Xe{
 };
 API void closeXe(Session* s){if(s)SetEvent(s->stop);}
 static bool allowed(DXGI_FORMAT f){
-    return f==DXGI_FORMAT_R16G16B16A16_FLOAT||f==DXGI_FORMAT_R11G11B10_FLOAT||f==DXGI_FORMAT_R8G8B8A8_UNORM||f==DXGI_FORMAT_R10G10B10A2_UNORM;
-}
-static bool inputFormat(DXGI_FORMAT f){
-    return allowed(f)||f==DXGI_FORMAT_B8G8R8A8_UNORM||f==DXGI_FORMAT_B8G8R8X8_UNORM;
+    return f==DXGI_FORMAT_R16G16B16A16_FLOAT||f==DXGI_FORMAT_R11G11B10_FLOAT||f==DXGI_FORMAT_R8G8B8A8_UNORM||f==DXGI_FORMAT_R10G10B10A2_UNORM||
+        f==DXGI_FORMAT_B8G8R8A8_UNORM||f==DXGI_FORMAT_B8G8R8X8_UNORM;
 }
 static int dispatchXe(Session** ref,const wchar_t* path,ID3D11Texture2D* color,ID3D11Texture2D* z,ID3D11Texture2D* motion,ID3D11Texture2D* dst,
     UINT w,UINT h,float jx,float jy,float mx,float my,int cut,int preset,float strength,
@@ -232,10 +238,10 @@ static int dispatchXe(Session** ref,const wchar_t* path,ID3D11Texture2D* color,I
         D3D11_TEXTURE2D_DESC c{},d{},v{},o{};
         color->GetDesc(&c);z->GetDesc(&d);motion->GetDesc(&v);dst->GetDesc(&o);
         // A typeless input must be copied into its bound SRV's compatible
-        // typed format. Only the output needs typed UAV stores.
+        // typed format.
         if(viewFormat!=DXGI_FORMAT_UNKNOWN)c.Format=viewFormat;
         if(outputView!=DXGI_FORMAT_UNKNOWN)o.Format=outputView;
-        if(!inputFormat(c.Format)||!allowed(o.Format)||o.MipLevels!=1||v.Format!=DXGI_FORMAT_R16G16_FLOAT||
+        if(!allowed(c.Format)||!allowed(o.Format)||o.MipLevels!=1||v.Format!=DXGI_FORMAT_R16G16_FLOAT||
            (d.Format!=DXGI_FORMAT_R24G8_TYPELESS&&d.Format!=DXGI_FORMAT_D24_UNORM_S8_UINT))return -3;
         if(w<128||h<72||o.Width>7680||o.Height>4320||std::abs(jx)>.501f||std::abs(jy)>.501f)return -4;
         for(auto& desc:{c,d,v,o})if(desc.SampleDesc.Count!=1||desc.ArraySize!=1||desc.Width<w||desc.Height<h)return -5;
@@ -343,7 +349,7 @@ static void observe(SpatialPass* pass,ID3D11Texture2D* back,SpatialPassV2* detai
     if(detail){
         D3D11_RENDER_TARGET_VIEW_DESC rd{};rtv->GetDesc(&rd);
         UINT count=1;ctx->RSGetViewports(&count,&detail->viewport);
-        if(count==1&&rd.ViewDimension==D3D11_RTV_DIMENSION_TEXTURE2D&&!rd.Texture2D.MipSlice&&inputFormat(rd.Format))
+        if(count==1&&rd.ViewDimension==D3D11_RTV_DIMENSION_TEXTURE2D&&!rd.Texture2D.MipSlice&&allowed(rd.Format))
             detail->format=rd.Format;
         if(step){
             step->format=rd.Format;
@@ -521,7 +527,7 @@ static int replaceScene(Session** s,const wchar_t* path,ID3D11Texture2D* depth,I
         ComPtr<ID3D11Resource> r;candidate->GetResource(&r);
         ComPtr<ID3D11Texture2D> color;
         if(srv.ViewDimension==D3D11_SRV_DIMENSION_TEXTURE2D&&!srv.Texture2D.MostDetailedMip&&
-           inputFormat(srv.Format)&&r.Get()!=expected&&r.Get()!=depth&&r.Get()!=velocity&&SUCCEEDED(r.As(&color))){
+           allowed(srv.Format)&&r.Get()!=expected&&r.Get()!=depth&&r.Get()!=velocity&&SUCCEEDED(r.As(&color))){
             D3D11_TEXTURE2D_DESC d{};color->GetDesc(&d);
             if(d.Width==w&&d.Height==h&&d.SampleDesc.Count==1&&d.ArraySize==1)
                 return dispatchXe(s,path,color.Get(),depth,velocity,expected,w,h,0,0,float(w),float(h),cut,preset,strength,srv.Format);

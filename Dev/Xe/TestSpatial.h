@@ -1,19 +1,22 @@
 #pragma once
 // Reproduce a colour-only offscreen scene followed by a UI-depth command.
 // The visible back buffer stays green until the game performs its final blit.
-static int testOffscreen(ID3D11Device* device,ID3D11DeviceContext* ctx){
+static int testOffscreen(ID3D11Device* device,ID3D11DeviceContext* ctx,DXGI_FORMAT texture=DXGI_FORMAT_R8G8B8A8_TYPELESS,
+    DXGI_FORMAT view=DXGI_FORMAT_R8G8B8A8_UNORM,float strength=0){
     wchar_t path[MAX_PATH];GetFullPathNameW(L"bin\\libxess.dll",MAX_PATH,path,nullptr);
     constexpr UINT W=1920,H=1080;
     D3D11_TEXTURE2D_DESC d{};d.Width=W;d.Height=H;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
     d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.BindFlags=D3D11_BIND_RENDER_TARGET;
-    ComPtr<ID3D11Texture2D> back,color,source,z,motion,ui,read;
+    ComPtr<ID3D11Texture2D> back,color,source,z,motion,ui,swapRead;
     ComPtr<ID3D11RenderTargetView> bv,cv,sv,mv;
     HR(device->CreateTexture2D(&d,nullptr,&back));HR(device->CreateRenderTargetView(back.Get(),nullptr,&bv));
     HR(device->CreateTexture2D(&d,nullptr,&source));HR(device->CreateRenderTargetView(source.Get(),nullptr,&sv));
+    const bool bgr=texture!=DXGI_FORMAT_R8G8B8A8_TYPELESS;
     auto stage=d;stage.Width=stage.Height=1;stage.BindFlags=0;stage.Usage=D3D11_USAGE_STAGING;stage.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-    HR(device->CreateTexture2D(&stage,nullptr,&read));
-    d.Format=DXGI_FORMAT_R8G8B8A8_TYPELESS;
-    D3D11_RENDER_TARGET_VIEW_DESC r{};r.Format=stage.Format;r.ViewDimension=D3D11_RTV_DIMENSION_TEXTURE2D;
+    HR(device->CreateTexture2D(&stage,nullptr,&swapRead));
+    ComPtr<ID3D11Texture2D> readColor;stage.Format=easuFormat(view);HR(device->CreateTexture2D(&stage,nullptr,&readColor));
+    d.Format=texture;
+    D3D11_RENDER_TARGET_VIEW_DESC r{};r.Format=view;r.ViewDimension=D3D11_RTV_DIMENSION_TEXTURE2D;
     HR(device->CreateTexture2D(&d,nullptr,&color));HR(device->CreateRenderTargetView(color.Get(),&r,&cv));
     d.Format=DXGI_FORMAT_R16G16_FLOAT;
     HR(device->CreateTexture2D(&d,nullptr,&motion));HR(device->CreateRenderTargetView(motion.Get(),nullptr,&mv));
@@ -22,6 +25,7 @@ static int testOffscreen(ID3D11Device* device,ID3D11DeviceContext* ctx){
     D3D11_DEPTH_STENCIL_VIEW_DESC dd{};dd.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;dd.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
     ComPtr<ID3D11DepthStencilView> dv;HR(device->CreateDepthStencilView(ui.Get(),&dd,&dv));
     auto pixel=[&](ID3D11Texture2D* texture){
+        auto& read=texture==color.Get()?readColor:swapRead;
         D3D11_BOX box{W/2,H/2,0,W/2+1,H/2+1,1};
         ctx->CopySubresourceRegion(read.Get(),0,0,0,0,texture,0,&box);
         D3D11_MAPPED_SUBRESOURCE map{};
@@ -36,7 +40,7 @@ static int testOffscreen(ID3D11Device* device,ID3D11DeviceContext* ctx){
     for(bool aa:{false,true}){
         UINT w=aa?W:1476,h=aa?H:830;
         auto apply=[&](ID3D11Texture2D* depth){
-            return applyOffscreenV1(aa?nullptr:&f,&s,path,z.Get(),motion.Get(),back.Get(),color.Get(),depth,w,h,1,aa?106:105,0,&probe);
+            return applyOffscreenV1(aa?nullptr:&f,&s,path,z.Get(),motion.Get(),back.Get(),color.Get(),depth,w,h,1,aa?106:105,strength,&probe);
         };
         ctx->ClearRenderTargetView(cv.Get(),aa?red:green);
         f.output=back.Get();f.depth=z.Get();f.motion=motion.Get();f.w=w;f.h=h;
@@ -59,17 +63,30 @@ static int testOffscreen(ID3D11Device* device,ID3D11DeviceContext* ctx){
         auto start=GetTickCount64();
         for(;;){
             if(!aa){f.output=back.Get();f.depth=z.Get();f.motion=motion.Get();}
-            int rc=apply(ui.Get());if(!rc)break;
+            // At 100% the game binds the scene depth for its UI.
+            int rc=apply(aa?z.Get():ui.Get());if(!rc)break;
             if(rc<0||rc>2||GetTickCount64()-start>20000){printf("#8 rc=%d %s\n",rc,probe.reason?probe.reason:"");return 157;}
             Sleep(5);
         }
         if(!aa&&apply(ui.Get())!=5)return 158;
         auto value=pixel(color.Get());
-        if((value&255)<150||((value>>8)&255)>80||pixel(back.Get())!=0xff00ff00||s->prevW!=w||s->prevH!=h)return 159;
-        printf("PASS #8 offscreen %ux%u UI bind guards, XeSS pixel=%08x, swap unchanged\n",w,h,value);
+        if(bgr)value=(value&0xff00ff00)|(value&255)<<16|((value>>16)&255);
+        if((value&255)<150||((value>>16)&255)>90||((value>>8)&255)>80||pixel(back.Get())!=0xff00ff00||s->prevW!=w||s->prevH!=h)return 159;
+        printf("PASS #8 offscreen %ux%u format %u/%u CAS %.1f UI bind guards, XeSS pixel=%08x, swap unchanged\n",w,h,texture,view,strength,value);
         closeXe(s);s=nullptr;Sleep(150);
     }
     ctx->ClearState();return 0;
+}
+// The game's offscreen UI target is BGRA8, unlike its RGBA8 swap chain.
+static int testOffscreenFormats(ID3D11Device* device,ID3D11DeviceContext* ctx){
+    struct {DXGI_FORMAT texture,view;} formats[]={
+        {DXGI_FORMAT_R8G8B8A8_TYPELESS,DXGI_FORMAT_R8G8B8A8_UNORM},
+        {DXGI_FORMAT_B8G8R8A8_TYPELESS,DXGI_FORMAT_B8G8R8A8_UNORM},
+        {DXGI_FORMAT_B8G8R8A8_UNORM,DXGI_FORMAT_B8G8R8A8_UNORM},
+        {DXGI_FORMAT_B8G8R8X8_UNORM,DXGI_FORMAT_B8G8R8X8_UNORM}};
+    for(auto [texture,view]:formats)for(float strength:{0.f,.5f})
+        if(int rc=testOffscreen(device,ctx,texture,view,strength))return rc;
+    return 0;
 }
 
 // #4: replay the initial portrait report and both scaled landscape reports.
@@ -333,7 +350,7 @@ static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT 
                 D3D11_BOX single{0,0,0,1,1,1};UINT encoded=0xff4281ad;
                 ctx->UpdateSubresource(tex.Get(),0,&single,&encoded,4,0);
                 ctx->CSSetShaderResources(0,1,view.GetAddressOf());
-                if(take(w,h)!=1||frame->format!=easuFormat(pair.second)||!inputFormat(frame->format))return 111;
+                if(take(w,h)!=1||frame->format!=easuFormat(pair.second)||!allowed(frame->format))return 111;
                 auto staging=sample;staging.Format=frame->format;
                 HR(device->CreateTexture2D(&staging,nullptr,&stage));
                 ctx->CopySubresourceRegion(stage.Get(),0,0,0,0,frame->image.Get(),0,&single);
