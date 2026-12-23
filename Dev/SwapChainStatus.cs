@@ -6,8 +6,6 @@ namespace FramePerfect;
 // No cached COM pointers across resizes. Mode transitions run on Framework.Update.
 internal static unsafe class SwapChainStatus
 {
-    [System.Runtime.InteropServices.DllImport("user32.dll",ExactSpelling=true)]
-    private static extern int EnumDisplaySettingsW(char* name,int mode,byte* dm);
     internal static bool? Exclusive(out uint width,out uint height){
         width=height=0;
         var dev=Device.Instance();
@@ -22,18 +20,17 @@ internal static unsafe class SwapChainStatus
     internal static int Hz()
     {
         var dev=Device.Instance();
-        if(dev==null || dev->SwapChain==null)return 0;
+        if(dev==null)return 0;
+        int hz=DisplayProbe.WindowHz((nint)dev->hWnd);
+        if(hz>0)return hz;
+        if(dev->SwapChain==null)return 0;
         var sc=(IDXGISwapChain*)dev->SwapChain->DXGISwapChain;
         IDXGIOutput* output=null;
         if(sc==null || sc->GetContainingOutput(&output)<0 || output==null)return 0;
         try
         {
             DXGI_OUTPUT_DESC desc;
-            if(output->GetDesc(&desc)<0)return 0;
-            byte* dm=stackalloc byte[220];
-            new Span<byte>(dm,220).Clear();
-            *(ushort*)(dm+68)=220;
-            return EnumDisplaySettingsW((char*)&desc.DeviceName,-1,dm)!=0? *(int*)(dm+184):0;
+            return output->GetDesc(&desc)>=0?DisplayProbe.DisplayHz((char*)&desc.DeviceName):0;
         }
         finally {output->Release();}
     }
