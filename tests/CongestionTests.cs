@@ -331,6 +331,10 @@ internal static class CongestionTests
         if(lights.LightLevel!=2)throw new Exception("single missing memory sample");
         for(int i=0;i<16;i++)Light(0,0);
         if(lights.LightLevel!=0)throw new Exception("permanent limit after lost adapter");
+        Light(6150,6500);
+        if(lights.LightLevel!=0)throw new Exception("non-streamline light guard tripped early at 94.6%");
+        lights.ObserveLighting(time+=1000,6150UL<<20,6500UL<<20,streamline:true);
+        if(lights.LightLevel!=2||lights.Blocked||lights.Level!=0)throw new Exception("streamline light guard did not preempt 0x27");
         Console.WriteLine("PASS: lighting VRAM guard without generation, hysteresis and lost adapter");
         var b=new VideoBudget();
         long now=100000;

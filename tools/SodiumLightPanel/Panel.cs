@@ -12,6 +12,55 @@ public sealed partial class Plugin
     internal static string HostIni => ExternalReShade ? "ReShade.ini" : "SodiumLight.ini";
     private volatile bool userOnly;
     private bool previousGpose,previousCutscene,previousHidden;
+    private static readonly object selfTestGate = new();
+    private static GameSelfTest? cachedSelfTest;
+    private int mapFamiliesWarmStarted;
+    public static void PrewarmPanel(IDalamudPluginInterface pi, Dalamud.Plugin.Services.ISigScanner scanner)
+    {
+        Zh.Warm();
+        bool allowUnverified = true;
+        try
+        {
+            var profile = ReadProfile(Path.Combine(pi.GetPluginConfigDirectory(), "Lightwarden"),
+                Directory.GetParent(pi.GetPluginConfigDirectory())!.FullName);
+            if (profile != null) allowUnverified = profile.SelfTestUnverified;
+        }
+        catch { }
+        GetOrRunSelfTest(scanner, allowUnverified);
+    }
+    private static GameSelfTest GetOrRunSelfTest(Dalamud.Plugin.Services.ISigScanner scanner, bool allowUnverified)
+    {
+        var cached = Volatile.Read(ref cachedSelfTest);
+        if (cached != null && cached.AllowUnverified == allowUnverified && cached.Error.Length == 0) return cached;
+        var result = GameSelfTest.FromGame(scanner, allowUnverified);
+        if (result.Error.Length == 0)
+        {
+            lock (selfTestGate)
+            {
+                cachedSelfTest = result;
+            }
+        }
+        return result;
+    }
+    private void StartMapFamiliesWarmup()
+    {
+        if (Interlocked.CompareExchange(ref mapFamiliesWarmStarted, 1, 0) != 0) return;
+        _ = Task.Run(() =>
+        {
+            lock (zoneLock)
+            {
+                if (mapFamilies == null && !mapFamiliesBroken)
+                {
+                    try { LoadMapFamilies(); }
+                    catch (Exception ex)
+                    {
+                        mapFamiliesBroken = true;
+                        Log.Warning($"Lightwarden: couldn't read which zones share a map ({ex.Message}): each zone keeps its own light edits.");
+                    }
+                }
+            }
+        });
+    }
     public static IDisposable CreatePanel(IDalamudPluginInterface pi, Action request, out Action<bool> draw, out Func<bool> enabled,
         Func<(float Ms,int Load)> sample, bool shared, out Action<bool> setUserOnly, Action<string> report, Func<(int Load,int Memory)> relief)
     {
@@ -100,6 +149,7 @@ public sealed partial class Plugin
 internal static class Zh
 {
     private static readonly Dictionary<string,string> words=Load();
+    internal static void Warm(){ _ = words.Count; }
     private static Dictionary<string,string> Load()
     {
         var result=new Dictionary<string,string>(StringComparer.Ordinal);

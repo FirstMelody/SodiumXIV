@@ -65,6 +65,7 @@ disable_at={
 rules={k:f'Limit(config.{k},{",".join(map(str,v))})' for k,v in caps.items()}
 rules.update({k:f'Below(config.{k},{v})' for k,v in disable_at.items()})
 rules.update(ShadowMapSun='Shadow(config.ShadowMapSun)',ShadowMapLamps='Shadow(config.ShadowMapLamps)',
+             ShadowMapScenery='SceneryShadow(config.ShadowMapScenery)',
              CharaBudget='Characters(config.CharaBudget)',CharaBudgetThick='Characters(config.CharaBudgetThick)',
              SoftShadowQuality='ShadowSamples(config.SoftShadowQuality)',GiEffectsHalfRate='HalfRate(config.GiEffectsHalfRate)')
 matched=set()
@@ -145,7 +146,76 @@ for p in src.glob('*.cs'):
         s=s.replace(pose+'\n        '+reading,reading+'\n        ask = ask with { Lamps = sodiumBudget.PoseLamps(ask.Lamps, config.ShadowMapGposeLamps, vram ? vr.BudgetMb : 0, vram ? vr.UsageMb : 0) };')
         if pose in s: raise RuntimeError('GPose shadow cap not installed')
         s=s.replace(fit,'ask, config.ShadowMapFit || sodiumBudget.InPose || sodiumBudget.MemoryLimited, vram ? vr.BudgetMb')
+        shadow_call='shadowMaps.Set((!userOnly && config.Enabled) && config.ShadowMaps,'
+        if s.count(shadow_call)!=1: raise RuntimeError('Lightwarden shadowMaps.Set anchor changed')
+        s=s.replace(shadow_call,'shadowMaps.Set((!userOnly && config.Enabled) && config.ShadowMaps && !sodiumBudget.MemorySevere,')
         s=s.replace(update,'try { UpdateShadowMaps(); ReportShadows(Environment.TickCount64); }')
+        selftest_call='try { selfTest = GameSelfTest.FromGame(Scanner, config.SelfTestUnverified); }'
+        if s.count(selftest_call)!=1: raise RuntimeError('Lightwarden selfTest anchor changed')
+        s=s.replace(selftest_call,'try { selfTest = GetOrRunSelfTest(Scanner, config.SelfTestUnverified); }')
+        loaded_anchor='        loaded = true;\n        window = new BridgeWindow(this);'
+        if s.count(loaded_anchor)!=1: raise RuntimeError('Lightwarden loaded anchor changed')
+        s=s.replace(loaded_anchor,'        loaded = true;\n        StartMapFamiliesWarmup();\n        window = new BridgeWindow(this);')
+        sky_old='''        if (!Overcast.ZoneOn(zone, OvercastZoneUse(zone)))
+            lock (zoneLock)
+            {
+                if (!mapFamiliesBroken)
+                    try
+                    {
+                        if (mapFamilies == null) LoadMapFamilies();
+                        if (zoneMapInfo.TryGetValue(zone, out var info) && info.Bg.Length > 0 && mapFamilies!.TryGetValue(info.Bg, out var family))
+                            s = MapZone.SkyZone(zone, family, z => Overcast.ZoneOn(z, zoneMapInfo.TryGetValue(z, out var i) ? i.Use : uint.MaxValue));
+                    }
+                    catch (Exception ex)
+                    {
+                        mapFamiliesBroken = true;
+                        Log.Warning($"Lightwarden: couldn't read which zones share a map ({ex.Message}): each zone keeps its own light edits.");
+                    }
+            }'''
+        sky_new='''        if (!Overcast.ZoneOn(zone, OvercastZoneUse(zone)))
+        {
+            if (Volatile.Read(ref mapFamilies) == null && !mapFamiliesBroken) { StartMapFamiliesWarmup(); return zone; }
+            lock (zoneLock)
+            {
+                if (!mapFamiliesBroken)
+                    try
+                    {
+                        if (mapFamilies == null) LoadMapFamilies();
+                        if (zoneMapInfo.TryGetValue(zone, out var info) && info.Bg.Length > 0 && mapFamilies!.TryGetValue(info.Bg, out var family))
+                            s = MapZone.SkyZone(zone, family, z => Overcast.ZoneOn(z, zoneMapInfo.TryGetValue(z, out var i) ? i.Use : uint.MaxValue));
+                    }
+                    catch (Exception ex)
+                    {
+                        mapFamiliesBroken = true;
+                        Log.Warning($"Lightwarden: couldn't read which zones share a map ({ex.Message}): each zone keeps its own light edits.");
+                    }
+            }
+        }'''
+        if s.count(sky_old)!=1: raise RuntimeError('Lightwarden SkyZoneFor anchor changed')
+        s=s.replace(sky_old,sky_new)
+        settings_zone_old='''        try
+        {
+            if (mapFamilies == null) LoadMapFamilies();
+            if (!zoneMapInfo.TryGetValue(territory, out var info) || info.Bg.Length == 0 || !mapFamilies!.TryGetValue(info.Bg, out var family)
+                || family.Length <= 1) return territory;
+            var counts = ZoneEditCounts(family);
+            return SceneLights.PickSettingsZone(territory, family, t => zoneMapInfo.TryGetValue(t, out var i) ? i.Use : uint.MaxValue,
+                                                t => counts.TryGetValue(t, out var n) ? n : 0);
+        }'''
+        settings_zone_new='''        try
+        {
+            lock (zoneLock)
+            {
+                if (mapFamilies == null) LoadMapFamilies();
+                if (!zoneMapInfo.TryGetValue(territory, out var info) || info.Bg.Length == 0 || !mapFamilies!.TryGetValue(info.Bg, out var family)
+                    || family.Length <= 1) return territory;
+                var counts = ZoneEditCounts(family);
+                return SceneLights.PickSettingsZone(territory, family, t => zoneMapInfo.TryGetValue(t, out var i) ? i.Use : uint.MaxValue,
+                                                    t => counts.TryGetValue(t, out var n) ? n : 0);
+            }
+        }'''
+        if s.count(settings_zone_old)!=1: raise RuntimeError('Lightwarden SettingsZoneFor anchor changed')
+        s=s.replace(settings_zone_old,settings_zone_new)
         s=s.replace('profFlags: (config.GpuMeter ?', 'profFlags: ((config.GpuMeter || PanelTiming) ?')
         s=s.replace('PluginInterface.GetPluginConfig() as Configuration ?? MigrateFromDofBridge()','PanelRead()')
         s=s.replace('PluginInterface.SavePluginConfig(', 'PanelSave(')
@@ -185,6 +255,85 @@ for p in src.glob('*.cs'):
         s=re.sub(r'^        (?:var desc = p\.PresetFind|if \(desc\.Length > 0\) \{ ImGui\.PushTextWrapPos).*\n','',s,flags=re.M)
         s=s.replace('PluginInterface.GetPluginConfigDirectory()', 'PanelDirectory')
         s=s.replace('"Loaded: none."','"未载入预设"').replace('"Loaded: "', '"当前预设 · "')
+    if p.name=='Stack.cs':
+        stack_edits={
+            '    private Hook<SetMatricesDelegate>? hook;\n    private bool hookTried;':
+                '    private RestoringHook<SetMatricesDelegate>? hook;\n    private bool hookTried, hookEnabled;',
+            '    public bool HookReady => hook != null && hookError.Length == 0 && !disposed;':
+                '    public bool HookReady => hook != null && hookEnabled && hookError.Length == 0 && !disposed;',
+            '        this.selfTest = selfTest;\n    }':
+                '        this.selfTest = selfTest;\n        PrepareHook();\n    }',
+            '''    private void EnsureHook()
+    {
+        if (hookTried || disposed) return;
+        hookTried = true;
+        try
+        {
+            if (!selfTest.Ok(GameFeature.Stack)) throw new InvalidOperationException(selfTest.WhyOff(GameFeature.Stack));
+            var address = selfTest.Live("camera.set_matrices");
+            if (address == 0) throw new InvalidOperationException("the render camera's SetMatrices wasn't found");
+            hook = interop.HookFromAddress<SetMatricesDelegate>(address, Detour);
+            hook.Enable();
+            HookStatus = $"ready (the render camera's SetMatrices at RVA 0x{selfTest.Rva("camera.set_matrices"):X})";
+        }
+        catch (Exception ex)
+        {
+            hook?.Dispose();
+            hook = null;
+            HookStatus = "not found: " + ex.Message;
+        }
+    }''':'''    private void PrepareHook()
+    {
+        if (disposed || !selfTest.Ok(GameFeature.Stack)) return;
+        var address = selfTest.Live("camera.set_matrices");
+        if (address == 0) return;
+        try
+        {
+            hook = new RestoringHook<SetMatricesDelegate>(address, Detour);
+        }
+        catch (Exception ex)
+        {
+            hook?.Dispose();
+            hook = null;
+            hookTried = true;
+            HookStatus = "not found: " + ex.Message;
+        }
+    }
+
+    private void EnsureHook()
+    {
+        if (hookEnabled || hookTried || disposed) return;
+        hookTried = true;
+        try
+        {
+            if (hook == null)
+            {
+                if (!selfTest.Ok(GameFeature.Stack)) throw new InvalidOperationException(selfTest.WhyOff(GameFeature.Stack));
+                var address = selfTest.Live("camera.set_matrices");
+                if (address == 0) throw new InvalidOperationException("the render camera's SetMatrices wasn't found");
+                hook = new RestoringHook<SetMatricesDelegate>(address, Detour);
+            }
+            hook.Enable();
+            hookEnabled = true;
+            HookStatus = $"ready via SafetyHook (the render camera's SetMatrices at RVA 0x{selfTest.Rva("camera.set_matrices"):X})";
+        }
+        catch (Exception ex)
+        {
+            hook?.Dispose();
+            hook = null;
+            HookStatus = "not found: " + ex.Message;
+        }
+    }''',
+            '        var h = hook;':
+                '        using var call = hook!.Enter();',
+            '        h!.OriginalDisposeSafe(cam, view);':
+                '        call.Original(cam, view);',
+            '        try { hook?.Disable(); } catch { }\n        try { hook?.Dispose(); } catch { }':
+                '        try { hook?.Dispose(); }\n        catch (Exception ex) { Plugin.Log.Error(ex, "Lightwarden: stack: unhook failed."); }',
+        }
+        for old,new in stack_edits.items():
+            if s.count(old)!=1:raise RuntimeError(f'Stack.cs: expected one {old!r}')
+            s=s.replace(old,new)
     if p.name=='Showcase.cs':
         s=s.replace('internal bool LwOn => config.Enabled', 'internal bool LwOn => !userOnly && config.Enabled')
         s=s.replace('ImGui.TextWrapped(GameOwnStatusText(p, c));','if (showing) ImGui.TextUnformatted(ExternalReShade ? "LW 已暂停" : "游戏原画");')

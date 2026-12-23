@@ -21,6 +21,7 @@ public sealed partial class Plugin
     private bool panelDrawn,panelVisible;
     private string panelFailure="";
     private Assembly? panelAssembly;
+    private Task<Assembly>? panelPrepare;
     private long lastLightSequence;
     private volatile string lightBudget="";
     private void ReportLightBudget(string status){
@@ -65,6 +66,7 @@ public sealed partial class Plugin
         tickPanelPreset=null;
         fullPanel=null;
         panelVisible=false;
+        if(panelPrepare is {IsCompleted:true})panelPrepare=null;
         try{
             if(master==null)return;
             if(keepControl){UpdateMaster();return;}
@@ -86,6 +88,19 @@ public sealed partial class Plugin
     private bool SharedHost=>lwStatus is {Mode:LightwardenSetup.Host.ReShade,Live:{External.Length:>0,Multiple:false,Limited:false}};
     private bool FullPanelAvailable=>HavePanel&&(lwStatus is {Mode:LightwardenSetup.Host.SodiumLight,Live.Route:1}
         ||(SharedHost&&!legacyControls));
+    private Assembly PrepareLightingPanel(){
+        var host=typeof(Plugin).Assembly;
+        var assembly=panelAssembly;
+        if(assembly==null){
+            using var stream=host.GetManifestResourceStream(PanelResource)!;
+            assembly=AssemblyLoadContext.GetLoadContext(host)!.LoadFromStream(stream);
+        }
+        if(shuttingDown==0){
+            var prewarm=assembly.GetType("Lightwarden.Plugin",true)!.GetMethod("PrewarmPanel",BindingFlags.Static|BindingFlags.Public);
+            prewarm?.Invoke(null,[pi,SigScanner]);
+        }
+        return assembly;
+    }
     private void AttachLightingPanel(bool preparePreset=false){
         if(fullPanel!=null||panelFailure!=""||lwLoaded||!FullPanelAvailable)return;
         try{
@@ -104,10 +119,21 @@ public sealed partial class Plugin
                 UpdateMaster();
             }
             if(!LightEnabled&&!preparePreset)return;
-            var host=typeof(Plugin).Assembly;
             if(panelAssembly==null){
-                using var stream=host.GetManifestResourceStream(PanelResource)!;
-                panelAssembly=AssemblyLoadContext.GetLoadContext(host)!.LoadFromStream(stream);
+                if(preparePreset){
+                    var task=panelPrepare;
+                    panelPrepare=null;
+                    panelAssembly=task!=null?task.GetAwaiter().GetResult():PrepareLightingPanel();
+                }else{
+                    if(panelPrepare==null){
+                        panelPrepare=Task.Run(PrepareLightingPanel);
+                        return;
+                    }
+                    if(!panelPrepare.IsCompleted)return;
+                    var task=panelPrepare;
+                    panelPrepare=null;
+                    panelAssembly=task.GetAwaiter().GetResult();
+                }
             }
             var create=panelAssembly.GetType("Lightwarden.Plugin",true)!.GetMethod("CreatePanel",BindingFlags.Static|BindingFlags.Public)!;
             object?[] args=[pi,(Action)OpenLighting,null,null,(Func<(float,int)>)LightPerformanceSample,shared,null,
