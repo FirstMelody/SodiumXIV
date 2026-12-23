@@ -11,17 +11,17 @@ void Tick(int count,bool active=true){
     for(int i=0;i<count;i++)budget.Update(now+=500,active,false,readTiming);
 }
 void Check(bool ok,string name){if(!ok)throw new Exception(name);}
-Check(budget.Shadow(4096)==4096&&budget.Characters(0)==0&&!budget.HalfRate(false),"native pass through");
+Check(budget.Shadow(4096)==4096&&budget.SceneryShadow(8192)==8192&&budget.Characters(0)==0&&!budget.HalfRate(false),"native pass through");
 budget.Protect(2,false);
 Check(budget.Level==0,"native opt-out");
 budget.Protect(1,true);
-Check(budget.Level==2&&budget.Shadow(4096)==4096&&budget.Characters(0)==5,"native relief without shadow reallocations");
+Check(budget.Level==2&&budget.Shadow(4096)==4096&&budget.SceneryShadow(8192)==8192&&budget.Characters(0)==5,"native relief without shadow reallocations");
 budget.Protect(2,true);
 Check(budget.Level==4&&budget.Mode==LightBudget.Original,"sustained relief");
 budget.Protect(0,true);
 Check(budget.Level==0,"restore native quality");
 budget.Configure(LightBudget.Balanced,50,now);
-Check(budget.Shadow(4096)==2048&&budget.Characters(0)==6&&budget.Characters(2)==2&&
+Check(budget.Shadow(4096)==2048&&budget.SceneryShadow(8192)==4096&&budget.Characters(0)==6&&budget.Characters(2)==2&&
     budget.ShadowSamples(4)==4&&budget.ShadowSamples(3)==2&&budget.HalfRate(false),"quality ceilings");
 budget.Configure(LightBudget.Fast,50,now);
 Check(budget.Level==3&&budget.Characters(12)==3&&!budget.Below(true,2),"fast");
@@ -89,14 +89,17 @@ Check(budget.PoseLamps(4096,true,0,0)==2048,"missing memory reading");
 Console.WriteLine("PASS GPose adaptive quality, shadow limits and memory fallback");
 budget.Scene("Gameplay",now);
 budget.Protect(2,false,2);
-Check(budget.Level==0&&!budget.MemoryLimited,"native memory opt-out");
+Check(budget.Level==0&&!budget.MemoryLimited&&!budget.MemorySevere,"native memory opt-out");
 budget.Protect(0,true,1);
-Check(budget.Level==2&&budget.Shadow(4096)==2048&&budget.MemoryLimited,"early memory guard");
+Check(budget.Level==2&&budget.Shadow(4096)==2048&&budget.SceneryShadow(8192)==4096&&budget.MemoryLimited&&!budget.MemorySevere,"early memory guard");
 budget.Protect(0,true,2);
-Check(budget.Level==4&&!budget.Below(true,4)&&budget.Characters(12)==2,"severe memory guard");
+Check(budget.Level==4&&budget.MemorySevere&&!budget.Below(true,4)&&budget.Characters(12)==2,"severe memory guard");
 budget.Protect(1,true,0);
-Check(budget.Level==2&&budget.Shadow(4096)==4096&&!budget.MemoryLimited,"independent GPU relief");
+Check(budget.Level==2&&budget.Shadow(4096)==4096&&budget.SceneryShadow(8192)==8192&&!budget.MemoryLimited&&!budget.MemorySevere,"independent GPU relief");
+budget.Protect(0,true,2);
+Check(budget.MemorySevere,"severe memory set before configure");
 budget.Configure(LightBudget.Adaptive,50,now);
+Check(!budget.MemorySevere&&!budget.MemoryLimited,"configure clears memory guard");
 ms=190;gpu=98;Tick(9);
 Check(budget.Sampling&&budget.Level==2,"long GPU frames must count");
 ms=650;Tick(1);
@@ -114,6 +117,13 @@ if(args.Length==3)HookCheck.Run(assembly,lib,args[2]);
 var panel=assembly.GetType("Lightwarden.Plugin",true)!;
 var create=panel.GetMethod("CreatePanel")!.GetParameters();
 Check(create.Length==9&&create[7].ParameterType==typeof(Action<string>)&&create[8].ParameterType==typeof(Func<(int,int)>),"embedded performance reporting contract");
+var prewarm=panel.GetMethod("PrewarmPanel",BindingFlags.Public|BindingFlags.Static);
+Check(prewarm!=null&&prewarm.GetParameters().Length==2&&
+      prewarm.GetParameters()[0].ParameterType.Name=="IDalamudPluginInterface"&&
+      prewarm.GetParameters()[1].ParameterType.Name=="ISigScanner","embedded prewarm contract");
+var lensStack=assembly.GetType("Lightwarden.LensStack",true)!;
+var lensHook=lensStack.GetField("hook",BindingFlags.Instance|BindingFlags.NonPublic)!;
+Check(lensHook.FieldType.IsGenericType&&lensHook.FieldType.GetGenericTypeDefinition().Name=="RestoringHook`1","LensStack must use RestoringHook");
 Check(panel.GetMethod("CaptureGraphicsPreset",Type.EmptyTypes)?.ReturnType==typeof(string)&&
       panel.GetMethod("LoadGraphicsPreset",[typeof(string),typeof(bool)])?.ReturnType==typeof(void)&&
       panel.GetMethod("TickGraphicsPreset",[typeof(bool)])?.ReturnType==typeof(void),"graphics preset integration contract");

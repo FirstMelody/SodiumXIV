@@ -482,6 +482,15 @@ class Program
             }
             int before=dtrRemovals;
             TestDtr(plugin,history.GetValue(0)!);
+            var debounce=type.Assembly.GetType("FramePerfect.FramePacing",true)!.GetMethod("DebounceBackground",BindingFlags.Static|BindingFlags.NonPublic)!;
+            object?[] a1=[true,1000L,0L];
+            if((bool)debounce.Invoke(null,a1)!||(long)a1[2]! != 1000L)throw new Exception("DebounceBackground initial tick");
+            object?[] a2=[true,1399L,a1[2]];
+            if((bool)debounce.Invoke(null,a2)!)throw new Exception("DebounceBackground tripped before 400ms");
+            object?[] a3=[true,1400L,a2[2]];
+            if(!(bool)debounce.Invoke(null,a3)!)throw new Exception("DebounceBackground did not trip at 400ms");
+            object?[] a4=[false,1500L,a3[2]];
+            if((bool)debounce.Invoke(null,a4)!||(long)a4[2]! != 0L)throw new Exception("DebounceBackground did not reset");
             plugin.Dispose();
             plugin.Dispose();
             if(dtrRemovals!=before+1)throw new Exception("DTR entry was leaked or removed twice");

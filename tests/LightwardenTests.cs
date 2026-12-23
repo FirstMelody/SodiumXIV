@@ -181,6 +181,20 @@ internal static class LightwardenTests
     internal static void Run(){
         UpgradeRollback();
         Controls();
+        if(LightProbe.PollIntervalMs(false,false)!=2500||LightProbe.PollIntervalMs(true,false)!=2500||
+           LightProbe.PollIntervalMs(false,true)!=2500||LightProbe.PollIntervalMs(true,true)!=10000)
+            throw new Exception("LightProbe poll intervals");
+        if(OperatingSystem.IsWindows()){
+            using var self=System.Diagnostics.Process.GetCurrentProcess();
+            var exe=Path.GetFileName(Environment.ProcessPath!);
+            if(!LightProbe.IsSingleProcess(exe,self.Id)||LightProbe.IsSingleProcess(exe,self.Id+1)||
+               LightProbe.IsSingleProcess("nonexistent_sodium_probe.exe",self.Id))
+                throw new Exception("LightProbe single-process check");
+            if(LightProbe.IsOwnVisibleWindow(0,self.Id))throw new Exception("LightProbe zero hwnd");
+            var host=LightwardenHost.Capture();
+            if(host.Route<-2)throw new Exception("LightwardenHost capture route");
+        }
+        Console.WriteLine("PASS LightProbe single-process, poll interval and LightwardenHost capture");
         var ready=new LightwardenSetup.Status(14,true,true,"","",LightwardenSetup.Host.ReShade,new(),false);
         var waiting=ready with { Configured=false };
         if(!waiting.Guidance(true,true).Contains("完整退出游戏")||

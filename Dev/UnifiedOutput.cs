@@ -101,6 +101,8 @@ internal sealed unsafe partial class FrameGeneration
                         pendingMode=null;
                         pendingTrial=false;
                     }
+                    CancelMemoryResume();
+                    flipBlocked=true;
                     DlssError=data[1]==0x27&&data[0] is 2 or 4
                         ?"显存不足，Streamline 未能安全释放，请重启游戏"
                         :$"Streamline 释放失败（阶段 {data[0]}，0x{data[1]:X}），已取消重新启用，请重启游戏";
@@ -353,6 +355,10 @@ internal sealed unsafe partial class FrameGeneration
         DlssError="";checkingMode=mode;
         bool xefg=mode==OutputMode.CudaFlip;
         bool compatible=checkingCompat=WantsCompat(mode);
+        if(HostRetirementFailure() is string fault){
+            dlssCheck=Task.FromException<string>(new IOException(fault));
+            return;
+        }
         var installer=Installer(xefg);
         var folder=installer.DirectoryFor(compatible);
         bool switching=DlssActive&&sessionCompat!=compatible;

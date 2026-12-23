@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../tools/LightwardenSetup/ReShadeAddons.cs" />
@@ -13,7 +14,7 @@
     <Compile Include="../Dev/PoseDlss.cs" />
     <Compile Include="../Dev/XeScale.cs" />
     <Compile Remove="AcrylicNameplates/**/*.cs;CleanWindow/**/*.cs;ImGui/**/*.cs;Lifecycle/**/*.cs;LightPanel/**/*.cs" />
-    <Compile Include="../tools/LightwardenSetup/LightInventory.cs;../tools/LightwardenSetup/ReShadeSettings.cs;../Dev/LightLink.cs;../Dev/LightLook.cs;../Dev/LightwardenHost.cs;../Dev/LightwardenSetup.cs;../Dev/LightManagement.cs;../Dev/LightwardenConfig.cs;../Dev/NrResolution.cs;../Dev/NrPreset.cs;../Dev/NrIdentity.cs;../Dev/NrCreateRecovery.cs;../Dev/OutputPacing.cs;../Dev/HudProbe.cs;../Dev/FrameBoundary.cs;../Dev/PresentHistory.cs;../Dev/CallbackLifetime.cs;../Dev/Teardown.cs;../Dev/DiagnosticArchive.cs;../Dev/ModuleInventory.cs;../FileLog.cs" />
+    <Compile Include="../tools/LightwardenSetup/LightInventory.cs;../tools/LightwardenSetup/ReShadeSettings.cs;../Dev/DisplayProbe.cs;../Dev/LightLink.cs;../Dev/LightLook.cs;../Dev/LightProbe.cs;../Dev/LightwardenHost.cs;../Dev/LightwardenSetup.cs;../Dev/LightManagement.cs;../Dev/LightwardenConfig.cs;../Dev/NrResolution.cs;../Dev/NrPreset.cs;../Dev/NrIdentity.cs;../Dev/NrCreateRecovery.cs;../Dev/OutputPacing.cs;../Dev/HudProbe.cs;../Dev/FrameBoundary.cs;../Dev/PresentHistory.cs;../Dev/CallbackLifetime.cs;../Dev/Teardown.cs;../Dev/DiagnosticArchive.cs;../Dev/ModuleInventory.cs;../FileLog.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(WithSodiumLight)' == 'true'">
     <EmbeddedResource Include="../Dev/obj/SodiumLight/SodiumLight.zip" LogicalName="SodiumLight.zip" />

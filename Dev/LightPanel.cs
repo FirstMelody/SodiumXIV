@@ -58,13 +58,10 @@ public sealed partial class Plugin
         lightMessage=message;
     }
 
-    private static (bool Single,bool Valid,long Window) ProbeLighting(string? expected){
-        using var self=Process.GetCurrentProcess();
-        var games=Process.GetProcessesByName("ffxiv_dx11");
-        try{
-            if(games.Length!=1||games[0].Id!=self.Id)return (false,false,0);
-        }finally{foreach(var p in games)p.Dispose();}
-        var window=self.MainWindowHandle;
+    private static (bool Single,bool Valid,long Window) ProbeLighting(string? expected,long currentWindow){
+        int selfId=Environment.ProcessId;
+        if(!LightProbe.IsSingleProcess("ffxiv_dx11.exe",selfId))return (false,false,0);
+        var window=LightProbe.ResolveWindow(currentWindow,selfId);
         if(expected!=null){
             var path=Path.Combine(AppContextGameDir(),"Lightwarden.addon64");
             using var file=File.OpenRead(path);
@@ -110,8 +107,11 @@ public sealed partial class Plugin
                     lightChanged=true;lightStatusAt=0;
                 }
             }
+            if(panelPrepare is {IsCompleted:true}&&fullPanel==null&&panelFailure==""&&LightEnabled&&FullPanelAvailable)
+                AttachLightingPanel();
             if(now>=lightPoll){
-                lightPoll=now+2500;
+                bool connected=lightWindow!=0&&(master!=null||lightLink!=null);
+                lightPoll=now+LightProbe.PollIntervalMs(lightVerified,connected);
                 ReadLightwardenPlugin();
                 if(lwLoaded){StopLightLink("原版卫月插件已接管");return;}
                 lightUnloaded=NrModule("Lightwarden.addon64")==0||NrModule(LightwardenSetup.Controller)==0;
@@ -122,7 +122,8 @@ public sealed partial class Plugin
                 }
                 if(lightProbe==null&&panelFailure==""){
                     var verify=lightVerified?null:lwStatus.RendererHash;
-                    lightProbe=Task.Run(()=>ProbeLighting(verify));
+                    var hwnd=lightWindow;
+                    lightProbe=Task.Run(()=>ProbeLighting(verify,hwnd));
                 }
             }
             if(master!=null){UpdateMaster();return;}

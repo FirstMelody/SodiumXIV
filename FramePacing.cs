@@ -22,7 +22,11 @@ internal sealed partial class FramePacing : IDisposable
     private readonly Hook<PresentDelegate>? presentHook;
 
     // Reflex
+    private sealed record ReflexConfigResult(ReflexMode Requested, Reflex? Created, int Result, string? InitError);
     private Reflex? reflex;
+    private Task<ReflexConfigResult>? configureTask;
+    private long backgroundSince;
+    private const int BackgroundDowngradeDelayMs = 400;
 
     private volatile bool reflexLive;
     private ReflexMode? applied, attempted;
@@ -69,6 +73,12 @@ internal sealed partial class FramePacing : IDisposable
     internal static ReflexMode EffectiveMode(ReflexMode requested,bool reserved,bool background) =>
         reserved ? ReflexMode.Off : background&&requested==ReflexMode.Boost ? ReflexMode.On : requested;
 
+    internal static bool DebounceBackground(bool background,long now,ref long since){
+        if(!background){since=0;return false;}
+        if(since==0){since=now;return false;}
+        return now-since>=BackgroundDowngradeDelayMs;
+    }
+
     // XeLL must own latency control before this frame's sleep, including the first frame.
     public void FrameStart()
     {
@@ -76,14 +86,16 @@ internal sealed partial class FramePacing : IDisposable
         mainThreadId=Environment.CurrentManagedThreadId;
         if(!HookOk){Generation?.LimitOriginalFrame(config);return;}
         long now=Environment.TickCount64;
+        PollConfigure(now);
         var requested=Generation?.Rtx==true?config.Reflex:ReflexMode.Off;
-        var mode=EffectiveMode(requested,Generation?.ReserveLatency==true,
-            requested==ReflexMode.Boost&&!FrameGeneration.GameForeground());
+        bool background=requested==ReflexMode.Boost&&!FrameGeneration.GameForeground();
+        bool effectiveBackground=DebounceBackground(background,now,ref backgroundSince);
+        var mode=EffectiveMode(requested,Generation?.ReserveLatency==true,effectiveBackground);
         bool early=config.EarlyFrameWait&&(mode!=ReflexMode.Off||Generation?.WantsXeLL==true||Generation?.WantsStreamline==true||
             (config.AntiLag2&&Generation?.Radeon==true&&Generation.Combined)||
             config.LimitOriginal||config.LimitBackground||config.PreferGeneration);
         if(early&&!probed)ProbeLoop();
-        if(mode!=applied && (mode!=attempted || now>=nextProbe))
+        if(configureTask==null && mode!=applied && (mode!=attempted || now>=nextProbe))
             Configure(mode,now);
         if(boundary.Update(mainThreadId,early&&loopLive))
             WaitForFrame();
@@ -140,30 +152,70 @@ internal sealed partial class FramePacing : IDisposable
     private void Configure(ReflexMode mode,long now)
     {
         attempted=mode;
-        if(reflex==null && mode!=ReflexMode.Off){
+        var existing=reflex;
+        if(existing==null && mode==ReflexMode.Off){
+            reflexLive=false;
+            applied=ReflexMode.Off;
+            nextProbe=0;
+            nextReport=0;
+            LastSleepStatus=null;
+            ReflexLatency="";
+            ReflexState="关闭";
+            log.Info("Reflex Off, interval 0, result 0");
+            return;
+        }
+        nint device=0;
+        if(existing==null){
             var raw=Plugin.PluginInterface.UiBuilder.DeviceHandle;
-            if(raw==0 || Marshal.QueryInterface(raw,in IidD3D11Device,out var device)!=0){
+            if(raw==0 || Marshal.QueryInterface(raw,in IidD3D11Device,out device)!=0){
                 nextProbe=now+1000;
                 return;
             }
-            try{
-                reflex=Reflex.TryCreate(device,out var error);
-                if(reflex==null){
-                    ReflexState=error;
-                    nextProbe=long.MaxValue;
-                    return;
-                }
-            }finally{if(reflex==null)Marshal.Release(device);}
         }
-        int rc=reflex?.SetSleepMode(mode!=ReflexMode.Off,mode==ReflexMode.Boost,0)??0;
-        reflexLive=rc==0 && mode!=ReflexMode.Off;
-        applied=rc==0?mode:null;
+        reflexLive=false;
+        applied=null;
+        configureTask=Task.Run(()=>RunConfigure(existing,device,mode));
+    }
+
+    private static ReflexConfigResult RunConfigure(Reflex? existing,nint device,ReflexMode mode){
+        var target=existing;
+        bool ownDevice=existing==null&&device!=0;
+        try{
+            if(target==null){
+                target=Reflex.TryCreate(device,out var error);
+                if(target==null)return new(mode,null,0,error);
+                ownDevice=false;
+            }
+            int rc=target.SetSleepMode(mode!=ReflexMode.Off,mode==ReflexMode.Boost,0);
+            return new(mode,existing==null?target:null,rc,null);
+        }catch(Exception ex){
+            return new(mode,existing==null?target:null,-1,target==null?ex.Message:null);
+        }finally{
+            if(ownDevice)Marshal.Release(device);
+        }
+    }
+
+    private void PollConfigure(long now){
+        if(configureTask is not {IsCompleted:true} done)return;
+        configureTask=null;
+        var res=done.GetAwaiter().GetResult();
+        if(res.Created!=null)reflex=res.Created;
+        if(res.InitError!=null){
+            reflexLive=false;
+            applied=null;
+            ReflexState=res.InitError;
+            nextProbe=long.MaxValue;
+            return;
+        }
+        int rc=res.Result;
+        reflexLive=rc==0 && res.Requested!=ReflexMode.Off;
+        applied=rc==0?res.Requested:null;
         nextProbe=rc==0?0:now+3000;
         nextReport=0;
         LastSleepStatus=null;
         ReflexLatency="";
         ReflexState=rc!=0?$"设置失败 {rc}":reflexLive?"开启":"关闭";
-        log.Info($"Reflex {mode}, interval 0, result {rc}");
+        log.Info($"Reflex {res.Requested}, interval 0, result {rc}");
     }
 
     private void PresentDetour(nint swapChain)
@@ -237,6 +289,13 @@ internal sealed partial class FramePacing : IDisposable
         callbacks.Close(()=>{
             cleanup.Release(loopHook);
             cleanup.Release(presentHook);
+            if(configureTask is {} pending){
+                configureTask=null;
+                try{
+                    var res=pending.GetAwaiter().GetResult();
+                    if(res.Created!=null&&!ReferenceEquals(res.Created,reflex))cleanup.Release(res.Created);
+                }catch(Exception ex){log.Warn($"Reflex configure wait: {ex.Message}");}
+            }
             cleanup.Release(reflex);
         });
     }

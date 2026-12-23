@@ -238,15 +238,34 @@ internal sealed unsafe partial class FrameGeneration
 
     private OutputMode? deferredOutput;
     private bool resumeStartup;
+    private readonly DisplayProbe displayProbe=new();
     internal bool ExclusiveOutput {get;private set;}
     internal uint DisplayWidth {get;private set;}
     internal uint DisplayHeight {get;private set;}
     internal void CheckDisplay(Configuration config,bool trial){
         bool exclusive=trial;
-        if(!trial){
-            // The output size is known even before the first DLSS/XeSS frame.
-            exclusive=SwapChainStatus.Exclusive(out var width,out var height)??ExclusiveOutput;
-            if(width!=0&&height!=0){DisplayWidth=width;DisplayHeight=height;}
+        if(trial){
+            displayProbe.MarkTrial();
+        }else{
+            var dev=FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Device.Instance();
+            var chain=dev==null?null:dev->SwapChain;
+            nint source=chain==null?0:(nint)chain->DXGISwapChain;
+            uint devW=dev==null?0:dev->Width,devH=dev==null?0:dev->Height;
+            bool resizing=dev!=null&&dev->RequestResolutionChange!=0;
+            bool foreground=GameForeground();
+            bool activeOutput=Combined&&!Paused&&session!=0;
+            bool hasSize=DisplayWidth!=0&&DisplayHeight!=0;
+            long now=Environment.TickCount64;
+            if(displayProbe.ShouldProbe(now,source,devW,devH,resizing,foreground,activeOutput,ExclusiveOutput,hasSize)){
+                // The output size is known even before the first DLSS/XeSS frame.
+                var sampled=SwapChainStatus.Exclusive(out var width,out var height);
+                if(width!=0&&height!=0){DisplayWidth=width;DisplayHeight=height;}
+                exclusive=sampled??ExclusiveOutput;
+                displayProbe.Record(now,source,devW,devH,resizing,foreground,activeOutput,exclusive,
+                    sampled.HasValue,DisplayWidth!=0&&DisplayHeight!=0);
+            }else{
+                exclusive=ExclusiveOutput;
+            }
         }
         if(exclusive==ExclusiveOutput)return;
         bool startup=resumeStartup||(!autoFlipDone&&!Changing);

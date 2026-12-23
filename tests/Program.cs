@@ -249,6 +249,7 @@ for(int reload=0;reload<32;reload++){
 }
 Console.WriteLine("PASS NR creation recovery: 32 cycles");
 CongestionTests.Run();
+DisplayProbeTests.Run();
 DlssSrTests.Run();
 LightwardenTests.Run();
 NrInstallerTests.Run().GetAwaiter().GetResult();

@@ -90,7 +90,7 @@ internal sealed unsafe partial class FrameGeneration
         lastMemoryRead=now;
         memorySample=info.Budget>0?((int)(info.CurrentUsage>>20),(int)(info.Budget>>20)):(-1,-1);
         int previousLight=budget.LightLevel;
-        budget.ObserveLighting(now,info.CurrentUsage,info.Budget);
+        budget.ObserveLighting(now,info.CurrentUsage,info.Budget,DlssActive);
         if(lighting&&previousLight!=budget.LightLevel)
             log($"光照显存保护 · {previousLight} → {budget.LightLevel} · {info.CurrentUsage>>20}/{info.Budget>>20} MiB");
         if(idle)return;

@@ -32,7 +32,7 @@ internal sealed class VideoBudget
     internal int LightLevel {get;private set;}
     private int lightWarm,lightCool;
     private long lightSample;
-    internal void ObserveLighting(long now,ulong usage,ulong budget){
+    internal void ObserveLighting(long now,ulong usage,ulong budget,bool streamline=false){
         if(now-lightSample>2500)lightWarm=lightCool=0;
         if(budget==0||usage==0){
             lightWarm=lightCool=0;
@@ -41,8 +41,9 @@ internal sealed class VideoBudget
         }
         lightSample=now;
         double ratio=(double)usage/budget;
-        lightWarm=ratio>=.88&&budget-Math.Min(usage,budget)<=(1024UL<<20)?lightWarm+1:0;
-        if(ratio>=.97)LightLevel=2;
+        var free=budget-Math.Min(usage,budget);
+        lightWarm=ratio>=.88&&free<=(1024UL<<20)?lightWarm+1:0;
+        if(ratio>=.97||(streamline&&ratio>=.94&&free<=(450UL<<20)))LightLevel=2;
         else if(lightWarm>=2)LightLevel=Math.Max(LightLevel,1);
         // Freeing maps does not immediately prove that they will fit again.
         lightCool=LightLevel>0&&ratio<.80?lightCool+1:0;

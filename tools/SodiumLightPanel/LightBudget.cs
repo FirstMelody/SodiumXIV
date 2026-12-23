@@ -11,10 +11,12 @@ internal sealed class LightBudget
     private int baseLevel,relief;
     internal int Level=>Math.Max(baseLevel,relief);
     internal bool MemoryLimited {get;private set;}
+    internal bool MemorySevere {get;private set;}
     internal bool Relieved=>relief>baseLevel;
     internal void Protect(int pressure,bool allowNative,int memory=0){
         bool allowed=Mode!=Original||allowNative;
         MemoryLimited=allowed&&memory>0;
+        MemorySevere=allowed&&memory>=2;
         relief=allowed?Math.Max(pressure,memory) switch{1=>2,2=>4,_=>0}:0;
     }
     internal float FrameMs { get; private set; }
@@ -55,6 +57,7 @@ internal sealed class LightBudget
         baseLevel=Mode switch{Fast=>3,Original=>0,_=>1};
         relief=0;
         MemoryLimited=false;
+        MemorySevere=false;
         Array.Clear(retryAt);
         Reset(now);
     }
@@ -104,6 +107,7 @@ internal sealed class LightBudget
     // Only memory pressure may resize native maps. Transient GPU or queue
     // relief must not rebuild shadow textures.
     internal int Shadow(int v)=>baseLevel==0&&!MemoryLimited?v:Math.Min(v,2048);
+    internal int SceneryShadow(int v)=>baseLevel==0&&!MemoryLimited?v:Math.Min(v,4096);
     // Upstream orders 8 / 16 / 24 / 32 / 48 taps as 4 / 0 / 1 / 2 / 3.
     internal int ShadowSamples(int v)=>v==4||Level==4?4:Limit(v,2,2,1,0);
     internal int Characters(int v)=>Level==0?v:Math.Min(v<=0?int.MaxValue:v,Level switch{1=>6,2=>5,3=>3,_=>2});

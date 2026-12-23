@@ -51,17 +51,21 @@ internal sealed unsafe partial class FrameGeneration
         log($"Streamline · {status}");
     }
 
+    private string? HostRetirementFailure(){
+        if(DlssActive||hostBusy==null||nvTiming==null||module==0)return null;
+        ulong* state=stackalloc ulong[2];
+        nvTiming(0,state);
+        if(state[1]==0x27&&state[0] is 2 or 4)
+            return "显存不足，Streamline 未能安全释放，请重启游戏";
+        if(state[1]!=0)
+            return $"Streamline 上次释放失败（阶段 {state[0]}，0x{state[1]:X}），请重启游戏";
+        return null;
+    }
+
     private bool HostReady(){
         AttachHost();
         bool available=DlssActive||hostBusy()==0;
-        if(!DlssActive && nvTiming!=null){
-            ulong* state=stackalloc ulong[2];
-            nvTiming(0,state);
-            if(state[1]==0x27&&state[0] is 2 or 4)
-                throw new IOException("显存不足，Streamline 未能安全释放，请重启游戏");
-            if(state[1]!=0)
-                throw new IOException($"Streamline 上次释放失败（阶段 {state[0]}，0x{state[1]:X}），请重启游戏");
-        }
+        if(HostRetirementFailure() is string failure)throw new IOException(failure);
         if(available){hostWaitingSince=0;return true;}
         long now=Environment.TickCount64;
         if(hostWaitingSince==0){
