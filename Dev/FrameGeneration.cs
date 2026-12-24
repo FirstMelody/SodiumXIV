@@ -329,6 +329,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         targetCallbacks.Close(()=>cleanup.Release(targetHook));
         lock(gate){
             disposed=true;Enabled=Flip=false;CloseCombined();Stop();
+            cleanup.Release(guideMarkers);
             ReleaseBudgetAdapter();
             limitedBridge=null;
             cleanup.Run(()=>FinishFlipCheck(true));

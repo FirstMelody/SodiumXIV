@@ -92,6 +92,7 @@ static std::atomic<int> g_fsrUi{};
 #include "ShaderCache.h"
 #include "UiComposition.h"
 #include "PlateMotion.h"
+#include "WorldGuides.h"
 #include "HudResolve.h"
 #include "HiddenScene.h"
 #include "IntelFG.h"
@@ -330,6 +331,8 @@ struct Engine {
     bool gotScene{},isolated{},hasLayers{},sceneInMask{};
     layers::UiCompositor compositor;
     PlateMotion plates;
+    WorldGuides guides;
+    ComPtr<ID3D11ComputeShader> guideShader;
     ComPtr<ID3D11ComputeShader> plateShader;
     bool canSmoothPlates()const{
 #ifdef SODIUM_DLSSG
@@ -662,6 +665,7 @@ struct Engine {
                     STEP(5030,recordDepth(slot==2?historyQualityConvert:slot?workQualityConvert:qualityConvert,qualityGroups(W),qualityGroups(H)));
             }
             if(canSmoothPlates())plateShader=PlateMotion::compile(a.Get());
+            if(canSmoothPlates()&&!color.wide())guideShader=WorldGuides::compile(a.Get());
             return compositor.init(a.Get(),deferred.Get(),input,work,W,H,unified,hasLayers,error,slotCount==3?historySlot:nullptr,color.pqBlend);
         };
         int inputResult=0;
@@ -741,6 +745,7 @@ struct Engine {
         return 0;
     }
     int capture(ID3D11Texture2D* z,ID3D11Texture2D* v,UINT w,UINT h,float x,float y,float sx,float sy,bool cut){
+        guides.reset();
         if(int rc=fault.load())return rc;
         if(!initialized)return 1;
         if(busy){++busyInputs;skipped=true;return 2;}
@@ -1414,6 +1419,7 @@ struct Engine {
         ctx->UpdateSubresource(input[slot].image.Get(),0,&box,pixels,512,0);
     }
     int enqueue(IDXGISwapChain* sc,bool plain=false){
+        const auto guideBuffer=guides.take();
         const bool uiDone=uiOpen;
         closeEvents();uiOpen=false;
         if(plain){
@@ -1510,6 +1516,9 @@ struct Engine {
             plates.apply(a.Get(),ctx.Get(),input,W,H,rw,rh,mx,my,
                 canSmoothPlates()&&isolated&&!queuedPlain&&!s.partial&&!checking&&!health.unsafe,
                 reset,plateShader.Get(),compositor.slotIndex(input));
+        if(guideBuffer&&isolated&&!queuedPlain&&!dual&&!s.partial&&!checking&&!health.unsafe&&
+           guideBuffer==layers::bufferId(image.Get()))
+            guides.apply(a.Get(),ctx.Get(),input,guideShader.Get(),compositor.slotIndex(input));
         if(traceOrder&&!color.wide()&&W>=272&&H>=20){
             UINT id=UINT(frame+1)&4095;
             stampOrder(0,0xa000|id);

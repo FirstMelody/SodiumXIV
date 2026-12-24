@@ -12,6 +12,55 @@ unsafe {
     byte* pixels;
     int width,height;
     io.Fonts.GetTexDataAsRGBA32(0,&pixels,&width,&height);
+    const string key="SodiumXIV.WorldGuides.v1";
+    var old=new WorldGuideMarkers(()=>true,_=>throw new Exception("stale editor provider"));
+    var stale=(Action<bool>)AppDomain.CurrentDomain.GetData(key)!;
+    bool active=true;
+    int phase=0;
+    using(var guides=new WorldGuideMarkers(()=>active,start=>{
+        if(start==1&&phase==0)phase=1;
+        else if(start==0&&phase==1)phase=2;
+        else throw new Exception("Unexpected guide marker");
+    })){
+        old.Dispose();
+        var mark=(Action<bool>)AppDomain.CurrentDomain.GetData(key)!;
+        foreach(bool enabled in new[]{true,false,true}){
+            active=enabled;
+            phase=0;
+            ImGui.NewFrame();
+            var bg=ImGui.GetBackgroundDrawList();
+            bg.AddImage(1UL,new(0,0),new(8,8));
+            bg.AddDrawCmd();
+            bg.ChannelsSplit(3);
+            stale(true);
+            mark(true);
+            bg.ChannelsSetCurrent(2);
+            bg.AddImage(4UL,new(1,1),new(8,8));
+            bg.ChannelsSetCurrent(0);
+            bg.AddImage(2UL,new(2,2),new(8,8));
+            bg.ChannelsSetCurrent(1);
+            bg.AddImage(3UL,new(3,3),new(8,8));
+            bg.ChannelsSetCurrent(0);
+            mark(false);
+            bg.ChannelsSetCurrent(1);
+            bg.ChannelsMerge();
+            ImGui.Render();
+            var list=ImGui.GetDrawData().Handle->CmdLists[0];
+            int order=0;
+            for(int i=0;i<list->CmdBuffer.Size;i++){
+                var cmd=list->CmdBuffer[i];
+                if(cmd.UserCallback!=null)
+                    Marshal.GetDelegateForFunctionPointer<ImDrawCallback>((nint)cmd.UserCallback)(list,&cmd);
+                if(cmd.ElemCount==0)continue;
+                int image=(int)cmd.TextureId.Handle;
+                if(image!=++order||phase!=(enabled?Math.Min(2,image-1):0))
+                    throw new Exception($"Wrong editor draw order, image {image}, phase {phase}");
+            }
+            if(order!=4)throw new Exception("Missing editor channel");
+        }
+    }
+    if(AppDomain.CurrentDomain.GetData(key)!=null)throw new Exception("World guide provider leaked");
+    Console.WriteLine("PASS world guide callback ordering, toolbar and fixed notices, disabled, reload and cleanup");
     ImDrawCallback callback=(_,_)=>{};
     var marker=Marshal.GetFunctionPointerForDelegate(callback);
     using var tail=new UiTail(callback,Console.WriteLine);

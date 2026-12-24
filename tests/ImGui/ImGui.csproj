@@ -7,7 +7,7 @@
     <DalamudDir Condition="'$(DalamudDir)' == ''">$(APPDATA)\XIVLauncherCN\addon\Hooks\dev</DalamudDir>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../Dev/UiTail.cs;../../Dev/HudGraph.cs" />
+    <Compile Include="../../Dev/UiTail.cs;../../Dev/HudGraph.cs;../../Dev/WorldGuideMarkers.cs" />
     <Reference Include="Dalamud.Bindings.ImGui" HintPath="$(DalamudDir)\Dalamud.Bindings.ImGui.dll" />
     <Reference Include="HexaGen.Runtime" HintPath="$(DalamudDir)\HexaGen.Runtime.dll" />
     <None Include="$(DalamudDir)\cimgui.dll" Link="cimgui.dll" CopyToOutputDirectory="PreserveNewest" />

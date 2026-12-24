@@ -695,6 +695,7 @@ internal sealed unsafe partial class FrameGeneration
         unifiedRecover=NativeLibrary.TryGetExport(module,"unifiedRecover",out var recover)?(delegate* unmanaged<nint,int>)recover:null;
         adaptiveLoad=NativeLibrary.TryGetExport(module,"adaptiveLoad",out var load)?(delegate* unmanaged<nint,int,void>)load:null;
         plateMotion=NativeLibrary.TryGetExport(module,"plateMotion",out var plates)?(delegate* unmanaged<nint,PlateBox*,int,int>)plates:null;
+        worldGuideCapture=NativeLibrary.TryGetExport(module,"worldGuideCapture",out var guides)?(delegate* unmanaged<nint,nint,int,int>)guides:null;
         unifiedPoll=(delegate* unmanaged<nint,uint*,int>)NativeLibrary.GetExport(module,"unifiedPoll");
         unifiedCloseAsync=(delegate* unmanaged<nint,nint>)NativeLibrary.GetExport(module,"unifiedCloseAsync");
         uiSetMode=NativeLibrary.TryGetExport(module,"uiSetMode",out var mode)?(delegate* unmanaged<int,void>)mode:null;
@@ -1310,6 +1311,7 @@ internal sealed unsafe partial class FrameGeneration
         try{
             if(FrameTraceVisible)DrawFrameTrace();
             uiTail??=new UiTail(SubmitCombined,log);
+            RegisterGuides();
             uiTail.Queue();
         }catch(Exception ex){ComboFail(ex.Message);}
     }

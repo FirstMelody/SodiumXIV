@@ -242,6 +242,12 @@ API int plateMotion(Engine* e,const PlateMotion::Box* boxes,int count){
     e->plates.set(boxes,count);
     return e->plates.failed?-1:e->plates.moved;
 }
+API int worldGuideCapture(Engine* e,IDXGISwapChain* sc,int begin){
+    if(!e||!sc||!e->unified||!e->ready||e->busy||!e->guideShader)return 0;
+    ComPtr<ID3D11Texture2D> back;
+    if(FAILED(sc->GetBuffer(0,IID_PPV_ARGS(&back))))return 0;
+    return e->guides.mark(e->a.Get(),e->ctx.Get(),back.Get(),e->W,e->H,begin!=0);
+}
 API int intelSubmit(Engine* e,IDXGISwapChain* sc,const float* camera){
     if(!e||(!e->useIntel&&!e->useNv)||!camera)return -1;
     if(!e->ready)return 0;

@@ -28,6 +28,57 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
         const UINT value=i==3&&layer!=format?packedPixel(reinterpret_cast<UINT64*>(row)[x]):reinterpret_cast<UINT*>(row)[x];
         ctx->Unmap(read[i].Get(),0);return value;
     };
+    if(format==DXGI_FORMAT_R8G8B8A8_UNORM){
+        WorldGuides guides;
+        auto shader=WorldGuides::compile(dev);
+        if(!shader)return 230;
+        auto desc=d;
+        desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+        ComPtr<ID3D11Texture2D> back;
+        ComPtr<ID3D11RenderTargetView> target,old;
+        ComPtr<ID3D11DepthStencilView> depth;
+        CHECK(dev->CreateTexture2D(&desc,nullptr,&back));
+        CHECK(dev->CreateRenderTargetView(back.Get(),nullptr,&target));
+        ctx->OMGetRenderTargets(1,&old,&depth);
+        ctx->OMSetRenderTargets(1,target.GetAddressOf(),nullptr);
+        auto mark=[&](bool begin){return guides.mark(dev,ctx,back.Get(),W,H,begin);};
+        if(mark(false)||guides.take())return 231;
+        if(!mark(true)||guides.take())return 232;
+        if(!mark(true)||mark(true)||mark(false)||guides.take())return 233;
+        if(guides.mark(dev,ctx,set[0].image.Get(),W,H,true)||guides.take())return 234;
+        if(guides.mark(dev,ctx,back.Get(),W-1,H,true)||guides.take())return 235;
+        constexpr UINT scene=0xff202020,stroke=0xffed812a,edge=0xff53482a,hud=0xff4040bb;
+        UINT data[W*H];
+        for(int x:{10,19,28,37}){
+            guides.reset();
+            std::fill_n(data,W*H,scene);
+            ctx->UpdateSubresource(set[5].image.Get(),0,nullptr,data,W*4,0);
+            data[2*W+x]=hud; // earlier overlay
+            ctx->UpdateSubresource(back.Get(),0,nullptr,data,W*4,0);
+            if(!mark(true))return 236;
+            for(int y=0;y<H;y++){data[y*W+x]=stroke;data[y*W+x+1]=edge;}
+            ctx->UpdateSubresource(back.Get(),0,nullptr,data,W*4,0);
+            if(!mark(false)||guides.take()!=layers::bufferId(back.Get())||guides.take())return 237;
+            data[3*W+x]=data[4*W+100]=hud; // later window and fixed toolbar
+            ctx->UpdateSubresource(set[0].image.Get(),0,nullptr,data,W*4,0);
+            for(auto& p:data)if(p==scene)p=0;
+            ctx->UpdateSubresource(set[3].image.Get(),0,nullptr,data,W*4,0);
+            std::fill_n(data,W*H,0x3c003800u);
+            ctx->UpdateSubresource(set[2].image.Get(),0,nullptr,data,W*4,0);
+            if(!guides.apply(dev,ctx,set,shader.Get(),(x/9)%3))return 238;
+            if(pixel(5,x,1)!=stroke||pixel(5,x+1,1)!=edge||pixel(3,x,1)||pixel(3,x+1,1))return 239;
+            if(pixel(5,x,2)!=scene||pixel(3,x,2)!=stroke||pixel(5,x,3)!=scene||pixel(3,x,3)!=hud)return 240;
+            if(pixel(3,100,4)!=hud||pixel(5,100,4)!=scene||pixel(0,x,1)!=stroke||
+               pixel(2,x,1)!=0x3c003800u||pixel(5,x-9,1)!=scene)return 241;
+        }
+        if(!mark(true))return 242;
+        guides.reset();
+        if(mark(false)||guides.take())return 243;
+        for(int i=0;i<120;++i)guides.reset();
+        if(guides.scratch.image[0]||guides.scratch.commands[0])return 244;
+        ctx->OMSetRenderTargets(1,old.GetAddressOf(),depth.Get());
+        puts("PASS: world guides, moving lines, AA, early/late HUD, real colour, MV, invalid pairs, idle release");
+    }
     PlateMotion plates;
     auto shader=PlateMotion::compile(dev);
     if(!shader)return 226;
