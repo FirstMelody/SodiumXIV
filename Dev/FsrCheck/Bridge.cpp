@@ -2180,6 +2180,8 @@ API int stageLayers(int operation){
     if(operation==2){s={};return 0;}
     if(!s.source)return 0;
     if(operation==0)s.copy();
+    // The image lacks a later layer. enqueue then drops this input.
+    else if(operation==3){s.captured=false;return 0;}
     // A nonzero status routes through enqueue, which consumes the pending
     // input and resets FG history on a skipped frame. It revalidates captured
     // buffers itself; no second GetBuffer on the normal path.

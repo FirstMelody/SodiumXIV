@@ -60,7 +60,7 @@ public sealed partial class Plugin
         return csv.ToString();
     }
 
-    private string DiagnosticSummary()=>$"SodiumXIV {BuildVersion}\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.ScheduleStats}\n{fg?.LayerStatus}\n{fg?.HudReport}\n{fg?.UiStatusText}\n{fg?.UiSampleText}\n{fg?.XeLLDiagnostic}\n{fg?.AdapterName} · {gpuText} {gpuHint}\n{LwReport()}\n超分路由 · {fg?.RouteReason}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}";
+    private string DiagnosticSummary()=>$"SodiumXIV {BuildVersion}\n游戏目录 {original}\n首次备份 {saved}\n{modules}\n{chainInfo}\n{fg?.FlipStatus}\n{fg?.ComboStatus}\n{fg?.ScheduleStats}\n{fg?.LayerStatus}\n{fg?.TailReport}\n{hideWatch.Report}\n{fg?.HudReport}\n{fg?.UiStatusText}\n{fg?.UiSampleText}\n{fg?.XeLLDiagnostic}\n{fg?.AdapterName} · {gpuText} {gpuHint}\n{LwReport()}\n超分路由 · {fg?.RouteReason}\n{fg?.XeStatus} · {fg?.XeFrames} 帧\n{inputInfo}\nFSR FG {fg?.Status}\n{presentation.Support}\n{presentation.Report}\n{message}\n{error}";
 
     private void DrawReportActions()
     {

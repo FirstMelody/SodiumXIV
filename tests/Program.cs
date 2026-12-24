@@ -249,6 +249,7 @@ for(int reload=0;reload<32;reload++){
 }
 Console.WriteLine("PASS NR creation recovery: 32 cycles");
 CongestionTests.Run();
+TailGuardTests.Run();
 DisplayProbeTests.Run();
 foreach(var (code,text) in new[]{(-5001,"打开输出 -5001"),(-5204,"提交画面 -5204"),(-5599,"合成界面 -5599"),(-5601,"XeSS -5601"),(-5714,"FSR -5714"),
     (-1001,"-1001"),(-3123,"-3123"),(-4109,"-4109"),(-5800,"-5800"),(-2112,"-2112")})

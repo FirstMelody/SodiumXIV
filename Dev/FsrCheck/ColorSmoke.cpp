@@ -740,6 +740,16 @@ int main(int argc,char** argv){
             return renodxTest::run(e,sc.Get(),ctx.Get(),target.Get(),z.Get(),v.Get(),w,h,read.Get(),checkPixel,scenario=="--issue19-renodx-offscreen");
         }
         if(issue10){
+            // #13: ReShade reported the frame but the ImGui end marker never ran.
+            for(const bool plain:{true,false}){
+                e.ready=!plain;e.skipped=false;
+                if(!e.beginLayers(sc.Get(),plain,true))return 65;
+                layers::afterOverlay(&e);
+                if(stageLayers(1)<1||stageLayers(3)!=0)return 65;
+                if(e.enqueue(sc.Get(),plain)!=0||e.busy||e.ready||!e.skipped)return 66;
+                stageLayers(2);
+            }
+            puts("PASS: #13 frame without the window layer is dropped");
             // Kernel::SwapChain::Present can resize between beginLayers and
             // stageLayers(2), including when only the render scale changed.
             target.Reset();

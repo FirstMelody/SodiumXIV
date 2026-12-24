@@ -553,6 +553,10 @@ internal sealed unsafe partial class FrameGeneration
     private delegate* unmanaged<int,int> stageLayers;
     internal volatile string LayerStatus="";
     [ThreadStatic] private static FrameGeneration? staging;
+    private readonly TailGuard tail=new();
+    private bool tailSeen;
+    private int tailLogs;
+    internal string TailReport=>tail.Report;
 
     // ---- UI recognition: native UI mask (the game's HUD draws) or colour difference ----
     private delegate* unmanaged<int,void> uiSetMode;
@@ -645,6 +649,7 @@ internal sealed unsafe partial class FrameGeneration
                 beginLayers(engine,sessionSource,PlainFrames?1:SeparateHud?2:0)==0)return false;
             Interlocked.Increment(ref layerScopes);
             staging=this;
+            tailSeen=false;
             return true;
         }catch(Exception ex){ComboFail(ex.Message);return false;}
         finally{Monitor.Exit(gate);}
@@ -652,7 +657,13 @@ internal sealed unsafe partial class FrameGeneration
     internal void EndOutputLayers(){
         try{
             int status=stageLayers(1);
-            LayerStatus=status switch{
+            bool hold=status>0&&tail.Hold(tailSeen,Environment.TickCount64);
+            if(hold)stageLayers(3);
+            else if(status>0&&tail.Ended>0&&tailLogs<20){
+                tailLogs++;
+                log($"卫月画面标记恢复 · 连续缺失 {tail.Ended} 帧 · 切图 {(Environment.TickCount64<Volatile.Read(ref AreaReadyAt)?1:0)} · 在场 {(InWorld?1:0)} · {tail.Report}");
+            }
+            LayerStatus=hold?"ReShade · 缺少卫月画面，保留上一帧":status switch{
                 -1=>"ReShade · 后缓冲已更换或不可用，跳过本帧",
                 4 when ProtectInput&&protectCapture!=null=>"ReShade · 底图缺失，仅提交原始帧",
                 4 when DlssActive=>$"ReShade · {NvLabel} 缺少底图，仅提交原始帧",
@@ -664,7 +675,7 @@ internal sealed unsafe partial class FrameGeneration
                 1=>"ReShade · 仅收到卫月画面",
                 _=>"ReShade · 缺少画面"
             };
-            if(status!=0)SubmitOutput();
+            if(status!=0)SubmitOutput(hold);
         }finally{
             try{stageLayers(2);}
             finally{staging=null;Interlocked.Decrement(ref layerScopes);}
@@ -875,6 +886,7 @@ internal sealed unsafe partial class FrameGeneration
         UiSampleText=UiStatusText=LayerStatus=HudReport="";
         hudRouter=default;
         hudWindow.Reset();
+        tail.Reset();
     }
     private void Retire(nint old){
         retirementStarted=Environment.TickCount64;
@@ -1302,10 +1314,10 @@ internal sealed unsafe partial class FrameGeneration
         }catch(Exception ex){ComboFail(ex.Message);}
     }
     private void SubmitCombined(ImDrawList* list,ImDrawCmd* command){
-        if(staging==this){stageLayers(0);return;}
+        if(staging==this){tailSeen=true;stageLayers(0);return;}
         SubmitOutput();
     }
-    private void SubmitOutput(){
+    private void SubmitOutput(bool held=false){
         if(Paused||(!Combined&&!SessionFlip)||disposed)return;
         if(!Monitor.TryEnter(gate)){
             Interlocked.Increment(ref gateSkips);
@@ -1328,6 +1340,8 @@ internal sealed unsafe partial class FrameGeneration
             else if(DlssActive&&(rc is -3104 or -3105 or -3118 or -3123))ComboFail(RecordSupportFailure(rc));
             else if(rc<0)ComboFail($"取帧失败 {NativeError.Describe(rc)}",NativeError.Stage(rc).Length!=0);
             else if(rc==0){
+                // A deliberate hold is not lost throughput.
+                if(held&&!captureBusy)return;
                 if(captureBusy)busySkips++;
                 Interlocked.Increment(ref skipped);
             }

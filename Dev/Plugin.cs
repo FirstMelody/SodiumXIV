@@ -226,7 +226,10 @@ public sealed partial class Plugin : IDalamudPlugin
         fg?.QueueOutput();
         PollCatalog();
         PollLibraries();
-        if (HidePluginUi()) { HideLightingTab(); return; }
+        bool hidden=HidePluginUi();
+        if(hideWatch.Observe(!hidden?null:hideWatch.Active?"":HideReason(),Environment.TickCount64) is {} flicker&&hideWatch.Short<=20)
+            log.Info("插件窗口短暂隐藏 · "+flicker);
+        if (hidden) { HideLightingTab(); return; }
         // Keep performance overlays and installation prompts out of photos.
         if(ClientState.IsGPosing){DrawSettingsWindow();return;}
         if (visible && page==2 && Environment.TickCount64 >= nextChainRead && !presentation.Busy)
@@ -294,6 +297,13 @@ public sealed partial class Plugin : IDalamudPlugin
     // Once per user. A selected but missing FSR is a required runtime instead.
     internal static bool OfferFsr(Configuration c,bool suggested,bool installed)=>
         suggested&&!installed&&!c.FsrPromptSeen&&!c.FsrUpscaling;
+    private readonly HideWatch hideWatch=new();
+    private string HideReason()=>
+        GameGui.GameUiHidden?"游戏界面隐藏":ClientState.IsGPosing?"GPose":
+        (Condition[ConditionFlag.OccupiedInCutSceneEvent]?"OccupiedInCutSceneEvent ":"")+
+        (Condition[ConditionFlag.WatchingCutscene]?"WatchingCutscene ":"")+
+        (Condition[ConditionFlag.WatchingCutscene78]?"WatchingCutscene78 ":"")+
+        (Condition[ConditionFlag.BetweenAreas]||Condition[ConditionFlag.BetweenAreas51]?"切图中":"非切图");
     private bool HidePluginUi()
     {
         // A collapsed window still has visible=true. Manual hide always wins,
