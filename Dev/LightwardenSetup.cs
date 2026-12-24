@@ -39,23 +39,6 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
     const string ShaderDir="reshade-shaders/Shaders/", TextureDir="reshade-shaders/Textures/";
     static readonly string[] Resources=LightInventory.Resources;
     static readonly string[] PluginFiles=LightInventory.Addon;
-    // Keep the previous bundled renderer usable until the player accepts an upgrade.
-    static readonly Dictionary<string,string> PreviousHashes=new(){
-        ["Lightwarden.addon64"]="FA8DEB58652DA6CC1A568B7E3D00D1E29328C6209E0562D000EC2FC35CC30D5E",
-        ["Lightwarden_Bloom.fx"]="3DF012D43AB7A10136A3BA09F6D56639A7E8DC49B26DF7B3167FC4158ACA9B1C",
-        ["Lightwarden_Diffusion.fx"]="F5F66FCB6A2FFCA9A359FAEF9A5DE0343D31195148C3DA5FCF0E5A26E7841F98",
-        ["Lightwarden_DoF.fx"]="61A5DBDD4A9E31196B44708680C624E149DCACF022C258F4CD743D6F210B5C2E",
-        ["Lightwarden_Finish.fx"]="86E751BAD14A6C2587CDCCEF753AD3B40B948BD496B76A2517467881CD9DEBDC",
-        ["Lightwarden_Grade.fx"]="ED5359B8693ACCB676831C6A0866CC2F7187887D23F70418E7B218AE5D0DF8B4",
-        ["Lightwarden_Halation.fx"]="F59A0267869BBE5E9A120A7EC906A4D908C7CEA25367D29CA28D6C31D4BDA5DF",
-        ["Lightwarden_Lens.fx"]="658BD7601EEDF63BB4B334AA54FB455A5A1F448514879F758089BD89576CF68A",
-        ["Lightwarden_LensFlare.fx"]="B7A1384DBC401D902CACE377CEC8869BFC9437A2A5B6F10E731B21587A2097D2",
-        ["Lightwarden_Light.fx"]="A866D4339CE75B88332A6BAA20D02B7C3C49A127ED10479E00884FFCD636BBC8",
-        ["Lightwarden_MotionBlur.fx"]="71D9D996802ACA6B919CDE07EF76BC98C53FDA879D175638B3A77586611CF61C",
-        ["Lightwarden_Tonemap.fx"]="39BAB12E94CFEE97E3BED921B9E706F7924BBA7890B2BC9549C5FFBB72CB0D66",
-        ["Lightwarden_LensDirt.png"]="18E832051EF7B41C2B4E320ED1FCDAD1FB4E088308E730EE4C4E09E97565677E",
-        ["Lightwarden_LUT.png"]="02BD3225565CB8EC9AD0AF70B773E87155C0332BCB47E352BF92EEDCDCC3C575",
-    };
     internal sealed record Package(string Url,int Size,string Hash);
     internal static readonly Package Header=new("https://raw.githubusercontent.com/crosire/reshade-shaders/fd0022170615ce0d8162d219bff07232fa6dd84f/Shaders/ReShade.fxh",4250,"6DABFBBAF968C3871905D2EA17F96572FF7B1CEC01310B5D0E5252B66B30174F");
 
@@ -236,7 +219,8 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
     private string? rendererId,rendererVersion;
     string? LocalRenderer(string path,string hash){
         if(hash==Pinned["Lightwarden.addon64"])return Version;
-        if(hash==PreviousHashes["Lightwarden.addon64"])return "1.208.4";
+        foreach(var (version,files) in Previous)
+            if(hash==files["Lightwarden.addon64"])return version;
         lock(memo){
             if(rendererId!=hash){
                 rendererVersion=RuntimeCatalog.RendererVersion(path);
@@ -287,8 +271,8 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
         if(!BuiltIn&&File.Exists(Profile))LightwardenConfig.Profile(Read(Profile),out warning);
         var controller=Path.Combine(game,Controller);
         var controlHash=BuiltIn&&File.Exists(controller)?CachedHash(controller):"";
-        var hashes=hash==PreviousHashes["Lightwarden.addon64"]?PreviousHashes:
-            hash==RuntimeCatalog.Bundled.Light.Hashes["Lightwarden.addon64"]?RuntimeCatalog.Bundled.Light.Hashes:Pinned;
+        var hashes=Previous.Values.FirstOrDefault(files=>files["Lightwarden.addon64"]==hash)??(
+            hash==RuntimeCatalog.Bundled.Light.Hashes["Lightwarden.addon64"]?RuntimeCatalog.Bundled.Light.Hashes:Pinned);
         string invalid=Integrity(mode,hashes);
         bool prior=RuntimeCatalog.Older(local,Version);
         bool olderHost=OlderHost(mode);

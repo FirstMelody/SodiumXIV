@@ -78,9 +78,41 @@ internal static class RuntimeCatalogTests
             var status=setup.Inspect();
             if(!status.Newer||status.Upgrade!=null||status.Installed||status.CanAddControls||status.Guidance(false,true)!="")
                 throw new Exception("newer renderer prompted or trusted");
+            var notice=setup.Unusable(status,null);
+            if(!notice.Contains("9.11.3")||!notice.Contains(setup.Version)||
+                !setup.Unusable(null,"9.11.4.0").Contains("9.11.4.0")||setup.Unusable(null,setup.Version+".0")!="")
+                throw new Exception("newer renderer was hidden without a reason");
             await setup.Install(http,false,()=>false,_=>{},(_,_)=>throw new Exception("downgrade"),default);
             if(RuntimeCatalog.RendererVersion(addon)!="9.11.3")throw new Exception("renderer replaced");
+            File.WriteAllText(addon,"MZ"+new string(' ',256)+"Lightwarden add-on 1.208.5: loaded (test)");
+            status=setup.Inspect();
+            if(status.Newer||status.Invalid!="Lightwarden.addon64"||setup.Unusable(status,null)=="")
+                throw new Exception("unknown older renderer was hidden without a reason");
             File.Delete(addon);
+            if(setup.Unusable(setup.Inspect(),null)!="")throw new Exception("notice without a renderer");
+            var resources=LightInventory.Resources.Select(name=>Path.GetFileName(name)!).Order().ToArray();
+            foreach(var (version,hashes) in LightwardenSetup.Previous){
+                if(!RuntimeCatalog.Older(version,setup.Version)||!hashes.Keys.Order().SequenceEqual(resources)||
+                    hashes.Values.Any(hash=>hash.Length!=64||hash!=hash.ToUpperInvariant()))
+                    throw new Exception("incomplete previous renderer "+version);
+                if(Environment.GetEnvironmentVariable("LW_FIXTURES") is not {Length:>0} fixtures)continue;
+                var archive=Path.Combine(fixtures,"Lightwarden-"+version+".zip");
+                if(!File.Exists(archive))continue;
+                var oldGame=Directory.CreateDirectory(Path.Combine(temp.FullName,"game-"+version)).FullName;
+                File.WriteAllText(Path.Combine(oldGame,"ffxiv_dx11.exe"),"");
+                using(var zip=System.IO.Compression.ZipFile.OpenRead(archive))
+                    foreach(var name in LightInventory.Resources){
+                        var target=Path.Combine(oldGame,name);
+                        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                        using var input=zip.Entries.Single(e=>e.FullName.EndsWith("/"+name,StringComparison.Ordinal)).Open();
+                        using var output=File.Create(target);
+                        input.CopyTo(output);
+                    }
+                var previous=new LightwardenSetup(oldGame,config).Inspect();
+                if(previous.LocalVersion!=version||previous.Invalid!=""||!previous.OlderRenderer||setup.Unusable(previous,null)!="")
+                    throw new Exception("previous renderer rejected "+version);
+                Console.WriteLine("PASS official Lightwarden "+version+" stays usable");
+            }
             foreach(var v in new[]{"1.208.4","9.11.4.0"}){
                 var folder=Directory.CreateDirectory(Path.Combine(temp.FullName,"installedPlugins","Lightwarden",v)).FullName;
                 File.WriteAllText(Path.Combine(folder,"Lightwarden.dll"),"");

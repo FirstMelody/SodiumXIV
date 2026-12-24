@@ -1,4 +1,4 @@
-// SodiumXIV integration for Lightwarden 1.208.6. AGPL-3.0-or-later.
+// SodiumXIV integration for Lightwarden 1.208.9. AGPL-3.0-or-later.
 using Dalamud.Plugin;
 using Newtonsoft.Json;
 

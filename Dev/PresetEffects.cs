@@ -19,6 +19,7 @@ public sealed partial class Plugin
                 return "请先应用或撤销 NR 修改，等待切换完成。";
         }
         if(light){
+            if(LightBlocked is {Length:>0} blocked)return blocked;
             if(lightLook==null||lwLoaded||!LightInstalled||LwBlock!=""||lwRunning)
                 return "请先连接内置 Lightwarden。";
             if(LightEnabled&&(FullPanelAvailable?capturePanel==null:lightLink==null))

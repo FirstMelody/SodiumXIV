@@ -3,7 +3,7 @@ import os, sys, subprocess as sp, pathlib, shutil, re, zipfile, json
 P=pathlib.Path
 here=P(__file__).resolve().parent
 dest=here.parents[1]/'Dev/obj/SodiumLight'
-rev='09cf01747d4284bf49add62ee8c6c67ce55fabc0'  # Lightwarden 1.208.6
+rev='ae0c4a66aea945c00300131a4d764fc9555b883c'  # Lightwarden 1.208.9
 repo=P(os.environ.get('LW_SOURCE',dest/'upstream'))
 def run(*args,**kw): return sp.run(args,check=True,**kw)
 if not (repo/'.git').is_dir():
@@ -75,6 +75,47 @@ def limit_read(m):
     return 'sodiumBudget.'+rules[key]
 
 integration=['Panel.cs','LightBudget.cs','Performance.cs','RestoringHook.cs','Clipboard.cs']
+# Text built from live values can't use the TSV lookup.
+wording={
+    'Plugin.cs':[
+        ('$"A crisp low layer with drifting wisps, within {fineR:0} m of you. "\n                        + "Needs \\"The mist moves round you\\".\\nCost: Low to Medium (an estimate), and 2 MB of video memory."',
+         '$"在你周围 {fineR:0} m 内生成带飘散雾缕的清晰低层薄雾。需要开启“随周围气流移动的薄雾”。\\n开销：低至中（估算），并占用 2 MB 显存。"'),
+        ('$"In a house: the room round you gets {shade * 100f:0} % of the fill light"','$"房屋内：周围房间补光 {shade * 100f:0}%"'),
+        ('$", characters {(1f + (shade - 1f) * p.HouseShadeK) * 100f:0} %."','$" · 角色 {(1f + (shade - 1f) * p.HouseShadeK) * 100f:0}%"'),
+        ('". No characters drawn with it last frame."','" · 上一帧无角色使用"'),
+        ('var name = eyes ? "Eye emissive" : "Sphere-map shine";','var name = Zh.Text(eyes ? "Eye emissive" : "Sphere-map shine");'),
+        ('name + ": needs the ReShade add-on " + ShineEyeAddon + "."','name + "：需要 ReShade 附加组件 " + ShineEyeAddon'),
+        ('name + ": off with Lightwarden or Lighting controls off."','name + "：光照与后期或光照控制已关闭"'),
+        ('name + ": at 1.00 (the game\'s) now."','name + "：当前为 1.00（游戏原值）"'),
+        ('" (gear drawn with it last frame)." : " (no gear with a sphere map drawn last frame)."','"（已应用于装备）" : "（画面中无此类装备）"'),
+        ('" (eyes drawn with it last frame)." : " (no eyes drawn with it last frame)."','"（已应用于眼睛）" : "（画面中无此类眼睛）"'),
+        ('return $"{name}: x{v:0.00} now"','return $"{name}：当前 x{v:0.00}"'),
+        ('var text = $"{name}: x{v:0.00} now"','var text = $"{name}：当前 x{v:0.00}"'),
+        ('HouseShadeAddon) return $"Needs the add-on that came with this plugin (installed: {AddonVer(p.AddonMinorNow)})."','HouseShadeAddon) return $"渲染组件 {AddonVer(p.AddonMinorNow)} 版本过旧 · 请在运行库页升级"'),
+        ('$"Needs the add-on that came with this plugin (installed: {AddonVer(p.AddonMinorNow)})." : p.shelter.WaterLine()','$"渲染组件 {AddonVer(p.AddonMinorNow)} 版本过旧 · 请在运行库页升级" : p.shelter.WaterLine()'),
+        ('" An eye shader couldn\'t take it (see ReShade.log)."','" 部分眼部着色器不支持，详见 ReShade.log。"'),
+    ],
+    'Indoors.cs':[
+        ('$"Halls and covered rooms: needs the add-on that came with this plugin (installed: {AddonVer(AddonMinorNow)})."','$"大厅与室内：渲染组件 {AddonVer(AddonMinorNow)} 版本过旧 · 请在运行库页升级"'),
+    ],
+    'Shelter.cs':[
+        ('"The roofs\' map: {0:N0} part(s) of the buildings round you{1}{2}{3}. {4:0.0} ms a walk on the game\'s thread, a little each frame."',
+         '"屋顶识别：周围 {0:N0} 个建筑部件{1}{2}{3} · 主线程 {4:0.0} 毫秒/轮，分帧执行"'),
+        ('", most kept from an earlier visit"','"，多数来自已存结果"'),
+        ('", read in {0:0.0} s"','"，读取 {0:0.0} 秒"'),
+        ('", {0:N0} to go"','"，剩余 {0:N0}"'),
+        ('", made again {0} time(s)"','"，重建 {0} 次"'),
+        ('"Water: {0:N0} part(s) of it here, over {1:N0} square metres of the 256 m round you."','"水面：周围 256 m 内 {0:N0} 处，共 {1:N0} 平方米"'),
+        ('"Halls and covered rooms: {0:N0} square metres of the 256 m round you"','"大厅与室内：周围 256 m 内 {0:N0} 平方米"'),
+        ('"; where you stand: {0:0} % indoors."','" · 当前位置室内占比 {0:0}%"'),
+    ],
+    'SimplePage.cs':[
+        ('$"Needs the ReShade add-on 1.164 or newer (this one is {AddonVer(p.AddonMinorNow)})."','$"渲染组件 {AddonVer(p.AddonMinorNow)} 版本过旧 · 请在运行库页升级"'),
+        ('$" This screen tells Windows about {nits:0} nits."','$"\\n\\n屏幕向 Windows 报告的峰值约 {nits:0} 尼特。"'),
+        ('$"Use the screen\'s {nits:0}##simplehdr"','$"使用屏幕峰值 {nits:0}##simplehdr"'),
+        ('"On (paper white {0:0}, peak {1:0} nits)."','"已开启 · 纸白 {0:0} · 峰值 {1:0} 尼特"'),
+    ],
+}
 for p in src.glob('*.cs'):
     if p.name in integration:continue
     s=p.read_text(encoding='utf-8-sig')
@@ -154,6 +195,10 @@ for p in src.glob('*.cs'):
         if s.count(selftest_call)!=1: raise RuntimeError('Lightwarden selfTest anchor changed')
         s=s.replace(selftest_call,'try { selfTest = GetOrRunSelfTest(Scanner, config.SelfTestUnverified); }')
         loaded_anchor='        loaded = true;\n        window = new BridgeWindow(this);'
+        # Runtime files are upgraded together by the host, never copied by hand.
+        old_addon=re.compile(r'WarnText\(\$"This plugin was made for the ReShade add-on \{AddonVer\(MadeForAddon\)\}".*?Open the GitHub releases##addonold.*?\n                \}\n',re.S)
+        s,found=old_addon.subn('WarnText($"渲染组件 {AddonVer(minor)} · 请在运行库页升级到 {AddonVer(MadeForAddon)}");\n',s)
+        if found!=1: raise RuntimeError('Lightwarden old add-on warning changed')
         if s.count(loaded_anchor)!=1: raise RuntimeError('Lightwarden loaded anchor changed')
         s=s.replace(loaded_anchor,'        loaded = true;\n        StartMapFamiliesWarmup();\n        window = new BridgeWindow(this);')
         sky_old='''        if (!Overcast.ZoneOn(zone, OvercastZoneUse(zone)))
@@ -356,6 +401,9 @@ for p in src.glob('*.cs'):
         ]:
             if s.count(old)!=1: raise RuntimeError(f'SimplePage.cs: expected one {old[:60]!r}')
             s=s.replace(old,new)
+    for old,new in wording.get(p.name,()):
+        if s.count(old)!=1:raise RuntimeError(f'{p.name}: expected one {old[:70]!r}')
+        s=s.replace(old,new)
     if 'ImGui.' in s:s=translate(s)
     p.write_text(s,encoding='utf8')
 if rules.keys()-matched:raise RuntimeError(f'Missing render controls: {rules.keys()-matched}')

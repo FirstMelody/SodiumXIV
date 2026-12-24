@@ -158,7 +158,7 @@ public sealed partial class Plugin
     private void DrawSettings()
     {
         bool nr=nrRouted&&fg is {Rtx:true};
-        var tabs=(LightInstalled||lwStatus?.NeedsHost==true)?(nr?NrLightPages:LightPages):(nr?NrPages:Pages);
+        var tabs=(LightInstalled||lwStatus?.NeedsHost==true||LightBlocked!="")?(nr?NrLightPages:LightPages):(nr?NrPages:Pages);
         // Keep the existing page IDs used by commands, NR and Lightwarden.
         if(page==3&&tabs.Length<5)page=2;
         int selected=page==PresetPage?0:page+1;

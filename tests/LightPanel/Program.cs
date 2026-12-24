@@ -157,6 +157,19 @@ const BindingFlags flags=BindingFlags.Static|BindingFlags.NonPublic;
 }
 var label=zh.GetMethod("Label",flags)!.CreateDelegate<Func<string,string>>();
 if(!label("Enable Lightwarden##on").StartsWith("启用光照与后期###")||label("##hidden")!="##hidden")throw new Exception("labels");
+{
+    // Every shipped style and place switch has a complete Chinese entry.
+    var text=zh.GetMethod("Text",flags)!.CreateDelegate<Func<string,string>>();
+    var styles=(Array)assembly.GetType("Lightwarden.ShippedStyles",true)!.GetField("All",BindingFlags.Static|BindingFlags.Public)!.GetValue(null)!;
+    foreach(var style in styles)foreach(var name in new[]{"Group","Name","What"}){
+        var value=(string)style!.GetType().GetProperty(name)!.GetValue(style)!;
+        Check(value==""||text(value)!=value,"missing style translation "+value);
+    }
+    foreach(var value in new[]{"Open world","Duties","Cutscenes","GPose"})
+        Check(label(value+"##runin")!=value+"##runin","missing place translation "+value);
+    Check(styles.Length>=20,"shipped styles");
+    Console.WriteLine($"PASS {styles.Length} translated picture styles and place switches");
+}
 var root=Directory.CreateTempSubdirectory();
 try{
     var dir=Path.Combine(root.FullName,"SodiumXIV","Lightwarden");

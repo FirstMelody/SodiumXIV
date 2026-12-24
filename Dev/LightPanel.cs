@@ -81,7 +81,9 @@ public sealed partial class Plugin
                 lightPoll=0;
             }
             if(lwStatus==null||!LightInstalled||lwLoaded||(!FullPanelAvailable&&!LightEnabled&&!lightLook.Managed)){
-                StopLightLink(lwLoaded?"原版卫月插件正在控制，内置调节已暂停":"内置调节已关闭");
+                var blocked=LightBlocked;
+                if(blocked!=""&&blocked!=lightMessage)Write("Lightwarden · "+blocked);
+                StopLightLink(lwLoaded?"原版卫月插件正在控制，内置调节已暂停":blocked!=""?blocked:"内置调节已关闭");
                 return;
             }
             if(LwBlock!=""){StopLightLink(LwBlock);return;}

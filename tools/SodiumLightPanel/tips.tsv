@@ -93,10 +93,11 @@
 1: the real sun's brightness from the model. Lower for a sun that doesn't clip as hard in HDR. Cost: none.	1：采用模型中的真实太阳亮度。调低可避免 HDR 下太阳过于死白。开销：无。
 1: the share the lens model gives. Cost: none.	1：镜头模型给出的比例。开销：无。
 <- now	<- 当前
+A RenoDX add-on is loaded: it makes the picture HDR itself.	已加载 RenoDX，由其输出 HDR。
 A ceiling on any one glowing part's light, for materials that flood their surroundings (like embers). Try 0.3; 0 no limit.	单个发光部位的光照上限，用于容易过曝周围环境的材质（如余烬）。可尝试 0.3；0 为无限制。
 A character's shadow in lamp light fades over the back half of its thickness, softening the rim and keeping closer to the outline. No cost to speak of.	角色在灯光下的阴影会在厚度后半段淡出，柔化边缘并更贴合轮廓。几乎无开销。
 A copy of it, a metre over, picked to edit.	在旁边 1 m 处创建副本，并自动选中以便编辑。
-A crisp low layer with drifting wisps, within 40 m of you. Needs "The mist moves round you".\nCost: Low to Medium (an estimate), and 2 MB of video memory.	在你周围 40 m 内生成带飘散雾缕的清晰低层薄雾。需要开启“随周围气流移动的薄雾”。\n开销：低至中（估算），并占用 2 MB 显存。
+A cyanotype: Prussian blue and paper white.	蓝晒法：普鲁士蓝与纸白。
 A digital sensor's noise for the ISO of Lightwarden's camera (Camera page, Manual: its ISO). Lightwarden Finish draws it, so it needs Finish on. Clean up to about ISO 400. These are the Camera page's own settings, shown here too.	按 Lightwarden 相机的 ISO（“相机”页，“手动”模式下的 ISO）模拟数字传感器噪点。由 Lightwarden Finish 绘制，因此需要开启 Finish。约 ISO 400 以下画面干净。这些与“相机”页中的设置同步，在此一并显示。
 A face that comes into a shot after 0.6 s or more without one (or after the autofocus had nothing to choose) is\nfocused at once, with its shot's f-stop, as at a cut, instead of racked in from wherever focus was.	若画面超过 0.6 s 没有出现人脸（或自动对焦无可选目标）后重新出现人脸，\n会像切镜一样立即按该镜头的光圈值对焦，而非从原焦点缓慢拉过去。
 A face with no reason in the story takes the focus only after a second clearly ahead; a new speaker facing the camera takes it at once.	无剧情关联的人脸需明显占优满 1 秒后才会接管焦点；面向镜头的新说话者则会立即获得焦点。
@@ -105,9 +106,11 @@ A faint red glow in the pupils when the camera light is by the lens and the eye 
 A few towering clouds rising from below the islands in the Sea of Clouds, the Churning Mists and Elpis.\nCost: in those zones about 50 % more march steps; elsewhere none.	在云海、翻云雾海和厄尔庇斯的浮岛下方，会升起几朵高耸的积云。\n开销：在这些地图里光线步进会增加约 50%；其他地图无开销。
 A flake's size in the world (cm). Near flakes stop growing at about 11 pixels.\nCost: none.	雪花在世界中的尺寸（cm）。近处雪花最大不超过约 11 像素。\n开销：无。
 A flat fill colour some environments add (EnvState + 0x38, 0 in most zones; its value is shown below).	部分环境会叠加的平面补光色（EnvState + 0x38，多数区域为 0；下方显示其数值）。
+A flat glowing part's lamp sits a little in front of it, not at its middle, so a light bar set in its housing doesn't light the housing's insides or cast the opening's hard shadow. Off: as before. Changing it bakes the lamps again. Cost: none.	扁平发光部位的光源放在其前方而非正中，避免嵌入式灯条照亮灯壳内部或投出开口的硬阴影。关闭：恢复旧方式。更改后会重新烘焙灯具阴影。开销：无。
 A frame that jumps like a cut but carries on the camera's motion is a move, not a cut. Cuts drive the autofocus, motion blur and exposure.	若画面虽有类似切镜的跳变但延续了镜头运动趋势，则视为运镜而非切镜。切镜会触发自动对焦、动态模糊与曝光重置。
 A lamp with a placed light at it is left to that light, so it isn't lit twice (turn that light to 0 and the lamp's glow takes over). Off: every glow lights.	已有放置灯光的灯具交由该灯光处理，避免重复照亮（将该灯光调至 0 后由灯具自身发光接管）。关闭时：所有发光部位都会照明。
 A lamp's light eases in over half a second when it's first lit and out when it's left behind, instead of switching.	灯具首次点亮或离开范围时，其光照会在半秒内平滑淡入淡出，而非生硬切换。
+A lamp's light fades out toward the edges of its box, which took most of a wall lamp's light off its own wall. On: no fade toward the side just behind the lamp, so the wall gets its bright patch as in the game.\nCost: None.	灯光会向其范围边缘衰减，使壁灯所在墙面损失大部分光照。开启：灯具正后方不衰减，墙面保留游戏原有的亮斑。\n开销：无。
 A leg reaching down eases to a stop instead of locking straight, so stepping down stairs doesn't pop.\nCost: none.	向下伸展的腿部会柔和缓冲而非僵直锁死，下楼梯时不会突兀抖动。\n开销：无。
 A light by a lit window keeps its light at night, since it stands in for the window's glow. Needs "Lamps light the room from their glow".	亮窗旁的灯光会在夜间保持点亮，以替代窗户自身的辉光。需要开启“灯具辉光照亮室内”。
 A light turned down to 0 also loses its shadow maps and isn't drawn, so it costs nothing.	调至 0 的灯光会同时释放阴影贴图且不再绘制，因此零开销。
@@ -119,6 +122,7 @@ A new eye:	新版眼部效果：
 A new render size takes effect about a second after you pick it, with a short hitch.\nCost: none while nothing changes.	选择新的渲染尺寸约 1 秒后生效，伴随短暂卡顿。\n开销：无变化时零开销。
 A planted foot at most this far above or below the ground is put on it; one farther off is left as animated (6 cm to start). Larger catches deeper sinking, but also feet the animators lifted on purpose.	仅当站立的脚部与地面高差不超过此值时才贴合地面；超出则保留原动画（建议初始值 6 cm）。调大可修复更严重的陷地，但可能影响动画师刻意抬起的脚部。
 A preset is one file with every Lightwarden setting that shapes the look, the plugin's and its ReShade effects', and the LUT and lens dirt pictures it uses. Only what differs from the defaults is written, so a preset keeps working across updates.\nSettings that belong to this PC (shadow map sizes, budgets, HDR, recording, hotkeys, test views) are kept in their own part of the file and only load when you tick them. Loading always shows a summary first and can be undone once.\nCost: nothing in the frame. While this window is open the add-on reads the ReShade effects' values about ten times a second (a few microseconds), as it did on the Picture pages.	预设会把所有影响画面效果的 Lightwarden 设置存进一个文件，包含插件设置、ReShade 效果参数，以及用到的 LUT 和镜头污渍贴图。文件里只保存和默认值不同的项，所以版本更新后预设依然能用。\n跟本机配置相关的设置（阴影贴图尺寸、性能预算、HDR、录制、快捷键、调试画面）会单独存放在文件的另一部分，只有你勾选时才会加载。加载前都会先显示改动摘要，而且支持撤销一次。\n开销：渲染帧内无开销。这个窗口打开时，ReShade 附加组件每秒会读取大约十次 ReShade 效果的数值（仅耗几微秒），和“后期”页面一样。
+A print left in the sun: creamy lights, brown shadows, a turquoise sky.	日晒褪色的照片：奶油色高光、棕色阴影、青绿天空。
 A pull that throws the old subject far out of focus takes a little longer (at most 1.6 s), like a focus puller's.\nSmall pulls stay as quick as before.	使旧主体大幅虚化的大幅拉焦会耗时稍长（最长 1.6 s），类似跟焦员的手法。\n小幅拉焦则保持原有速度。
 A real game light of yours, above you: made in this zone each time you're here, edited in its own panel (purple marks while picking lights). Saved for this zone, and in presets with the other zone edits.\nCost: as one of the game's lamps.	位于你上方的自定义游戏真实灯光：每次进入本区域时自动创建，在专属面板中编辑（拾取灯光时显示紫色标记）。随本区域保存，并与其他区域编辑一同存入预设。\n开销：等同于一盏游戏灯具。
 A share of streamers that is out in any weather (0.05 is a few wisps; Wind is 0.5).	任何天气下都会出现的沙雪飘带比例（0.05 为零星几缕；微风天气为 0.5）。
@@ -126,6 +130,7 @@ A short rack to something held up to the camera, and back when it's lowered. Off
 A slow pattern tens of kilometres across on the cover, so the sky has banks and clear stretches.\nCost: about 5 % more reads in the march.	在云层覆盖上叠加一套跨越数十公里的缓慢变化规律，让天空有聚拢的云带，也有晴朗的空隙。\n开销：光线步进的读取量增加约 5%。
 A soft camera lens flare made from the game's HDR light, before its tonemap: blurred, tinted copies of anything far brighter than the rest of the picture (the sun's glow, strong lamps at night), mirrored and scaled through the centre of the screen, and a halo. Only light that really is that bright flares, not white walls or a bright sky, and it fades as the sun goes behind something. The game's own flare (a row of flat coloured discs) can be hidden; its sun glow and bloom stay.	基于游戏色调映射前的 HDR 光照生成的柔和镜头光晕：对远亮于画面其余部分的光源（阳光辉光、夜间强灯）生成模糊、带色偏的副本，绕屏幕中心镜像并缩放，并叠加光环。只有真正足够亮的光源才会产生眩光，白墙或明亮天空不会；太阳被遮挡时会淡出。游戏自带的光晕（一排扁平彩色圆盘）可隐藏，其太阳辉光和泛光会保留。
 A soft ring round the centre of the screen: an arc for light off to the side, a full ring for light in the middle.	围绕屏幕中心的柔和光环：侧光呈弧形，居中光源呈完整圆环。
+A sphere map adds a fixed shine to metal and gloss (jewellery, piercings, armour) after the game's lighting, so it didn't dim with Lightwarden's darker light and could glow white. Ticked: it dims as World ambient does. The strength multiplies it (1: the game's).\nCost: a few instructions per gear pixel. Needs the ReShade add-on 1.208.8.	球面贴图会在游戏光照之后给金属和光泽材质（首饰、穿孔、铠甲）叠加固定反光，因此不会随 Lightwarden 压暗，可能发白。勾选后随“全局环境光”一起变暗。强度为倍率（1 为游戏原值）。\n开销：装备每像素少量计算。需要 ReShade 附加组件 1.208.8。
 A square at the top left showing the air round you from above.	屏幕左上角的小方框，俯视显示你周围的空气流动。
 A streak's width. Near drops get fainter, not fatter, so this mostly sets how strongly the rain reads.\nCost: none.	雨丝的宽度。近处雨滴会变淡而非变粗，因此主要控制雨势的明显程度。\n开销：无。
 A test view: the snow pink (where full snow would lie, if none is lying now), and blue where a roof keeps it off.	调试画面：粉色表示积雪区域（如果当前没下雪，则显示满雪时会覆盖的位置），蓝色表示被屋顶挡住的区域。
@@ -133,6 +138,7 @@ A test view: wet surfaces blue (stronger where wetter), puddles white.	调试画
 A test view: where a glint can appear is tinted blue (in the light there), the glints drawn as usual.	调试画面：可能出现闪光的受光区域会染成蓝色，闪光点本身照常绘制。
 A test: every soft edge of hair gets the same indirect light, the average of what the edges got the frame before. Their own direct light stays (the tips' shadow by its own switch). Specks that go are uneven GI; specks that stay are gaps in the hair. Needs Lightwarden's GI. Not saved.	测试选项：头发的每条柔和边缘都使用相同的间接光照，即上一帧各边缘所获光照的平均值。自身的直接光照保持不变（发梢阴影由其独立开关控制）。消失的噪点源于全局光照不均，残留的噪点源于发丝间隙。需要开启 Lightwarden 全局光照。不会保存。
 A wisp's size, from 5 mm grains to 40 cm puffs. Small far-off ones thin out instead of shrinking below a pixel.	沙雪微粒的尺寸，范围从 5 mm 颗粒到 40 cm 雾团。远处的小微粒会变淡变稀，而非缩到小于 1 像素。
+A world with its colour drained: violet blacks, pale light, and what purple there was.	色彩流失的世界：泛紫的黑、苍白的光，只余紫色。
 AO on the ground leans to the smooth surface the game shades it with, so big terrain triangles don't show as patches.\nCost: small.	地面上的环境光遮蔽会偏向游戏着色所用的平滑表面，避免大型地形三角面显现为块状。\n开销：很小。
 Above 1 it gets darker along a curve (2: the AO squared, 4: to the fourth power). 0 = only the game's AO, scaled by the slider below.\nCost: none at any setting.	大于 1 时按曲线变暗（2：AO 的平方，4：四次方）。0 = 仅使用游戏原生 AO，由下方滑块缩放。\n开销：任何设置下均无。
 Above 1 the pattern focuses as in deeper water: tighter, busier lines. Below 1: broader and calmer.	大于 1 时图案如深水般聚焦：线条更紧致、密集。小于 1：更宽阔、平缓。
@@ -149,6 +155,9 @@ Also draws scenery the game left out in front of the camera (far or hidden).	同
 Also skips scenery under about 1.5 pixels across in the mirror.	同时跳过镜面中尺寸小于约 1.5 像素的场景物体。
 Also skips what would show only where the screen has no water, while the camera stands still. Saves more; lighting may shift slightly.	摄像机静止时，同时跳过仅在屏幕无水区域可见的内容。可节省更多开销；光照可能会略有变化。
 Altocumulus and altostratus between our clouds and the cirrus, by the weather.\nCost: Almost free (an estimate).	依据天气在本插件云层与卷云之间生成高积云与高层云。\n开销：几乎无开销（估算）。
+An empty corridor with the lights left on: milky blacks, a green-yellow cast, a soft picture.	亮着灯的空走廊：发灰的黑位、黄绿色偏、柔和画面。
+An eye material's emissive colour (many eye mods have one) is added after the game's lighting, so it didn't dim with Lightwarden's darker light. Ticked: it dims as Camera light dims the face. The strength multiplies it (1: the game's).\nCost: a few instructions per eye pixel. Needs the ReShade add-on 1.208.8.	眼部材质的自发光（常见于眼睛模组）在游戏光照之后叠加，因此不会随 Lightwarden 压暗。勾选后随“相机补光”与面部一起变暗。强度为倍率（1 为游戏原值）。\n开销：眼部每像素少量计算。需要 ReShade 附加组件 1.208.8。
+Another program's HDR output is loaded, with its HDR off: the picture stays SDR.	其他程序占用了 HDR 输出且未开启 HDR，画面保持 SDR。
 Anything rising less than this angle over a surface hides nothing of it, so the AO doesn't draw seams along shallow creases. 6 to start; 0 off.\nCost: none.	高出表面不足该角度的物体不会对其产生遮蔽，避免环境光遮蔽在浅折痕处画出接缝。推荐初始值 6；0 关闭。\n开销：无。
 Apply: ReShade saves the preset and recompiles its effects (a few seconds without them).	应用：ReShade 将保存预设并重新编译效果（数秒内暂不显示效果）。
 Area lighting: not in the world right now.	区域光照：当前不在场景中。
@@ -167,6 +176,8 @@ Beams of sunlight through the water while you dive, moving with the waves.\nCost
 Before and after: the picture without the browser's LUT while this is ticked. Not saved; a hotkey can do it (Hotkeys below).	前后对比：勾选时画面不使用浏览器的 LUT。不会保存；可通过快捷键切换（见下方快捷键）。
 Below 100 %, the GI and AO average over more frames to hide the extra noise. They react to light changes more slowly.\nCost: none.	低于 100 % 时，全局光照与环境光遮蔽会在更多帧间进行平均以掩盖额外噪点，对光照变化的响应会变慢。\n开销：无。
 Bitmask modes: how thick objects are assumed to be. Lower = less darkening behind thin things.	位掩码模式：假定的物体厚度。数值越低，薄物体后方变暗越少。
+Black and white, but what is red stays red.	黑白画面，只保留红色。
+Bleach bypass at its extreme: colour nearly gone, bone-white light, black shadows, a grey-green sky.	极致漂白旁路：色彩几乎褪尽、骨白光线、漆黑阴影、灰绿天空。
 Blends each frame's AO with the last ones: steadier, with more detail. Contact shadows under fast movers can lag a frame.	将每帧的环境光遮蔽与前几帧混合：更稳定且细节更丰富。快速移动物体下方的接触阴影可能会滞后一帧。
 Blends level and sloped water on rivers with rapids, so the reflection doesn't flicker between them.\nCost: none.	在有急流的河流上混合平水面与斜水面，防止反射在两者之间闪烁。\n开销：无。
 Blue noise for Lightwarden's samples: 10-40 % less grain in reflections, glow shadows, fog and AO.\nCost: up to 6 MB; no frame time.	为 Lightwarden 采样使用蓝噪声：反射、发光阴影、雾效与环境光遮蔽的噪点减少 10-40 %。\n开销：最高 6 MB 显存；不增加帧耗时。
@@ -174,10 +185,11 @@ Blurs the water's reflection sideways so wave shifts don't break it into slats. 
 Bright lights flare in the camera's lens: ghosts, streaks and a soft veil.\nCost: Low.	强光会在镜头里产生眩光，包括鬼影、光条和一层柔和的光晕。\n开销：低。
 Brightness of the moon's light. The game lights the world with the moon from 18:00 to 6:00 (and in dark weather). Lower = darker nights; lamps keep their brightness. 1.00 = the game's.	月光亮度。游戏在 18:00 至 6:00（及暗天气）用月光照亮世界。越低夜晚越暗；灯具保持原有亮度。1.00 = 游戏原生。
 Bumps lower than this (grass, pebbles) don't block glow light. Lower gives small things shadows but brings back speckles. 0.20 suits most places.	低于此高度的起伏（草、碎石）不会遮挡辉光照明。调低可让小物体产生阴影，但会重新引入噪点。大多数场景推荐 0.20。
+By the weather, and the last choice: only where the ground round each character shows footprints (snow, sand) or Lightwarden's snow lies. The footprints need Lightwarden's AO on; without it, any footprints on screen count. Always: on any ground.	“随天气”与最后一项：仅在角色周围地面有脚印（雪地、沙地）或 Lightwarden 积雪时出现。识别脚印需要开启环境光遮蔽，否则以画面中的任意脚印为准。始终：任何地面都会出现。
 CPU load: not read yet.	CPU 负载：尚未读取。
 Calmer focus (from all your clips): its parts	稳定对焦（基于所有片段）：各分项
 Calmer focus from a study of all your clips: a third fewer switches and a steadier aperture. Untick to compare with 1.71.	基于所有录制片段分析得出的更平稳对焦：切换减少三分之一，光圈更稳定。取消勾选可与 1.71 对比。
-Campfire smoke and pot steam, drawn unlit by the game, get lit by lamps and dimmed by shade.\nCost: Low, some CPU time by many fires, and about 50 MB of video memory (an estimate).	游戏原生不打光的篝火烟雾和锅具蒸汽，现在会被灯具照亮并在阴影中变暗。\n开销：低，火堆多时占少量 CPU 时间，以及约 50 MB 显存（估算）。
+Campfire smoke and pot steam, drawn unlit by the game, get lit by lamps and dimmed by shade. Off for now: it also takes some job effects for smoke and lights their flat cards (a square round a White Mage's spells, say).\nCost: Low, some CPU time by many fires, and about 50 MB of video memory (an estimate).	游戏原生不打光的篝火烟雾和锅具蒸汽，会被灯具照亮并在阴影中变暗。默认关闭：部分职业特效会被误认为烟雾并照亮贴片（例如白魔法师技能周围出现方块）。\n开销：低，火堆多时占少量 CPU 时间，以及约 50 MB 显存（估算）。
 Caster offset for the world's sun cascades and lamp shadows. Keep at 1.00; below about 0.75 terrain gets blocky self-shadowing.	世界太阳级联阴影与灯具阴影的投射物偏移。建议保持 1.00；低于约 0.75 时地形会出现块状自阴影。
 Changed: takes effect when Lightwarden reloads.	已更改：将在 Lightwarden 重新加载后生效。
 Characters are drawn again from behind, so contact shadows know how thick things really are: a chain casts only as thick as it is.\nCost: Low with a few characters, more in a crowd.	从背面把角色再绘制一遍，让接触阴影知道物体的真实厚度：比如锁链有多细，投出来的阴影就只有多细。\n开销：角色少时较低，人多时会变高。
@@ -186,6 +198,7 @@ Characters get the same share of sky as the ground at their feet, so they don't 
 Characters on screen cast shadows in the two lamps lighting each spot most.	屏幕内的角色在每个位置最亮的两盏灯具下投射阴影。
 Characters only: cheapest, keeps the game's AO. Scenery and characters: walls and crates block the light too, and lit corners get brighter.	仅角色：开销最低，保留游戏原生 AO。场景与角色：墙壁和箱子也会遮挡光线，受光角落会更亮。
 Characters wading or swimming push rings and wakes into the water, and rain makes rings all over it. Needs Water reflections on.	涉水或游泳的角色会在水中激起涟漪与尾流，雨滴也会在水面激起波纹。需要开启“水面反射”。
+Characters' shadows in lamps' glow come from one lamp only.	角色在灯具辉光中的阴影仅计算一盏灯。
 Checking your picture... (ReShade has to answer first.)	正在检查画面...（等待 ReShade 响应。）
 Click a texture to make it sparkle in sunlight wherever it is used (gold border); click again to stop. Marked and hex-tiled ones are listed first. A texture that is blended with another in the same ground sparkles on both, less where the other is darker.	点击纹理即可使其在任何使用处随阳光闪烁（金色边框）；再次点击取消。已标记与六边形平铺的纹理会排在前面。若与同一地面的另一纹理混合，两者都会闪烁，另一纹理较暗处闪烁较弱。
 Clips rare hot samples before they flash as bright blotches, follows real changes in the light sooner, and lets lights of different colour bleed into each other less.\nLight that only a few rays ever find gets a little dimmer.\nCost: next to none.	在罕见高光采样闪烁成亮斑前将其裁剪，更快跟随真实光照变化，并减少不同颜色光源间的串色。\n仅有极少数射线命中的光线会略微变暗。\n开销：几乎为零。
@@ -193,13 +206,14 @@ Clouds updated a quarter at a time, with less detail and no light inside them.	�
 Clouds updated a quarter at a time, with the least detail and no light inside them.	云层每次只更新四分之一，细节最低，且没有云层内部光照。
 Clouds updated a quarter at a time.	云层每次更新四分之一。
 Clouds with depth and light of Lightwarden's own in place of the game's painted layers, lit by the game's sun and sky for the hour and weather. The sky, the fog's colour and reflections of the sky get them too. How much sky they cover comes from the weather.\nCost: about 0.3 ms for the resolve pass; the march runs inside the game's cloud draw.\nOnly in towns, the open world and housing wards, in Clear Skies to Blizzards; elsewhere the game's sky is kept.	用 Lightwarden 自己的立体体积云取代游戏原本的平面云层，自带厚度与光照，并按游戏当前时间和天气的太阳与天空来打光。天空、雾效颜色和天空反射也会同步生效，云量则由当前天气决定。\n开销：解析阶段约 0.3 ms；光线步进在游戏自带的云层绘制流程中运行。\n仅在城镇、野外和住宅区的晴朗至暴雪天气下生效，其他地方保留游戏原版天空。
-Coarser bounced light; glows update every other frame, and characters cast no shadows in lamps' glow.	反弹光精度更低；发光效果隔帧更新，角色在灯具的辉光下不投射阴影。
+Coarser bounced light, and characters cast no shadows in lamps' glow.	反弹光精度更低，角色在灯具的辉光下不投射阴影。
 Coarser fog; the mist doesn't move around you.	雾效更粗糙；薄雾不会随着你的移动而流动。
 Copies a .lwpreset file into the presets folder (it is checked first; a damaged one is refused). Load it from the list after.	将 .lwpreset 文件复制到预设文件夹（会先校验，损坏的文件将被拒绝）。之后可在列表中加载。
 Crystalline water: more of the floor shows through (a little cool), and the water's colours are deeper and more saturated. Nothing measurable in cost.	清澈晶莹的水质：水底更清晰可见（略偏冷色），水色更深邃饱满。无明显开销。
 Ctrl+click to type a distance (0.05 m to 10 km).	Ctrl+点击可输入距离（0.05 m 至 10 km）。
 Custom: a row's settings no longer match its level (changed by hand, or the level itself changed in an update). Your settings are kept; pick a level to use it again.	自定义：某行的设置已不再匹配对应档位（手动修改，或档位在更新中变更）。你的设置已保留；重新选择档位即可恢复匹配。
 Cuts the flare of lights that only just pass the threshold much more than the brightest ones, so ghosts come mostly from small intense lights (the sun, a bright spell flash) and not from every lamp. 0 off.	大幅削减刚超过阈值的普通光源眩光（对最亮光源削减很少），使鬼影主要来自小而强的光源（如太阳、明亮技能闪光），而非每盏灯。0 关闭。
+Cutscenes everywhere, those in duties too.\nUnticked: the game's own picture there.\nCost: none.	所有过场动画，包括副本内的。\n取消勾选：该场景显示游戏原画。\n开销：无。
 Day values while the sun is above 4 degrees, night values once it's 8 degrees below the horizon, blended in between (about an Eorzea hour each side of sunrise and sunset).	太阳高于地平线 4 度时使用日间数值，低于地平线 8 度时使用夜间数值，之间平滑过渡（日出和日落前后各约 1 艾欧泽亚小时）。
 Debug view of the shade: white open, black blocked, dark blue unreached.	遮蔽调试画面：白色表示开阔，黑色表示被遮挡，深蓝色表示光线未触及。
 Debug view: the water's reflection tinted by its source (none mirror, green remembered, cyan far, blue screen, red sky, yellow the game's).	调试画面：按反射来源给水面反射着色（无色为镜面反射、绿色为缓存记录、青色为远景、蓝色为屏幕空间、红色为天空、黄色为游戏原生）。
@@ -212,6 +226,7 @@ Draws the game's UI at paper white in HDR instead of at the screen's peak. Needs
 Draws the high clouds as real cirrus: fine strands, mares' tails, a halo round the sun, and sunset colours that linger.\nCost: one more texture read a sky pixel.	将高云绘制为真实卷云：纤细丝缕、马尾状云絮、日晕，以及经久不散的日落色彩。\n开销：每个天空像素增加一次纹理采样。
 Draws the scenery again from a mirrored camera, so large calm water also reflects what's off screen.\nCost: Varies: heavy on both the GPU and the CPU with such water in view, nothing without.	从镜像摄像机重新绘制场景，使大面积平静水面也能反射屏幕外内容。\n开销：视情况而定：视野内有此类水面时 GPU 和 CPU 开销均很高，否则无开销。
 Drops within 10 m end on characters and other things on screen with a small splash.\nCost: Almost free (an estimate).	10 m 内的雨滴落在角色与屏幕内物体上时会溅起小水花。\n开销：几乎无开销（估算）。
+Dungeons, trials, raids, PvP, field operations and other duties, from entering until you leave, in combat or not (queueing doesn't count). A cutscene or GPose there follows its own box.\nUnticked: the game's own picture there.\nCost: none.	迷宫、讨伐、团队副本、PvP、特殊场景探索等任务，从进入到离开，无论是否战斗（排队不算）。其中的过场和集体动作以各自选项为准。\n取消勾选：该场景显示游戏原画。\n开销：无。
 Each 18 km square of the sky has this chance of one (0.5: about one in two).	每 18 km 见方的天空出现一团的概率（0.5：约二分之一）。
 Each baked lamp's shadow map, texels per side of its cube: 512 is about 2 cm at 5 m. 1024 takes four times the memory (12 MB a lamp), so only the nearest 26 or so fit. Lamps are baked again when this changes.	每盏烘焙灯具的阴影贴图尺寸（立方体单面纹素）：512 在 5 m 处约为 2 cm。1024 占用四倍显存（每盏 12 MB），仅能容纳最近的约 26 盏。修改后会重新烘焙。
 Each edge pixel of hair takes Lightwarden's GI and AO from the solid hair nearest it. Hair and fur only: sheer clothing keeps its own. Needs Lightwarden's GI or AO on.	头发的每个边缘像素从最近的实心头发处获取 Lightwarden 全局光照与环境光遮蔽。仅作用于头发和毛皮：薄纱衣物保持自身效果。需要开启 Lightwarden 全局光照或环境光遮蔽。
@@ -238,6 +253,7 @@ Every pixel sends rays across the sun's disc, so each part of a shadow gets the 
 Every setting back to how Lightwarden ships, the picture included. A summary shows first; Undo at the top of this window brings your own settings back.	将所有设置（含后期画面设置）恢复为 Lightwarden 出厂默认。操作前会显示摘要；点击窗口顶部的“撤销”可恢复你之前的设置。
 Everything Lightwarden's GI adds goes: the bounce light, and the light from effects and glowing surfaces. Shows how much of a place they light.	移除 Lightwarden 全局光照添加的所有内容：反弹光以及特效和发光表面的光照。用于查看它们照亮了多大范围。
 Everything the game draws only when flying.	游戏仅在飞行时绘制的全部内容。
+Everywhere that isn't a duty, a cutscene or GPose, the title screen too.\nUnticked: the game's own picture there.\nCost: none.	副本、过场动画和集体动作以外的所有位置，包括标题画面。\n取消勾选：该场景显示游戏原画。\n开销：无。
 Extra ground mist at dawn, in every weather (Eorzea time 4:00 to 9:00, thickest around 6:00).	黎明时的额外地面薄雾，所有天气均生效（艾欧泽亚时间 4:00 至 9:00，6:00 左右最浓）。
 Extra haze in the air near you, lit by the sun where it reaches: what makes shafts show in clear weather. 0 = none, 3 a light morning haze, 10 and up a misty forest. It goes as far as the volume's reach.	你周围空气中的额外薄霾，被阳光照亮处会形成丁达尔光束，使晴朗天气也能看到光柱。0 = 无，3 为轻晨霾，10 以上如雾林。作用范围与体积雾距离一致。
 Extra light from the visible sky, in its colour, on open upward-facing surfaces. The game's fill already has the sky, so keep it low (0-0.2). 0 off.	来自可见天空（随天色变化）的额外光照，作用于开阔朝上的表面。游戏自带补光已包含天空光，建议调低（0-0.2）。0 关闭。
@@ -245,15 +261,18 @@ Eyes smaller on screen than this (iris radius, pixels) skip the finer details, w
 FFXIV draws the soft edges of hair in a later pass, with their own depth that never reaches the depth buffer ReShade's effects read. So DoF and AO effects treat the edges as background (a halo around the hair), and Lightwarden's own GI and AO lit them from whatever was behind them.	FFXIV 会在较后的阶段绘制头发的柔化边缘，其深度不会写入 ReShade 效果读取的深度缓冲。因此景深和环境光遮蔽效果会把发丝边缘当作背景（头发周围出现光环），Lightwarden 的全局光照和环境光遮蔽也会按其背后的物体来照亮它们。
 FSR's own sharpening. 0 is none.\nCost: none you'd see.	FSR 自带的锐化强度。0 为无。\n开销：无明显开销。
 Faces in frame by size, facing and placement; the speaker; the listener in an over-the-shoulder shot; the cutscene's own focus as a hint.\nRacks with an S-curve, jumps at cuts. Used by Lightwarden_DoF.fx.	依据大小、朝向与构图识别画面中的人脸，以及说话者、过肩镜头中的倾听者，并参考过场动画自身焦点。\n以 S 曲线平滑拉焦，切镜时立即跳变。供 Lightwarden_DoF.fx 使用。
+False-colour film: leaves and grass turn pink and crimson, the sky deep teal, red paint yellow.	假彩色胶片：草木变为粉红与绯红，天空深青，红漆变黄。
 Far clouds take on the sky's own colour: the distance to fade to about a third.	远处云层染上天空自身颜色：淡入约三分之一所需的距离。
 Far mist stays put as slopes come into view.\nCost: 0.5 MB.	当斜坡进入视野时，远处的薄雾保持稳定不跳动。\n开销：0.5 MB。
 Faster; the wisps may be a little softer.	速度更快；雾缕可能会稍微柔和一些。
 Fewer bright specks on rough floors and walls near lamps, most of all at a small render size.\nA small lamp's reflection on a rough surface gets softer and a little dimmer. Smooth surfaces are untouched.\nCost: next to none.	减少灯具附近粗糙地面和墙面上的亮斑噪点，在较低渲染分辨率下尤为明显。\n小灯具在粗糙表面的反射会更柔和、略暗。不影响光滑表面。\n开销：几乎为零。
 Fewer samples: a little grainier.	采样数更少，画面会稍微多一点噪点。
 Fill light comes from where the GI sees the most open space: the open side under an awning, the sky in an alley. 0 is straight off the surface.\nCost: none.	补光来自全局光照所见最开阔的方向：遮阳棚下的外侧、小巷中的天空。0 为垂直于表面。\n开销：无。
+Finds roofs from the buildings themselves, so halls you haven't walked up to yet have no snow in them and roof edges hold still as the camera moves. On a first visit the snow waits a few seconds for it; after that the zone's map is kept on your disk (150 MB at most for all zones). Off: snow lies in a hall until you come near.\nCost: next to none for the picture; a few seconds of reading in the background on a first visit.	直接从建筑模型识别屋顶，尚未走近的大厅内也不会积雪，镜头移动时屋顶边缘保持稳定。首次进入区域时，积雪会等待识别几秒；之后结果保存在硬盘（所有区域合计最多 150 MB）。关闭：走近前大厅内可能有积雪。\n开销：画面几乎无开销；首次进入时后台读取几秒。
 Finds stair steps from the picture, since the game's collision makes them ramps.	从画面中识别楼梯台阶（因游戏碰撞体将其处理为斜坡）。
 Finds stair steps in the scenery's models around characters, so a skirt or a crowd can't hide them; works in cutscenes too.\nCost: Low on average, with a short spike about once a second (more often while you move fast), and up to about 200 MB for nearby models.	在角色周围的场景模型中识别楼梯台阶，裙摆或人群不会遮挡识别；过场动画中同样生效。\n开销：平均为低，每秒约出现一次短暂尖峰（快速移动时更频繁），附近模型最高占用约 200 MB。
 Fine dust within 12 m, seen only where light falls on it: a sun shaft, a window, a lamp.\nCost: Low (an estimate). Needs Lightwarden's fog.	12 m 内的微细浮尘，仅在光线照耀处（阳光光柱、窗户、灯具）可见。\n开销：低（估算）。需要开启 Lightwarden 雾效。
+Fine-grain black and white through a yellow filter: darker skies, clear skin, deep blacks.	黄滤镜下的细颗粒黑白：天空更暗、肤色通透、黑位深沉。
 Fires, spells and glowing surfaces light the fog as lamps do (the 32 brightest, unshadowed). Needs the GI's glow light.\nCost: Medium at night with many glows, little by day.	火焰、技能和发光表面会像灯具一样照亮雾效（取最亮的 32 个，无阴影）。需要开启全局光照的辉光照明。\n开销：夜间多发光体时为中，白天极低。
 Flake size, 1 the game's. It moves in whole-pixel steps.\nCost: none.	雪花大小，1 为游戏原生。以整像素步进变化。\n开销：无。
 Flakes landed on moving things (you, a mount) are carried along with them. Untick if they crawl or flicker.\nCost: none more.	落在移动物体（你、坐骑）上的雪花会随之移动。若出现雪花滑动错位或闪烁，请取消勾选。\n开销：无额外开销。
@@ -263,11 +282,12 @@ Floors, walls, metal and characters' gear reflect the scene around them.\nCost: 
 Foam forms on sharp crests and trails behind the wave, from about Rain's waves up.\nCost: one small pass and three reads a pixel (not measured).	约从雨天波浪等级开始，尖锐波峰处会形成泡沫并随波浪拖尾。\n开销：一次轻量通道和每像素三次读取（未实测）。
 Focus goes to someone moving their hands or head clearly more than everyone else in frame. The speaker and cutscene racks still win.	将焦点切换至手部或头部动作明显大于画面中其他人的角色。说话者与过场动画自带拉焦仍优先。
 Fog with light in it. Lightwarden draws the game's fog pass with its own version of the shader (with the options at 0 it is the game's, tested pixel for pixel) and lets the sun's shadows reach into the air, so trees and buildings throw light shafts through the fog and haze, and (stage 2) the game's lamps light the fog around them. The fog's amount and colour are still the game's, set by the zone, the time and the weather.	带光照的雾效。Lightwarden 使用自有的雾效着色器版本绘制游戏的雾效阶段（选项全为 0 时与游戏逐像素一致），并让太阳阴影投射到空气中，使树木和建筑在雾与薄霾中投出光柱，且（阶段 2）让游戏灯具照亮周围的雾。雾量与雾色仍由游戏的区域、时间和天气决定。
-Follows the weather: half in Wind, all in Gales, Sandstorms and Blizzards, most in Dust Storms, a little in Snow, none in other weathers. The wind's direction is the fog's own.	随天气变化：微风时为一半，强风、沙尘暴、暴雪时为全量，扬沙时为大部分，小雪时少量，其他天气无。风向与雾效一致。
+Follows the weather: half in Wind, all in Gales, Sandstorms and Blizzards, most in Dust Storms, a little in Snow, none in other weathers. Snow never starts under a roof, sand not inside buildings (the Fog page's Indoors box). The wind's direction is the fog's own. Always: everywhere.	随天气变化：微风时为一半，强风、沙尘暴、暴雪时为全量，扬沙时为大部分，小雪时少量，其他天气无。屋顶下不会起雪，建筑内不会起沙（由“雾效”页的“室内”选项控制）。风向与雾效一致。始终：所有位置都有。
 Foot IK stays on through standing emotes (leaning, reading, playing). Sitting, kneeling and lying emotes are left as they are.\nCost: none.	站立类情感动作（倚靠、阅读、演奏）期间保持脚部贴地开启。坐下、跪地和躺卧动作保持原样。\n开销：无。
 For both options above. 0: a patch fades in gently from thin cloud. 1: only a real break counts, with a sharper edge (the map is coarse: an edge is never sharper than a few metres).\nCost: none.	作用于上方两个选项。0：光斑从薄云中柔和淡入。1：仅真正的云隙生效，边缘更锐利（贴图较粗：边缘不会锐于数米）。\n开销：无。
 For close-ups. The game already gives skin a two-layer highlight, the mix films and Unreal use: 85 % broad and soft, 15 % small and sharp, both from the skin texture's own gloss, so lips, the nose and the forehead shine most. What it doesn't do is keep that shine out of creases. The Characters tab's Compare (above) shows the left half as the game draws it. The main view only (not the character window or portraits).	适合拉近看特写。游戏本身已经给皮肤做了双层高光，和电影及 Unreal 常用的比例一样：85% 宽而柔和，15% 小而锐利，都来自皮肤贴图自带的光泽度，所以嘴唇、鼻子和额头最亮。游戏没做的是把高光挡在褶皱外面。点上方“角色”页的“对比”可以在左半屏看到游戏原本的画面。仅对主画面生效（不影响角色界面或肖像）。
 For close-ups. The game lights an eye like any other surface: no shadow from the lids, a highlight broken up by the eye's bumpy texture, and a flat white. Each option here is on its own; the Characters tab's Compare (above) shows the left half as the game draws it. Your character, everyone else and NPCs; the main view only (not the character window or portraits). Closed eyes are left alone, and a glowing eye or a limbal ring isn't darkened.	适合拉近看特写。游戏原本是把眼睛当普通表面来打光的：没有眼睑阴影、高光会被眼球凹凸贴图打碎，眼白也显得发平。这里的每个选项都可以单独开关；点上方“角色”页的“对比”可以在左半屏看到游戏原本的画面。对你的角色、其他玩家和 NPC 都生效，仅限主画面（不影响角色界面或肖像）。闭眼不受影响，发光的眼睛和虹膜环也不会被压暗。
+For reporting a problem: tick it, then send ReShade.log from the game folder. The newest lines from before you ticked it are written too. Off, Lightwarden writes only the first minute, warnings and faults.\nCost: a little disk writing.	用于反馈问题：勾选后发送游戏目录中的 ReShade.log，勾选前的最新记录也会写入。关闭时仅记录启动首分钟、警告和错误。\n开销：少量硬盘写入。
 For shutters longer than two frames, Lightwarden Motion Blur adds the frames up over the exposure: moving lights draw trails, water and smoke smooth out, spell effects blur. It starts again whenever the camera moves.	当快门长于两帧时，Lightwarden Motion Blur 会在曝光期间累加多帧：移动的光源会拖出光轨，水流与烟雾变得丝滑，技能特效模糊。每次移动摄像机都会重新累积。
 For stills: Take moves the camera across the lens for a couple of seconds and adds the frames up, for a real lens's blur. Pause GPose's motion first.	用于静态拍摄：点击“采集”后，镜头会在几秒内沿镜片平面微移并累加多帧，模拟真实镜头的景深虚化。请先暂停集体动作中的动作。
 For ten seconds adds one bright test light 3 m in front of the camera, to check the spells' light path works.	在摄像机前方 3 m 处添加一个持续十秒的明亮测试光源，用于检查技能光照路径是否正常。
@@ -282,6 +302,7 @@ GPU load: Windows' GPU performance counters aren't available.	GPU 负载：Windo
 GPU load: not read yet.	GPU 负载：尚未读取。
 GPU timestamps round each feature's work every frame, read a few frames later (they never make the GPU wait). Costs next to nothing; off removes even that.	每帧在各功能执行前后记录 GPU 时间戳，延迟几帧读取（不会阻塞 GPU）。开销几乎为零；关闭后连这一点开销也不会产生。
 GPose lights, Brio's and the game's lamps shine through thin skin like the sun. Needs their character shadows through "Soft lamp shadows".\nCost: Almost free in play, Low in a close-up with several lights.	集体动作灯光、Brio 灯光与游戏灯具会像阳光一样穿透薄皮肤。需要开启“柔和灯光阴影”以启用角色阴影。\n开销：正常游玩几乎无开销，多灯近景特写时为低。
+GPose wherever you open it. Tick only this one for Lightwarden in GPose alone.\nUnticked: the game's own picture there.\nCost: none.	任意位置的集体动作。只勾选此项即可仅在集体动作中启用。\n取消勾选：该场景显示游戏原画。\n开销：无。
 Game shaders: nothing broken so far. A feature whose shaders the game hasn't made yet waits for the place that uses them (water, rain, spells).	游戏着色器：目前一切正常。若某功能所需的着色器游戏尚未创建，会等待进入使用它的场景（水面、雨天、技能等）。
 Gear gets its reflection in the game's own draw instead of being drawn twice more. Same picture, much cheaper.	装备在游戏原生绘制阶段获取反射，无需额外再绘制两次。画面相同，开销大幅降低。
 Gear's reflections brighter than the game's shaders make them, never past a full mirror. 1 as the game's. Needs "Characters' gear reflects the screen".	让装备反射比游戏原生效果更亮，但不会超过全镜面反射。1 为游戏原生亮度。需要开启“装备反射屏幕画面”。
@@ -291,18 +312,25 @@ Glides the sun's light between the game's steps instead of jumping, and jumps on
 Glitter on sunlit water: tiny facets that flash and twinkle with the waves.\nCost: a few steps a water pixel.	阳光照在水面上的细碎闪光：随波浪一闪一闪的小反光点。\n开销：每个水面像素多几步计算。
 Glow shadows from every light instead of the four strongest, sharing rays between pixels: less flicker.\nCost: about the same. Needs glow shadows above 0.	对所有光源（而非仅最强的四个）计算辉光阴影，并在像素间共享射线以减少闪烁。\n开销：大致相同。需要将辉光阴影设为大于 0。
 Glows seen on screen (lanterns, fires) are remembered and drawn into the mirror, so their reflections stay when they leave the screen.	记住屏幕里出现过的发光体（如灯笼、火焰）并画进镜面反射中，这样就算它们移出屏幕，倒影依然会保留。
-Glows update every other frame; characters' shadows in lamps' glow come from one lamp only.	辉光照明隔帧更新；角色在灯具辉光中的阴影仅计算一盏灯。
 Hair edges, feathers, sheer cloth and the sea of clouds get Lightwarden's fog instead of the game's, so they don't look clear in mist.\nCost: Low.	头发边缘、羽毛、薄纱与云海改用 Lightwarden 雾效而非游戏原生雾效，避免在薄雾中显得过于清晰。\n开销：低。
 Hair gets only the soft light, no game sunlight, to check its shading. Needs the soft light on.	头发仅接收平滑发丝光照，不包含游戏原生日光，用于检查着色效果。需要开启“平滑发丝光照（消除面片感）”。
 Hair nearer than this in front of hair casts no hard shadow on it. Higher: fewer blots from ponytails and thick fringes, but an ear's or a hat brim's shadow on the hair starts that far from where they touch. No cost.	前方距离小于该值的发丝不会对后方头发投射硬阴影。数值越高，马尾和厚刘海产生的黑斑越少，但耳朵或帽檐投在头发上的阴影起点也会后移相应距离。无开销。
 Hair's highlights get narrower and brighter (ears, tails and fur too). 0 off. "Less shimmer" calms any sparkle.	使头发高光更收窄、更明亮（同样作用于耳朵、尾巴和毛皮）。0 为关闭。开启“减少光滑表面闪烁”可抑制闪烁。
 Hair's shadow by how much hair the light crosses, instead of yes or no.\nCost: Almost free by day, Medium at night, and about 38 MB of video memory.	根据光线穿过的发量计算头发阴影，而非简单的全有或全无。\n开销：白天几乎无开销，夜间为中，并占用约 38 MB 显存。
-Hair's soft edges take the solid hair's motion and normals in ReShade, so motion blur moves them with the hair. Needs this zip's Crashpad.\nCost: Almost free.	头发柔和边缘在 ReShade 中沿用发丝主体的运动矢量与法线，使动态模糊能让边缘随头发同步移动。需要本压缩包内的 Crashpad。\n开销：几乎无开销。
+Hair's soft edges take the solid hair's motion and normals in ReShade, so motion blur moves them with the hair. Lightwarden Motion Blur and Crashpad read them.\nCost: Almost free.	头发柔和边缘在 ReShade 中沿用发丝主体的运动矢量与法线，使动态模糊能让边缘随头发同步移动。供 Lightwarden 动态模糊与 Crashpad 读取。\n开销：几乎无开销。
+Halls and covered rooms: looked for while there is weather fog, mist or sand.	大厅与室内：有天气雾、薄雾或风沙时识别。
+Halls and covered rooms: neither fog, mist nor sand is ticked above.	大厅与室内：上方未勾选雾、薄雾或风沙。
+Halls and covered rooms: the map failed (see the log).	大厅与室内：识别失败，请查看日志。
+Halls and covered rooms: the map's shared memory couldn't be made.	大厅与室内：无法创建共享内存。
+Halls and covered rooms: this zone is set to "Keep".	大厅与室内：当前区域设为“保留”。
+Halls, shops and caves that stand in an outdoor zone: the weather's fog, the ground mists and the blown sand ticked above stay out of them, and fog drifts in only a little at open doors. Places with open sides (bridges, awnings, porches) keep theirs; snow on the wind starts under no roof at all.\nCost: almost free, and only while there is weather fog, mist or blown sand (an estimate).	位于户外区域的大厅、商店和洞穴：上方勾选的天气雾、地面薄雾和风沙不会进入，仅在敞开的门口少量飘入。侧面开放的位置（桥下、雨棚、门廊）保持不变；所有屋顶下都不会起风雪。\n开销：几乎无开销，仅在有天气雾、薄雾或风沙时产生（估算）。
 Hands the finished frame without the UI to frame generation that takes it, so it doesn't smear the UI.	将不含 UI 的最终画面交给支持的帧生成技术，避免 UI 被涂抹变形。
 Height changes bigger than this in one frame (a drop, a teleport) pass at once.	单帧内高度变化大于此值（坠落、传送）时直接跳过平滑立即生效。
+Held off after a start that didn't get far: untick and tick it to try again.	上次启动异常已暂停 · 请重新勾选
 Hides the wind streaks the game draws round you when flying. Two kinds of effect draw them, and both are hidden at first. To find which one you see, pick one kind below and look while flying. A draw is hidden only when its shaders and textures are exactly the ones seen when flying, so other effects are left alone.\nCost: none (the game's draw is skipped).	隐藏飞行时游戏在你周围绘制的风线。有两种效果会绘制风线，默认均隐藏。要分辨你看到的是哪一种，可在下方单选一种并在飞行时观察。只有着色器与纹理完全匹配飞行风线时才会隐藏，不影响其他特效。\n开销：无（直接跳过游戏绘制）。
 Higher: a smaller, brighter highlight. It never gets smaller than about a pixel, so it doesn't flicker. No cost.	越高：高光越小越亮。不会小于约 1 像素，因此不会闪烁。无开销。
 Highlights aim at the lamp's nearest part, so a large lamp's reflection on a wet floor keeps its shape.\nCost: about the same.	高光朝向灯具最近的部分，使大型灯具在潮湿地面上的反射保持原有形状。\n开销：大致相同。
+Hold Ctrl and turn the wheel over the picture: up focuses farther, down nearer.\nThe camera doesn't zoom (nor take clicks) while Ctrl is held. It switches to a fixed distance, from where it's\nfocused now. Not with the face / eye autofocus, which keeps choosing by itself.\nCost: none.	按住 Ctrl 并在画面上滚动滚轮：向上对焦更远，向下更近。\n按住 Ctrl 时镜头不缩放，也不响应点击。会从当前焦点切换为固定距离。\n使用面部或眼部自动对焦时无效。\n开销：无。
 Holds the see-through tips of hair to the light on the hair they grow from, so shadowed hair doesn't get bright tips. Needs "Edges get the core's GI and AO".	让半透明发梢沿用相连发丝主体的光照，避免处于阴影中的头发出现发亮发梢。需要开启“边缘沿用主体的全局光照和环境光遮蔽”。
 Holds the snow's edge at a roof still as the camera moves, instead of creeping and snapping back.\nCost: Almost free (an estimate).	摄像机移动时固定屋顶处的积雪边缘，避免蠕动和跳回。\n开销：几乎无开销（估算）。
 How big a glint looks (1: about 1.5 pixels across, never less). Bigger glints are fewer, so they keep their room.	闪光点看起来有多大（1 约为 1.5 像素宽，不会更小）。闪光点越大，数量就越少，避免挤在一起。
@@ -315,12 +343,14 @@ How bright the lamps' light in the fog is. 1 as the fog's own amount gives it; r
 How bright the lines are against the game's own strength for the zone. 1 to start.	焦散光纹相对于游戏该区域原生强度的亮度。推荐初始值 1。
 How bright the soft light is. 1.15 keeps sunlit hair as bright as the game's on average (measured with the sun behind the camera). Lower it if hair looks too bright from the side. No cost.	柔和光照的亮度。1.15 可使受光头发平均亮度与游戏原生一致（在太阳位于摄像机后方时测得）。如果侧面看起来太亮可调低。无开销。
 How bright the spells' light in the mist is (1 as the GI takes it); try 4-8 in thin mist.	技能在薄雾中的光照亮度（1 与全局光照强度一致）；较淡的薄雾中可尝试 4–8。
+How bright white looks: a white wall in daylight, and the game's UI. Lower gives a dimmer picture with more room for highlights; about 200 is a good start.	白色的显示亮度，影响日光下的白墙和游戏界面。调低画面更暗，但高光余量更大；建议从 200 左右开始。
 How dark hair's own near shadow stays. 0: none of it (and no cost). 1: as before. Between: lighter, at the cost above.	头发自身近处阴影的暗度。0：完全关闭（无开销）；1：保持原暗度；介于两者之间则阴影变浅，但仍有上述开销。
 How dark the side away from the sun gets: at 1 it loses up to 70 % of the sun's light, at 0.5 up to 35 %. Only where the sun (or the moon) reaches the smoke.	背光面的变暗程度：设为 1 时最多衰减 70% 的日光，设为 0.5 时最多衰减 35%。仅在太阳（或月亮）照到烟雾处生效。
 How deep light gets into a tree. Lower: only the outer leaves glow. Higher: whole bushes light up.	光线渗入树冠的深度。越低：仅外层叶片发光。越高：整棵灌木都被照亮。
 How far a skirt's front follows a raised thigh before the game's cloth takes over. 0: as animated. Raise it if a long skirt clips a raised leg.	在游戏布料物理接管前，裙摆前片跟随抬起大腿的幅度。0：按原动画。如果长裙与抬起的腿穿模，可调高此项。
 How far behind what's seen of a character it's taken to be solid. Too thin and the shadow breaks up; too thick and it reaches a little past them (rays passing just behind them count too).	将角色可见表面后方多深处视作实心。太薄会导致阴影碎裂；太厚会导致阴影略微超出角色轮廓（紧贴其后方经过的射线也会计入）。
 How far characters are pushed from the lamp in its shadow map. About 0.3 keeps small shadows.	角色在灯具阴影贴图中远离灯具的偏移量。约 0.3 可保留细小阴影。
+How far each notch moves the focus, as a share of the distance.\nSmall for fine focus wide open, bigger to travel quickly.	滚轮每格移动的对焦距离比例。\n大光圈精细对焦用小值，快速移动用大值。
 How far each of the sun's five shadow zones reaches. Dynamic suits big maps: the zones are scaled to the map's size, with wider blending between them.	太阳五个阴影级联各自覆盖的距离。动态模式适合大地图：级联会随地图大小缩放，且各区过渡更宽。
 How far from each spot toward its lamp characters are looked for: a character farther than this from the floor or wall casts nothing on it. Farther: longer shadows, the same 16 steps spread thinner.	从各处朝向对应灯具搜索角色的距离：角色距地面或墙面超过此距离时，不会在上面投射阴影。距离越远阴影越长，但同样的 16 步采样会更稀疏。
 How far from the surface it looks for something between it and the lamp. Short = only tight contact. Its edge softens with the gap by Lamp size, like the rest of the lamp's shadow.	从表面朝灯具方向搜索遮挡物的距离。越短越只保留贴近接触处的阴影。边缘会随间距按“光源尺寸”柔化，与灯光其余阴影一致。
@@ -403,6 +433,7 @@ How much of the last frames each frame keeps: smoother shafts, but a moving shad
 How much of the picture round the point is read. Small: just what's under the point (an eye).\nLarger: steadier on something that moves. Nearer things inside the area count for more.	读取采样点周围画面的范围。较小：仅采样该点处（如眼睛）。\n较大：在移动物体上更稳定。区域内较近的物体权重更高。
 How much of the sky each weather's clouds cover, from 0 (none) to 1 (all of it). Each starts at Lightwarden's first guess (never tuned); move one and it is saved as yours, and "as before" beside it puts the guess back. The weather you are in now is marked, and its slider shows at once (a weather change still eases: with "Weather changes: one ramp" over the game's own change, about 20 seconds). "Cover: + the weather's" above is added on top of all of them.	设置每种天气的云层覆盖度，从 0（无云）到 1（满云）。每项初始均为 Lightwarden 的粗略估算值（未经逐一微调）；拖动后即保存为你的设定，点击旁边的还原按钮即可恢复估算值。当前天气会有标记，拖动其滑块会立即生效（切换天气时仍会平滑过渡：开启“天气变化共用过渡曲线”后会同步游戏自身的天气切换时长，约 20 秒）。上方的“叠加天气覆盖度”会叠加在所有天气之上。
 How much of the sky's shade applies at full cover (x cover below it). 1: all of it.	全阴时天空遮蔽生效的比例（未满云时按当前覆盖度等比缩放）。1：全部生效。
+How much of the style is on the picture: 0 is the look's own. Moving it sets the style's sliders again, so set it before you change them.	风格作用于画面的强度，0 为预设原值。拖动会重新写入风格滑块，请先调强度再微调。
 How much of the sun our clouds take away on the ground (1: all that the march says; 0: none).	体积云在地面上遮挡日光的比例（1：按光线步进结果完全遮挡；0：不遮挡）。
 How much of the wind's speed the drops take, leaning them (about 4 degrees in still rain at 0.3, 25 in a gale).\nCost: none.	雨滴受风速倾斜的比例（0.3 时静雨倾斜约 4 度，暴风中约 25 度）。\n开销：无。
 How much of the wind's speed the flakes take: at 1 they go fully with it, at 0.3 a quiet snowfall leans about 25 degrees.\nCost: none.	雪花受风速影响的比例：设为 1 时完全随风飘动，0.3 时静雪倾斜约 25 度。\n开销：无。
@@ -422,9 +453,11 @@ How overcast it is follows how much sky our volumetric clouds cover, so the sky 
 How readily a texture passes the judge. Lower: only the plainest ground is tiled. Higher: more textures are, and sooner or later one with a pattern. 50 to start. It acts at once.	纹理通过判定的宽松程度。越低：仅最平淡的地面会进行平铺处理。越高：更多纹理会被处理，但迟早会误伤带图案的纹理。推荐初始值 50。立即生效。
 How sharply one hexagon gives way to the next. Low blends softly but washes out contrast. 6 to start.	相邻六边形过渡的锐利度。低值柔和混合但会冲淡对比度。推荐初始值 6。
 How solid a hair edge must be to count as hair in ReShade's depth. Lower: more edge stays sharp with the hair; higher: more blurs with the background.	发丝边缘的不透明度达到多少时，才在 ReShade 深度中计为头发。越低，越多边缘随头发保持锐利；越高，越多边缘随背景虚化。
+How tall someone of average height must look, as a share of the screen's height, to keep the extra draws. Higher leaves out more and saves more. The distance is where that is with your camera's field of view.	普通身高的角色在画面中至少要占屏幕高度的多少，才保留额外绘制。越高忽略越多，也越省性能。括号内为当前视野下对应的距离。
 How tall the tallest heaps can grow above the base.	云层最高可从云底向上堆积的高度。
 How tall the towering weathers' clouds grow (Thunder, Thunderstorms, Fair Skies' heaps); the flat decks barely change. Taller costs more steps.	高耸云系天气（打雷、雷雨、晴朗时的积云）的云层高度倍率；平层云几乎不受影响。越高步进开销越大。
-How the finished picture is graded: colour, contrast, grain, bloom. "The look's own" puts it back. Make your own in Tools > Presets (Save as, "A picture style").\nCost: none.	最终画面的调色风格，包含色彩、对比度、颗粒和泛光。选择“预设原值”即可恢复默认。你也可以在“工具 > 预设管理”中点击“另存为”并选择“画面风格”来创建自己的方案。\n开销：无。
+How the finished picture is graded, over any look: colour, contrast, grain, glow. "The look's own" puts yours back. A style moves the sliders on these pages, and you can go on from there.\nCost: none.	最终画面的调色风格，可叠加在任意预设上：色彩、对比度、颗粒与辉光。选择“预设原值”即可恢复。风格会调整这些页面的滑块，你可以在此基础上继续修改。\n开销：无。
+How the finished picture is graded, over any look: colour, contrast, grain, glow. "The look's own" puts yours back. Save your own in Picture > Grade.\nCost: none.	最终画面的调色风格，可叠加在任意预设上：色彩、对比度、颗粒与辉光。选择“预设原值”即可恢复。可在“后期 > 调色”中保存自己的风格。\n开销：无。
 How the water itself looks: refraction, caustics, surface depth and light shafts under water.\nCost: Low to Medium, only with water in view.	水体本身的画面效果：折射、焦散、水面深度感和水下光柱。\n开销：低至中，仅在画面里有水时产生。
 How thick objects are assumed to be when a reflection ray passes behind them.	反射光线穿过物体后方时假定的物体厚度。
 How thick objects are assumed to be. Higher = more light blocked behind objects.	假定的物体厚度。数值越高，物体后方被遮挡的光线越多。
@@ -448,6 +481,8 @@ In GPose: the Camera page's "Focus in GPose" chooses the focus.	在集体动作�
 In Snow and Blizzards, snow settles on what faces up over about a minute and melts over five. The game lights it.	在小雪和暴雪天气里，朝上的表面会在大约 1 分钟内慢慢积雪，并在大约 5 分钟内融化。积雪由游戏自带的光照来渲染。
 In a cloud break the game's own fog brightens too, so the beams show without Lightwarden's haze.\nCost: none.	在云层缝隙处，游戏自带的雾效也会跟着变亮，这样不开 Lightwarden 的薄雾也能看到光束。\n开销：无。
 In a held shot with nobody talking and several faces at different distances, sometimes one slow rack to the next face along.	在无人说话且有多张不同距离面孔的固定镜头中，偶尔缓慢地将焦点移至下一张面孔。
+In a house the game gives people its full fill light but shades the walls and floor, so people look lit by a flash. On: they take the shade of the room round them (1.00: all of it), and the night Camera light at any hour.\nCost: very low, and only in houses.	房屋内，游戏给角色完整补光，却压暗墙壁和地面，使角色像被闪光灯照亮。开启后，角色跟随周围房间的明暗（1.00 为完全跟随），并全天使用夜间相机补光。\n开销：极低，仅在房屋内产生。
+In a house: the room's shade isn't measured yet.	房屋内：正在测量房间明暗。
 In cloudy weather, ground under a break gets a clear day's sun while ground under cloud stays as it is.\nCost: next to nothing.	多云天气下，云隙下的地面会获得晴天的阳光，而云影下的地面保持原状。\n开销：微乎其微。
 In cloudy weather, how much brighter the fog is in a break than the game's dull fog: 1 no brighter (only the shafts' shadows), 3 to start, 6 a stylised blaze. Less as the weather clears.\nCost: none.	多云天气下，云隙处的雾效比游戏原本灰暗雾效亮多少倍：1 为不提亮（仅保留光束阴影），推荐 3，6 为风格化强光。随天气转晴而减弱。\n开销：无。
 In extreme close-ups, focus goes on the nearer eye and the f-stop rises until it is sharp (up to f/22).	在极近特写中，焦点会锁定较近的眼睛，光圈会自动收小直至该眼清晰（最高至 f/22）。
@@ -486,11 +521,13 @@ Lamps, spell effects and mounts make no ghosts or halo: only their streak (and t
 Lamps, torches and windows near you cast proper shadows.\nCost: Varies with how many lamps are near; more in crowds.	你附近的灯具、火把和窗户会投射真实阴影。\n开销：取决于附近灯具的数量，人多时会更高。
 Lanterns, lit windows, crystals and other glowing things light their surroundings, from the game's own glare mask. 1 is the glow's real brightness; 0 off.	提灯、亮着的窗户、水晶和其他发光物体会利用游戏自带的辉光遮罩照亮周围。1 为发光体原本的真实亮度，0 为关闭。
 Larger finds wide valleys; smaller finds small dips.	数值较大时识别宽阔山谷；较小时识别细小凹陷。
+Late autumn everywhere: the greens turn gold and the rest stays as it is.	处处深秋：绿色变为金黄，其余不变。
 Leans the game's own snow and rain further with the wind (at 3: snow about 10 degrees, rain about 35).\nCost: none to measure.	让游戏自带的雨雪随风倾斜得更明显（设为 3 时，雪约倾斜 10 度，雨约 35 度）。\n开销：几乎没有可测开销。
 Leaves let sunlight through: the outer leaves glow when you look toward the sun. Needs the game's Shadow Softening on Weak or Strong.	树叶透射阳光：面向太阳时外层树叶会发亮。需要将游戏的“阴影柔和度”设为“弱”或“强”。
 Leaves out the game's wobbling screen warp under water. No measurable cost.	禁用游戏水下晃动的屏幕扭曲。无可测开销。
 Leaves, fences and lattices cast the shadow of what you see, with light through the gaps. Lamps are baked again when this changes.	树叶、栅栏和格栅会按实际看到的形状投射阴影，缝隙间能透出光线。更改这个设置后会重新烘焙灯具阴影。
 Left half: today's noise; right half: the better noise. Compare the grain in rough reflections, glow shadows, fog shafts and AO, still and moving.	左半屏：当前噪声；右半屏：改进噪声。可对比粗糙反射、辉光阴影、雾中光束和环境光遮蔽在静止与运动时的颗粒感。
+Leica's Noctilux-M 50 mm f/1, the late E60 version: seven elements in six groups, ten aperture blades.\nFitted to the drawing in Leica's data sheet rather than taken from a patent, so it's close, not exact;\nits coatings are simulated like the others'.	徕卡 Noctilux-M 50 mm f/1 后期 E60 版：六组七片，十片光圈叶片。\n依据徕卡资料中的结构图拟合，并非取自专利，因此接近但不完全一致；\n镀膜与其他镜头一样为模拟。
 Lens flare:	镜头光晕：
 Lets bounced light bounce again (uses last frame's result).	让反弹光再次反弹（使用上一帧结果）。
 Lets the snow lie now, whatever the weather.	无论当前天气如何，立即让地面开始积雪。
@@ -510,6 +547,7 @@ Lightwarden 1.205.5: a fix for the look	Lightwarden 1.205.5：画质预设修复
 Lightwarden DoF blurs each effect (spells, glows) by its own distance, not by what's behind it. Needs Lightwarden DoF.	Lightwarden 景深会按特效（技能、辉光）自身的距离进行虚化，而非按后方物体的距离。需要开启 Lightwarden 景深。
 Lightwarden Finish adds a digital sensor's noise for the ISO: clean up to about 400, visible from about 3200, heavy from 25600; the deepest shadows the noisiest.	Lightwarden Finish 会按 ISO 添加数码传感器噪点：约 400 以下干净，约 3200 起可见，25600 起明显；最暗部噪点最多。
 Lightwarden Grade isn't loaded: turn it on above first (the pick is kept with its values).	Lightwarden Grade 未加载：请先在上方开启（所选项会随其数值一并保留）。
+Lightwarden Tonemap drew nothing: tick it in ReShade.	色调映射未生效 · 请在 ReShade 中勾选
 Lightwarden draws every shadowed lamp's light with soft shadows: sharp where things touch, softer farther away. Needs the add-on.	Lightwarden 会用柔和阴影绘制每盏带阴影灯具的光照：接触处锐利，越远越柔和。需要 ReShade 附加组件。
 Lightwarden draws the effects marked for the game's light into its HDR light buffer, in your ReShade order, right before the game's tonemap. With Lightwarden Tonemap on, ours replaces the game's tonemap. Everything else (depth of field, motion blur, the grade, sharpening, grain) stays on the finished picture.\nThe game's buffers must be the screen's size. With an upscaler drawing the scene smaller inside them (DLSS Quality and the like), the add-on 1.139 tells the effects which part is the scene (Light 1.2, Bloom 2.2, Diffusion 1.3, Halation 1.3, Tonemap 1.11 use it).\nThe first time a light effect is turned on, ReShade compiles it once (a few seconds without effects).	Lightwarden 会按你的 ReShade 列表顺序，在游戏色调映射之前，把标记为作用于游戏光照的效果绘制进游戏的 HDR 光照缓冲区。开启 Lightwarden Tonemap 后，它会取代游戏自带的色调映射；其余效果（景深、动态模糊、调色、锐化、颗粒）仍作用于最终画面。\n游戏缓冲区必须与屏幕尺寸一致。如果开启了超分辨率，导致场景在缓冲区内以较小尺寸绘制（例如 DLSS 质量模式），ReShade 附加组件 1.139 会将场景所在区域告知各效果（Light 1.2、Bloom 2.2、Diffusion 1.3、Halation 1.3、Tonemap 1.11 会用到）。\n首次开启光照效果时，ReShade 会编译一次，期间有几秒钟暂时看不到效果。
 Lightwarden draws the water with its own shaders; the water options below build on them.\nCost: Low to Medium, only with water in view.	Lightwarden 会用自己的着色器绘制水面，下面所有的水面选项都基于这个功能。\n开销：低至中，仅在画面里有水时产生。
@@ -522,6 +560,7 @@ Lightwarden's camera is off (Camera page): no ISO, so no ISO noise.	Lightwarden 
 Lightwarden's camera is on (Camera page): Lightwarden DoF's f-number comes from it (Cinema: the autofocus's f-stops below; Manual: its aperture; Auto: its own, or none).	Lightwarden 相机已开启（相机页）：Lightwarden DoF 的光圈值将由相机接管（电影模式采用下方自动对焦的光圈档；手动模式采用手动设定的光圈；自动模式采用自动光圈或不使用）。
 Lightwarden's fog: light shafts, lamps and spells lighting the mist, and ground mist that moves around you.\nCost: Medium; varies with the weather.	Lightwarden 雾效：包括体积光柱、能被灯具和技能照亮的薄雾，以及会随你移动而流动的地面薄雾。\n开销：中，随天气变化。
 Lightwarden's fog: shafts of light where the sun breaks through, and a lit haze where it reaches.\nCost: Medium; varies with the weather.	Lightwarden 雾效：阳光穿透处出现光束，光照区域呈现薄霾。\n开销：中；随天气变化。
+Lightwarden's own HDR picture, up to your screen's peak. Needs Windows HDR, Borderless Windowed and Lightwarden Tonemap in ReShade; the first time, it starts with the next game start.\nCost: one full-screen pass and about 20 MB.	Lightwarden 原生 HDR 画面，最高可达显示器峰值亮度。需要 Windows HDR、无边框窗口和 Lightwarden 色调映射；首次开启需重启游戏。\n开销：一次全屏通道及约 20 MB 显存。
 Lightwarden's own HDR picture, up to your screen's peak. Needs Windows HDR, Lightwarden Tonemap and "Lightwarden shows HDR itself" below (from the next game start); RTX HDR and Auto HDR off.	Lightwarden 原生 HDR 画面，最高可达显示器峰值亮度。需要开启 Windows HDR、Lightwarden 色调映射及下方的“由 Lightwarden 输出 HDR（重启游戏生效）”，并关闭 RTX HDR 和自动 HDR。
 Lightwarden's own blowing sand and snow (up to 50,000 particles) in windy weathers, and powder kicked up at feet.\nCost: Low. Needs Lightwarden's fog.	Lightwarden 自有的风沙与飞雪粒子（最多 50,000 个），在刮风天气中出现，脚边也会扬起粉雪或沙尘。\n开销：低。需要开启 Lightwarden 雾效。
 Lightwarden's own clouds in place of the game's cloud layer. The status line shows what they cost right now.\nCost: Medium.	使用 Lightwarden 自有的云层替换游戏云层。状态栏显示当前实时开销。\n开销：中。
@@ -550,7 +589,9 @@ Measuring what each option costs here: stand still and leave the camera alone.	�
 Metal gear gets glossier: smaller, sharper highlights and sharper reflections. Cloth, leather and skin are untouched. 0 off.	金属装备变得更有光泽：高光更小更锐利，反射更清晰。布料、皮革和皮肤不受影响。0 为关闭。
 Meter:	测光：
 Mist also fills hollows, valley floors and the water's surface.\nCost: three small passes, 1.3 MB.	薄雾也会积聚在低洼处、谷底和水面。\n开销：三个轻量通道，1.3 MB。
+Mist finer than the fog's grid shimmered in upright streaks as the camera moved. Each bit of fog now takes the mist at a point that moves a little every frame, blended with the last frames, except where the mist itself moved.\nCost: Low, and 12 MB of video memory (26 MB at Ultra).	比雾效网格更细的薄雾在镜头移动时会出现竖条闪烁。开启后逐帧微移采样点并与前几帧混合，薄雾自身移动处除外。\n开销：低，占用 12 MB 显存（极高为 26 MB）。
 Mist streams round walls, trunks and rocks.\nCost: Almost free, and 2 MB of video memory.	薄雾会绕过墙壁、树干和岩石流动。\n开销：几乎为零，占用 2 MB 显存。
+More depth for every day: stronger contrast, deeper shadows, quieter blues and greens; skin and lamplight stay warm.	适合日常的纵深感：对比更强、阴影更深、蓝绿更克制，肤色与灯光保持温暖。
 More samples = less grain in the blur (DLAA/TAA smooths most of it anyway).	采样数越多，模糊颗粒越少（DLAA/TAA 本身也会平滑大部分颗粒）。
 More steps: smoother beams, more cost (about in proportion).	步进数越多：光束越平滑，开销越高（基本成正比）。
 Most of the game's lamps cast no shadows, so their light goes through walls, crates and people. This switches the game's own lamp shadows on for the few lamps that light the spot around you and the camera most. Each shadowed lamp makes the game draw a shadow map for it: the scenery once when the lamp is picked, characters every frame. Lamps are picked a few metres before you walk into their light and kept a little after you leave it, so the switch happens out of sight.	游戏中的大多数灯具默认不投射阴影，因此灯光会穿透墙壁、箱子和人物。此功能会为对你和镜头周围照明影响最大的几盏灯开启游戏自带的灯光阴影。每盏带阴影的灯都需要游戏绘制一张阴影贴图：场景只在选中该灯时绘制一次，角色则每帧绘制。灯具会在你走入其光照范围前数米提前选中，离开后再短暂保留，让切换过程不易察觉。
@@ -563,6 +604,7 @@ NVIDIA DLSS: its model and render size (RTX cards). AMD FSR: AMD's newer FSR in 
 Needs "Light shafts in the fog" (the Fog page).	需要开启“雾中光束”（“雾效”页）。
 Needs "Planar reflections" on, to know the water's height.	需要开启“平面反射”以获取水面高度。
 Needs Lightwarden Tonemap for the exposure, and Lightwarden DoF, Motion Blur and Finish for the aperture, shutter and noise.	曝光需要 Lightwarden 色调映射；光圈、快门和噪点分别需要 Lightwarden 景深、动态模糊和最终处理。
+Needs a newer ReShade add-on (this one doesn't know the size rule): nobody is left out for their size.	需要更新 ReShade 附加组件，当前版本不支持按尺寸忽略。
 Needs the Lightwarden add-on 0.89 or later.	需要 Lightwarden 附加组件 0.89 或更高版本。
 Needs the ReShade add-on 0.70 or newer.	需要 ReShade 附加组件 0.70 或更高版本。
 Needs the ReShade add-on 1.36: all of them are lit until it is installed.	需要 ReShade 附加组件 1.36：安装前所有像素都会被照亮。
@@ -576,10 +618,13 @@ No caustics and no depth effect on the water's surface.	关闭水面的焦散和
 No depth effect on the water's surface.	关闭水面的深度效果。
 No lamp at this light: dimmed at night (Lights without a lamp, at night). Keep it at the game's strength.	此光源处无灯具：夜间已按“夜间无灯具光源”调暗。点击可保留游戏默认强度。
 No more than the standard 40 samples; only lowers a higher setting.	采样数不超过标准的 40 次；只在当前设置更高时才会往下调。
+No puddles on stream beds, the sea's floor or anything else that lies under water. Goes by the zone's own water surfaces.\nCost: almost free (an estimate).	河床、海底等水下位置不生成水洼。依据区域自身的水面判断。\n开销：几乎无开销（估算）。
 No refraction, caustics, surface depth or light shafts under water.	关闭水下折射、焦散、水面深度效果和水下光束。
+No snow on stream beds, the sea's floor or anything else that lies under water, and a few centimetres of bare ground along the water's edge. Goes by the zone's own water surfaces.\nCost: almost free (an estimate).	河床、海底等水下位置不积雪，水边留出几厘米裸露地面。依据区域自身的水面判断。\n开销：几乎无开销（估算）。
 No window glass among them.	其中没有窗户玻璃。
 None in play at all (then it costs nothing in play either).	正常游玩时完全关闭（此时也不会产生任何开销）。
 Not available now: ReShade isn't answering, or this effect isn't loaded in ReShade.	当前不可用：ReShade 未响应，或此效果未在 ReShade 中加载。
+Not in a house.	当前不在房屋内。
 Nothing changes. You can load "Default" later from the preset list at the top of this window.	不会做任何更改。你稍后可在此窗口顶部的预设列表中加载“默认”。
 Nothing counts as thinner than this. 0.5 cm to start. Raise it if thin parts (a chain, a strap, a lock of hair) lose their contact shadow; lower it if they still cast too wide a band.	物体厚度下限。推荐 0.5 cm。若细小部分（链条、绑带、发丝）丢失接触阴影请调高；若阴影带过宽请调低。
 Nothing nearer is touched, so sparkle and glints near you keep their twinkle.\nCost: none.	此距离以内的区域不受影响，让你附近的闪光和高光保持灵动。\n开销：无。
@@ -589,12 +634,14 @@ Nubis-style shapes: flat bases, taller billowing crowns on dense clouds, wisps o
 Objects take the focus after 0.5-0.7 s and let go after 0.8 s, instead of flicking on and off.	物体会在 0.5-0.7 秒后获得焦点，并在 0.8 秒后释放，避免来回闪烁切换。
 Of the 16,384, this many are updated each frame, in turn: more follows changes sooner and costs more GPU time.	全部 16,384 个探针中，每帧按此数量轮流更新：数值越高，响应光照变化越快，GPU 开销也越大。
 Off by default. Off: in cutscenes the feet are exactly as the game animates them.	默认关闭。关闭时：过场动画中的脚部位置完全按游戏动画表现。
+Off here.	此处已关闭。
 Off: Lightwarden DoF draws nothing in this mode (and costs next to nothing).	关闭：Lightwarden 景深在此模式下不绘制任何内容（开销几乎为零）。
 Off: each feature's main switch and its largest parts. On: every part of every feature too.	关闭：仅测量各功能的主开关和主要部分。开启：同时测量各功能的全部细分选项。
 Off: in cutscenes and GPose every character is drawn in full, whatever the numbers above.	关闭：无论上方数量如何设置，过场动画和集体动作中都会完整绘制所有角色。
 Off: motes stay, for window light. They need Lightwarden's fog pass, so with motes kept that pass still runs in the room (its usual cost).	关闭：保留浮尘，用于表现窗光。浮尘依赖 Lightwarden 雾效通道，因此保留浮尘时室内仍会运行该通道（常规开销）。
 Off: only your own character.	关闭：仅作用于你自己的角色。
 Off: only your own character. On: also the 10 nearest characters within 20 m.	关闭：仅作用于你自己的角色。开启：同时作用于 20 m 内最近的 10 名角色。
+Off: the SDR picture.	已关闭，当前为 SDR 画面。
 Off: the box shows for a moment when the subject changes. On: it stays (untick it for screenshots).\nCost: none.	关闭：焦点目标切换时短暂显示提示框。开启：常驻显示（截图时请取消勾选）。\n开销：无。
 Off: the game draws its wind, the same picture as without this. On: the kinds chosen below are left out.	关闭：正常显示游戏原生的风线效果。开启：隐藏下方选中的风线类型。
 Off: the game draws them all, the same picture as without this. On: the list below; nothing is hidden until you tick it.	关闭：游戏全部正常绘制。开启：使用下方列表；在勾选前不会隐藏任何内容。
@@ -612,7 +659,8 @@ On rough surfaces, reflections along outlines stop picking up what's behind or i
 On something the camera follows (you running or riding), the GI from earlier frames is kept, so it's steadier and less noisy there. Off: it starts over on anything that moved.\nCost: none.	对镜头跟随的目标（如奔跑或骑乘中的角色），保留前几帧的全局光照，使其更稳定、噪点更少。关闭：任何移动物体都会重新计算。\n开销：无。
 On the ground textures you mark in the picker below (sand, snowy ground, frost). A mark is kept by the texture's picture, beside the hex tiling's picks, so it holds after a restart and wherever the game uses it.	作用于下方选择器中标记的地面纹理（沙地、雪地、霜地）。标记按纹理图像保存在六边形平铺选项旁，重启后依然有效，且在所有使用该纹理处生效。
 On: also tiles any scenery texture the add-on takes for natural ground. It's sometimes wrong; right-click a texture in the picker to exclude it.	开启：凡是 ReShade 附加组件判定为自然地面的场景纹理都会一并平铺。偶尔会有误判，在选择器中右键点击纹理即可排除。
-On: characters beyond the gear reflections' number aren't drawn again in still water's mirror. Saves a millisecond or two by the water in a crowd.	开启：超出装备反射数量上限的角色，不再在静水镜面中重复绘制。人多在水边时可节省一两毫秒。
+On: anyone who looks smaller than the size below gets none of these extra draws, whatever the numbers above. You always keep yours.\nCost: saves GPU and CPU time in crowds, the most when many are far away.	开启：画面中小于下方尺寸的角色不做这些额外绘制，不受上方人数影响。你自己始终保留。\n开销：人多时节省 GPU 与 CPU 时间，远处角色越多越明显。
+On: anyone without gear reflections (beyond the number, or too small on screen) isn't drawn again in still water's mirror either. Saves a millisecond or two by the water in a crowd.	开启：没有装备反射的角色（超出数量上限或在画面中过小），也不再在静水镜面中重复绘制。人多在水边时可节省一两毫秒。
 On: copies of a zone's map (quest cutscenes, solo duties) get its clouds and overcast light too. Dungeons and trials keep the game's sky either way.	开启：区域地图的副本场景（任务过场动画、单人任务）也会应用该区域的云层和阴天光照。迷宫和讨伐歼灭战始终保留游戏原生天空。
 On: each GPose starts at the meter's exposure for your settings. Off: the same settings give the same exposure as last time, wherever you are (like a real camera left in manual).	开启：每次进入集体动作时使用测光值作为初始曝光。关闭：相同参数在任何地点都给出与上次相同的曝光（如同保持手动挡的真实相机）。
 On: every setting, in tabs, with this page as one of them. Off: only this page.\nCost: none.	开启：以标签页显示所有设置，当前页面作为其中一页。关闭：仅显示当前页面。\n开销：无。
@@ -621,7 +669,7 @@ On: feet's corrections are forgotten at every camera cut and ease back in. Off: 
 On: in a cutscene replayed from an inn, your light edits, the lamp bake, the clouds and the overcast light go by the zone whose map is loaded. No cost.	开启：在旅馆回放过场动画时，光源编辑、灯具烘焙、云层和阴天光照均按当前加载地图所属区域生效。无开销。
 On: only the aetheryte's own glow is dimmed. Off: the old way, everything the effect pass adds round it.	开启：仅调暗以太之光自身的辉光。关闭：沿用旧方式，连同特效通道在其周围叠加的所有光效一并调暗。
 On: sand, snow and motes blow the way the game's own wind does (once a tree or banner has been drawn). Off: the fog's own direction. The clouds keep their own wind.	开启后，风沙、雪花和浮尘会顺着游戏自带的风向飘动（前提是画面里渲染过树木或旗帜）。关闭后改用雾效自己的风向。云层始终保持自己的风向。
-On: that share appears only on ground where the game draws footprints (snow and sand). It starts with your first steps there.	开启：该部分仅出现在游戏会绘制脚印的地面（雪地和沙地），并从你踏出第一步时开始显现。
+On: that share appears only on ground that takes footprints (snow and sand) or where Lightwarden's snow lies, and near where you last walked on it. It starts with your first steps there.	开启：该部分仅出现在能留下脚印的地面（雪地和沙地）或 Lightwarden 积雪处，且在你最近走过的位置附近。从你踏出第一步时开始显现。
 On: the fill is lowered only where the GI sees more blocked than the game's baked shade, so enclosed places don't get darkened twice. No cost.	开启：仅当全局光照检测到的遮挡强于游戏烘焙阴影时才压低补光，避免封闭空间被重复压暗。无开销。
 On: the fill under trees and roofs follows how much sky each point sees, fading past the edge. Off: hard-edged blocks from the roof map.\nCost: Low (an estimate).	开启：树木和屋顶下的补光会根据各点可见的天空比例渐变，并在边缘柔和淡出。关闭：使用屋顶贴图的硬边遮蔽。\n开销：低（估算）。
 On: the fog's shadow, haze and lamp shafts are left out indoors too. With everything off, the fog pass stops in the room.	开启：在室内一并排除雾效阴影、薄霾和灯光光束。若室内相关效果全部停用，雾效通道将在室内停止运行。
@@ -632,11 +680,13 @@ Once this many lie, no more land until some have melted, so heavy snow doesn't s
 One camera for the whole game, set like a real one, switching mode by what you're doing: gameplay, cutscenes, GPose. It sets Lightwarden Tonemap's exposure, Lightwarden DoF's aperture, Lightwarden Motion Blur's shutter and Lightwarden Finish's sensor noise; with it off each effect uses its own settings again. Lightwarden Light's exposure stays a trim on top.	用一台模拟真实相机的统一相机控制全游戏，并根据当前状态自动切换模式（正常游玩、过场动画、集体动作）。它会统一控制 Lightwarden Tonemap 的曝光、Lightwarden DoF 的光圈、Lightwarden Motion Blur 的快门与 Lightwarden Finish 的传感器噪点；关闭后各效果恢复各自独立设置。Lightwarden Light 的曝光仍作为额外微调独立叠加。
 One line: who made it, for what card and resolution. Shown under the preset bar and in the load summary.	一行简介：作者、适用显卡和分辨率。显示在预设栏下方和加载摘要中。
 One step back: everything as it was before the last load or reset.	回退一步：恢复到上次加载或重置前的全部状态。
+One street lamp and no other light: all amber, coarse grain.	只有一盏路灯：满目琥珀色，颗粒粗粝。
 Only surfaces the game marks as rained on get wet, so covered spots stay dry. If nothing gets wet in rain, turn this off.	只有游戏标记为淋雨的表面才会变湿，有遮挡的地方保持干燥。如果下雨时地面完全没有变湿，把这个选项关掉就行。
 Only the front of things is on screen, so how deep they are is a guess. Higher: light passing just behind a thin post or a character is blocked too (shadows too long). Lower: light can sneak behind thick things.	屏幕上只有物体正面，因此厚度只能靠估算。过高：细柱或角色后方较近处的光线也会被挡住（阴影过长）。过低：光线可能穿过厚物体漏出。
 Only the lamp shadows the game draws itself.	只保留游戏自带的灯光阴影。
 Only the nearest lamps get soft lookups; the rest get the game's cheaper one. 0 every lamp.	仅最近的灯具使用柔和采样，其余使用游戏自带、开销更低的采样方式。设为 0 表示应用于所有灯具。
 Only this many lamps nearest the camera get full Map size for character shadows; the rest at most x2. 0: every lamp (very heavy in a crowd).	仅离镜头最近的此数量灯具按完整“贴图尺寸”渲染角色阴影，其余最高 x2。设为 0 表示应用于所有灯具（人多处开销极高）。
+Only what spells, fire and other effects add counts as their light, not the glow of fog or mist. Off: a misty doorway can light the room next to it.\nCost: Almost free (one small copy of the screen).	仅将技能、火焰等特效增加的亮度算作光源，不含雾气自身的亮度。关闭：起雾的门口可能照亮隔壁房间。\n开销：几乎无开销（一次小尺寸画面复制）。
 Only what's on screen is reflected: no mirror, so nothing off screen shows in the water.	只反射屏幕里的画面：关闭镜像反射，屏幕外的东西不会倒映在水里。
 Only while Lightwarden's AO is off: the game's own AO already darkens what's nearer than this, so the GI only counts what's farther. With Lightwarden's AO on, its radius is used and this does nothing. No cost.	只在关闭 Lightwarden 的 AO 时生效：游戏自带的 AO 已经压暗了这个距离内的区域，所以 GI 只计算更远的地方。开启 Lightwarden 的 AO 时会改用它的半径，这个设置不起作用。无开销。
 Our clouds' shade on the ground, written into the game's own cloud-shade map, so it sits under the clouds you see.\nCost: one small pass a frame.	把 Lightwarden 云层的地面阴影写进游戏自带的云影贴图里，让阴影准确落在你看到的云层下方。\n开销：每帧多一次很轻的渲染通道。
@@ -700,7 +750,7 @@ Rougher surfaces only use the blurred probe (cheaper, no grain).	更粗糙的表
 Rows of heavier drips from roof, awning and bridge edges within 12 m, in steady rain or heavier. Check the edges with the test view below.\nCost: Almost free (an estimate).	中雨及以上天气时，12 m 内的屋顶、雨棚和桥梁边缘会落下更密的一排水滴。可以用下面的调试画面查看边缘位置。\n开销：几乎没有（估算）。
 Samples along each ray: more is smoother and costs more (64 to start).	每条光线的采样数：越高越平滑，开销越大（推荐 64）。
 Samples per pixel. The noise changes every frame when Change the noise every frame (Soft sun shadows) is on, which DLAA, DLSS and TAA smooth out.	每像素采样数。开启“柔和日光阴影”中的“逐帧更新噪声”后，噪点会每帧变化，并由 DLAA、DLSS 和 TAA 平滑消除。
-Saves only the picture's grading (Grade, Finish, Bloom, Diffusion, Halation and their LUTs). It shows under "Picture style" on the Simple page.	仅保存画面调色部分（调色、最终处理、泛光、柔光、光晕及其 LUT）。保存后会显示在“常用”页面的“画面风格”中。
+Saves only the picture's grading (Grade, Finish, Bloom, Diffusion, Halation and their LUTs). It shows under "Picture style" on the Simple page and in Picture > Grade.	仅保存画面调色部分（调色、最终处理、泛光、柔光、光晕及其 LUT）。保存后会显示在“常用”页和“后期 > 调色”的“画面风格”中。
 Saves the picture before Lightwarden's tonemap as a 16-bit float EXR: linear light, nothing clipped, for grading elsewhere. Lightwarden Light and the pre-tonemap bloom, diffusion and halation are in it; depth of field, lens, grade and UI aren't.\nCost: none until pressed; a short hitch while it's copied.	将 Lightwarden 色调映射前的画面保存为 16 位浮点 EXR：线性光照、无裁切，便于外部调色。包含 Lightwarden Light 及色调映射前的泛光、柔光和光晕；不含景深、镜头、调色和 UI。\n开销：点击前无开销；复制时会有短暂卡顿。
 Saves the preset as ReShade's Save does, with a backup of the first save of the session.	与 ReShade 自带的保存功能相同，并会在本次会话首次保存时创建备份。
 Saving in a moment...	即将保存...
@@ -708,10 +758,13 @@ Saving...	正在保存...
 Scenery reflects only as much as its material says (no shine on leaves or dirt), walls darken only the probe part, and back-face hits are ignored.	场景仅按材质属性反射（树叶和泥土不反光），墙面仅压暗探针部分，并忽略背面命中。
 Screen-space global illumination inside the game's frame: light bouncing off sunlit and lamp-lit surfaces onto their surroundings, coloured by what it bounces off. It is added to the game's own diffuse light, so the game multiplies it by each surface's colour, and fog, water and particles stay on top. Takes the place of a ReShade GI effect: turn any other GI off while using this.	在游戏画面内计算的屏幕空间全局光照（GI）：阳光和灯光照到物体表面后，会把表面颜色带到反射光里，再照亮周围环境。它会直接叠加进游戏自带的漫反射光中，由游戏乘上各表面的固有色，雾效、水面和粒子也会正常叠在上面。它可以替代 ReShade 的 GI 效果，使用时记得关闭其他 GI。
 Seas and lakes worked out from thousands of wind waves, with no visible pattern.\nCost: Medium, on top of the wave trains.	由数千个风浪计算出的海洋和湖泊，无明显重复纹理。\n开销：中（在波列之上叠加）。
+See-through clothing takes the indirect light and AO of the character's solid parts next to it, so sheer and solid parts of an outfit match. Off: it gets no GI and the AO of whatever is behind it.\nCost: Low; a close-up of large sheer gear may take about half a millisecond (an estimate).	半透明衣物沿用旁边实心部位的间接光与环境光遮蔽，使同一套装备的薄纱与实心部分明暗一致。关闭：薄纱不接收全局光照，并沿用其背后物体的环境光遮蔽。\n开销：低；大面积薄纱特写约半毫秒（估算）。
+See-through gear took the motion of whatever was behind it, so motion blur smeared it like the background. It now takes the motion of the character's solid parts next to it.\nCost: Almost free.	半透明装备原先沿用背后物体的运动，动态模糊会把它与背景一起拖影。开启后改用旁边实心部位的运动。\n开销：几乎无开销。
 Sends every lamp and window as it was before you set any strength, to compare with yours; it switches within a second or two. Windows also show their own colour while it's on. Not saved; "Clear tests" turns it off.	临时将所有灯具和窗户恢复到你调整强度之前的状态，以便对比；一两秒内生效。开启时窗户还会显示自身颜色。不会保存；点击“结束测试”即可关闭。
 Set every control in this section back to the effect's default?	将本节中的所有控件恢复为该效果的默认值？
 Sets every row below at once. Ultra is the full look; each step down trades some detail for frame rate. Custom means the rows are at different levels.\nCost: Ultra is the heaviest, Low the lightest. How much a step saves depends on the scene: most in crowds, in rain and at night.	一次性调整下方所有项目。“极高”为完整画质；每降低一档都会以部分细节换取更高帧率。“自定义”表示各项目处于不同档位。\n开销：“极高”最高，“低”最低。每档节省的开销取决于场景，在人多、雨天和夜晚最为明显。
 Sets the cover and the fog density yourself, in any weather and zone, to see what the options do and to tune their strengths.	在任意天气和区域手动设定云量与雾效密度，以便观察各选项效果并调节强度。
+Sets the peak to what the screen tells Windows. The calibration app's number is usually closer.	使用屏幕向 Windows 报告的峰值。校准应用的数值通常更准。
 Sets the shutter to the third stop nearest the meter's exposure.	将快门设至最接近测光曝光值的三分之一档位。
 Setup, once:\n1. Quit the game. In the game folder rename ReshadeEffectShaderToggler.addon64 to ReshadeEffectShaderToggler.addon64.off.\n2. Start the game and tick "Draw ReShade's effects before the game's UI".\n3. In ReShade turn off Crashpad and ReBlur and turn on Lightwarden Motion Blur right after your depth of field.\n\nFrames with the UI hidden get ReShade's usual timing at the end of the frame.	一次性设置步骤：\n1. 退出游戏。在游戏目录中将 ReshadeEffectShaderToggler.addon64 重命名为 ReshadeEffectShaderToggler.addon64.off。\n2. 启动游戏并勾选“在游戏界面前绘制后期效果”。\n3. 在 ReShade 中关闭 Crashpad 和 ReBlur，开启 Lightwarden Motion Blur 并将其放在景深效果之后。\n\n隐藏界面时，ReShade 仍会按常规时机在帧末绘制。
 Shadow softness is estimated rather than traced, and the map is the game's own High size.	阴影柔和度改为估算而不是光线追踪，阴影贴图使用游戏原生的“高”尺寸。
@@ -735,6 +788,7 @@ Skin and hair get only this light (four times brighter), black where none comes 
 Skin, eyes and hair, and how many nearby characters get gear reflections, older gear's metal and shadows in lamps' glow (outside cutscenes and GPose). With "Leave the others out of the water's mirror too" on, the rest also leave the water's mirror.\nCost: Low on your own; Heavy in crowds.	控制皮肤、眼睛和头发渲染，以及周围有多少名角色享有装备反射、旧装备金属和灯光辉光阴影（过场与集体动作除外）。开启“水面镜像也排除其他对象”时，其余角色也不会进入水面镜像。\n开销：独处时低，人多时高。
 Skips redrawing scenery the mirror can't see (outside its view or under the water); the reflection is the same. Saves part of its CPU time.	跳过重绘镜面看不到的场景（视野外或水下）；反射效果不变。可节省部分 CPU 开销。
 Skips those effect fix-ups while the fog is too thin to change them, saving draws in busy towns.	雾效薄到无法产生影响时跳过这些特效修正，在繁华城镇可节省绘制次数。
+Slide film in the wrong bath: blue shadows, yellow-green lights, colours that clash a little.	用错药水的反转片：蓝色阴影、黄绿高光、略带冲突的色彩。
 Slightly coarser fog; no fine ground fog.	雾效略微粗糙，关闭精细地雾。
 Slightly shorter reflection rays.	稍微缩短反射光线的距离。
 Slightly simpler skin; light through thin skin from 4 lights at most; the extra character work for you and the 5 nearest at most.	皮肤渲染略微简化；薄皮肤透光最多计算 4 盏灯；额外的角色渲染效果只应用在你自己和最近的 5 名角色身上。
@@ -753,6 +807,7 @@ Soft sun shadows grow softer with cloud cover, as under a bright patch of sky. N
 Soft, tinted copies of the bright light, scaled through the centre of the screen: most mirrored across it, some on the same side, from small to large.	强光源经镜头折射形成的柔和彩色鬼影，沿屏幕中心向两侧缩放排布：多数位于中心对侧，少数位于同侧，大小不一。
 Softened by Lamp size (below), sharp where things touch. Off: one comparison per pixel (hard edges, cheapest).	按下方“光源尺寸”进行柔化，接触处保持锐利。关闭：每像素仅做一次采样比较（硬边缘，开销最低）。
 Some effects, like the water from /water, are drawn far brighter than anything round them, and Lightwarden's bloom spreads them into a white blob. This caps those streaks and sparks at a set brightness over the scene's average. It needs Lightwarden's tonemap.\nCost: next to none.	有些特效（比如 /water 的水花）亮度远高于周围环境，开着 Lightwarden 泛光会直接糊成一团白。这个选项会把这类亮条纹和火花限制在高于场景平均亮度的一定范围内。需要开启 Lightwarden 的色调映射。\n开销：几乎没有。
+Some lamps dimmed when a character came close: the fade at their light's edge and their contact shadows counted twice. This counts them once.\nCost: None.	角色靠近时部分灯具会变暗，原因是光照边缘衰减与接触阴影被重复计算。开启后只计算一次。\n开销：无。
 Some places light two lamps with one light between them. Its shadows are baked from each lamp's position and averaged, so shadows fall away from the lamps you see. Off: those lights get no baked shadows.	某些场景会在两盏灯具之间只放一个共用光源。开启后会分别从两盏灯的位置烘焙阴影并取平均，让阴影自然地从可见灯具向外投射。关闭时这类光源不烘焙阴影。
 Someone turned away and looking at their hands: focus goes to what they hold after 0.3 s, unless another face looks at the camera.	当角色背对镜头低头看双手时，0.3 秒后焦点会移至其手持物，除非有其他角色正面向镜头。
 Something held is followed with the hand as it moves, instead of measured afresh every frame.	随手部移动持续追踪手持物位置，而非每帧重新测距。
@@ -764,6 +819,8 @@ Spells, glowing mounts, fire and other effects light what's around them while th
 Spells, glows and sparks fade with Lightwarden's fog at their own distance instead of shining through thick fog.\nCost: Low, and about 79 MB of video memory (an estimate).	法术、辉光和火花会按自身距离随 Lightwarden 雾效衰减，而非穿透浓雾保持高亮。\n开销：低，约占 79 MB 显存（估算）。
 Spreads the frames evenly over the lens and softens each frame's own blur, so big bokeh comes out smooth instead of dotted. Needs Lightwarden DoF 4.3 for the soft blur.\nCost: none. Off: as before, to compare.	将帧均匀分布在镜头上并柔化单帧模糊，使大散景平滑细腻而非呈点状。柔和模糊需要 Lightwarden DoF 4.3。\n开销：无。关闭：恢复旧方式以便对比。
 Spreads the steps toward the lamp evenly on screen, so a long shadow's far end isn't missed and its edges don't break into thin strokes.\nCost: Low to Medium where lamps light characters.	在屏幕上把朝向灯具的步进采样分布得更均匀，避免长阴影末端漏算，也不会让阴影边缘断成细条。\n开销：灯光照到角色的地方为低到中。
+Starting.	正在启动。
+Starts with the next game start (not with a RenoDX add-on loaded).	重启游戏后生效（加载 RenoDX 时无效）。
 Steadies depth edges below 100 %: where near and far meet, each pixel takes the depth whose colour it matches, so the depth of field's edge stops flickering.\nCost: small.	在渲染比例低于 100% 时稳定深度边缘：近远交界处每个像素采用颜色最匹配的深度，消除景深边缘闪烁。\n开销：小。
 Stopped after an error (see the Dalamud log): the game's own light angle until Lightwarden reloads.	发生错误后已停止（详见 Dalamud 日志）：在 Lightwarden 重新加载前将使用游戏自带的光照角度。
 Stops it and goes back to the live picture.	停止拍摄并返回实时画面。
@@ -796,6 +853,7 @@ The AO's amount x (1 + this x the same), up to its own limit of 2.	环境光遮�
 The AO's radius x (1 + this x the larger of cover and fog), up to 10 m.	环境光遮蔽半径 ×（1 + 此值 × 云量与雾浓度的较大值），上限为 10 m。
 The AO's strength on grass, as a share of the Amount above. Lower it if grass looks blotchy or too dark; the ground under it keeps its AO.\nCost: none.	草地上的环境光遮蔽强度，按上方“用量”的比例计算。如果草地显得发花或过暗可以调低，草丛下方的地面仍会保留遮蔽。\n开销：无。
 The AO's strength on the leaves of trees and bushes, as a share of the Amount above.\nCost: none.	树木和灌木叶片上的环境光遮蔽强度，按上方“用量”的比例计算。\n开销：无。
+The First before its night came back: pale, warm, the light spilling over everything.	黑夜回归前的第一世界：苍白、温暖，光芒漫过一切。
 The GI alone (as "Bounce light only") with, in place of its own, the cache's light at each point as if nothing on screen hid it, or a colour for each cell (dark: not updated yet). No cost.	仅显示全局光照（同“仅反弹光”），但用缓存中各点的光照替代（如同屏幕内无遮挡），或为每个单元格着色（暗色表示尚未更新）。无开销。
 The GI also sees off screen, through a cache of the light round you in the world, now blended between its cells so their edges don't show. Needs the GI and "Lamps light the room from their glow". With ray tracing's "The world cache's rays through the rays' world" its light also sees characters and moving scenery.\nCost: Medium, and about 15 MB of video memory (an estimate).	通过缓存周围场景的光照，让全局光照也能感知屏幕外的区域，并在单元格之间进行平滑混合以消除接缝。需要开启全局光照与“灯具辉光照亮室内”。若同时开启光追中的“世界缓存射线使用光追世界”，缓存光照还能感知角色和移动景物。\n开销：中，约占 15 MB 显存（估算）。
 The GI bounces this frame's light instead of last frame's picture: no lag, but fog, glints and particles no longer bounce.\nCost: Low.	全局光照反弹本帧光照而非上一帧画面：无延迟，但雾效、闪光和粒子不再参与反弹。\n开销：低。
@@ -810,15 +868,19 @@ The altocumulus' and altostratus' height in the world (the cirrocumulus sit just
 The ambient occlusion grows broader and a little stronger with cover or fog, as an overcast sky gives. Needs Lightwarden's AO.\nCost: Low at full overcast (an estimate).	环境光遮蔽会随云量或雾浓度增加而扩大范围并略微增强，模拟阴天下的漫射阴影。需要开启 Lightwarden 环境光遮蔽。\n开销：完全阴天时为低（估算）。
 The aperture when nothing else sets one. Wide open the ghosts are soft discs; stopped down they're sharp polygons with a longer starburst.	无其他设置指定时的默认光圈。大光圈下鬼影呈柔和圆盘；收小光圈后呈锐利多边形，并伴随更长的星芒。
 The aperture's blades when the depth of field is off (with it on, Lightwarden_DoF.fx's blades,\nrotation and rounding). An even count gives as many starburst spikes, an odd count twice as many. Round: no spikes.	景深关闭时的光圈叶片数（开启时使用 Lightwarden_DoF.fx 的叶片、\n旋转与圆度）。偶数叶片产生等量星芒，奇数叶片产生两倍星芒。圆形：无星芒。
+The blockbuster grade: skin and lamplight stay warm, everything else leans to teal.	大片调色：肤色与灯光保持温暖，其余偏向青色。
 The brightest your screen shows (the Windows HDR Calibration tool's number: 510 on the AW3423DWF in True Black 400). Highlights roll off to this. Too high: the brightest lights clip to flat white.	屏幕能显示的最大亮度（即 Windows HDR 校准工具测得的数值，例如 AW3423DWF 在 True Black 400 下为 510）。高光会平滑过渡至此值；设得过高会导致最亮处过曝裁切为死白。
+The brightest your screen shows: the number the Windows HDR Calibration app gives you. Highlights roll off to it; too high and the brightest lights clip to flat white.	屏幕能显示的最大亮度，即 Windows HDR 校准应用给出的数值。高光会平滑过渡至此值；过高会导致最亮处裁切为死白。
 The budget serves the lamp taking the most screen first, not simply the nearest. No cost.	预算优先分配给屏幕占比最大的灯光，而非单纯按距离最近。无开销。
 The cap on the drops drawn. 80,000 to start. Cost: grows with the drops drawn; Medium at 80,000.	绘制雨滴数的上限，初始为 80,000。开销：随雨滴数增加；80,000 时为中。
 The cap on the flakes drawn. 50,000 to start. Cost: grows with the flakes drawn; Low at 50,000 (an estimate).	绘制雪花数的上限，初始为 50,000。开销：随雪花数增加；50,000 时为低（估算）。
 The catchlight in characters' eyes follows the Camera light setting, so eyes don't stay at full strength in a dark face.	角色眼中的眼神光跟随“相机补光”设置，避免脸部较暗时眼神光依然过亮。
+The city after midnight: indigo shadows, coral and pink light, no greens.	午夜后的城市：靛蓝阴影、珊瑚与粉色灯光，没有绿色。
 The cloud banks fade out as the sky nears fully clear or fully overcast, so clear skies stay clear and overcast skies keep few holes (Snow and Thunder skies close up).\nCost: none.	天空接近完全晴朗或完全阴沉时淡出云层，使晴空保持通透、阴天少留空隙（下雪和打雷天气的云层会合拢）。\n开销：无。
 The cloud shade follows the light on the ground, eased, so sunlit ground doesn't flicker at dawn and dusk or jump when the weather changes.\nCost: none. The fades are untested.	云影平滑跟随地面光照，防止黎明黄昏时受光地面闪烁或天气切换时跳变。\n开销：无。淡入淡出效果尚未充分测试。
-The coarsest bounced light; glows update every other frame, and lamps' glow doesn't light the room.	最粗糙的反弹光；自发光辉光隔帧更新，灯具的辉光不会照亮房间。
+The coarsest bounced light, and lamps' glow doesn't light the room.	最粗糙的反弹光，灯具的辉光不会照亮房间。
 The coarsest fog; the mist doesn't move around you, lamps cast no shadows in it, and spells don't light it.	最粗糙的雾效；薄雾不会绕着你流动，灯光在雾里没有阴影，技能也不会照亮雾气。
+The colour of a television with no station: blue-grey, flat, full of static.	没有信号的电视：蓝灰、平淡、布满噪点。
 The crests' glow takes the sun's colour mixed with the water's, twice as bright, as sunlight through the water. Still none where the water is in shade; the strength above sets how much.\nCost: none.	浪峰辉光会混合太阳色与水色并将亮度翻倍，模拟阳光穿透水波的效果。处于阴影中的水面仍无此效果；具体强度由上方的“波峰亮光强度”控制。\n开销：无。
 The edges borrow from several pixels of the solid hair, not just one, so long see-through hair doesn't break into bright and dark patches or flicker. Edges far from any solid hair keep more of their own light.\nCost: Low (an estimate).	边缘会从多个不透明发丝像素采样而非只采单个像素，防止半透明长发出现明暗斑块或闪烁。远离不透明发丝的边缘仍会保留更多自身光照。\n开销：低（估算）。
 The environment's sun and moon light (the main light with real shadows) goes to 0. Settles in about a second.	环境的太阳光与月光（带真实阴影的主光）归零。约 1 秒内过渡完成。
@@ -864,11 +926,13 @@ The game's own wave lift and foam follow the slider above too, so turning the te
 The game's picture replaced by the flare alone, to see what it does. Not saved for ReShade: the effect has its own.	将游戏画面替换为仅显示镜头光晕，以便观察效果。不会为 ReShade 保存：该效果有独立选项。
 The game's placed lights, to edit: the Light editor page.	如需编辑游戏放置的灯光，请前往“灯光编辑器”页。
 The game's placed lights: lamps, and fill lights that light a whole room, station or street evenly. Most fill lights cast no shadows, so they shine through walls, floors and ceilings. Listed: the lights whose range reaches you or the camera, brightest here first. Strength per light, saved for this zone; 1.00 = the game's. A copy of a zone's map (the game plays many quest cutscenes and solo duties in one) uses the zone's.	游戏放置的灯光：灯具，以及均匀照亮整个房间、站点或街道的补光。大多数补光不投射阴影，因此会穿透墙壁、地板和天花板。下方列出范围覆盖到你或镜头的灯光，按此处亮度降序排列。可按单盏灯调整强度并保存至当前区域；1.00 = 游戏原值。区域地图副本（许多任务过场动画与单人副本会使用）沿用原区域的设置。
+The game's roof map has small gaps in some ceilings, and snow lay under them in patches. On: a gap up to about 1.4 m across with roof going on to both sides counts as roof. It works with the edge held still (above).\nCost: almost free (an estimate).	游戏的屋顶贴图在部分天花板处有小缝隙，导致下方出现零星积雪。开启：两侧均为屋顶、宽约 1.4 m 以内的缝隙视为屋顶。需配合上方的“相机移动时稳定屋顶边缘”。\n开销：几乎无开销（估算）。
 The game's sky (colour, stars, moon, clouds) drawn into the mirror, so the far water reflects it cleanly.\nCost: Almost free.	将游戏天空（颜色、星星、月亮、云层）绘制到镜像反射中，使远方水面清晰反射天空。\n开销：几乎无开销。
 The game's smoke, mist and spray get Lightwarden's fog at their own distance, so they don't show through thick fog.\nCost: Low, and some CPU time in busy towns.	让游戏自带的烟雾、薄雾和水花按各自距离应用 Lightwarden 雾效，防止穿透浓雾显露出来。\n开销：低，繁忙城镇会消耗一些 CPU 时间。
 The game's wave maps slide with the wind instead of always west and north.\nNothing to slide while the texture above is at 0.	游戏波浪贴图随风向移动，而非始终向西和向北。\n上方纹理设为 0 时无可见效果。
 The ghosts' tints: 0 white (the colour of the light itself), 1 pastel, 2 full colour.	鬼影色彩饱和度：0 纯白（光源本身颜色），1 粉彩淡色，2 全彩。
 The glow column the game draws at aetherytes and shards, which isn't dimmed at night or in fog. 1 as drawn, 0 none.\nCost: a fraction of a ms while one is in view.	游戏在以太之光和水晶处绘制的辉光柱，夜晚或大雾中不会变暗。1 为原版，0 为关闭。\n开销：视野内有光柱时占用零点几毫秒。
+The grade, grain, glow and LUTs as they are now, under a name of yours. It joins this list.	将当前的调色、颗粒、辉光与 LUT 存为自定义风格，并加入此列表。
 The grid's step: closer shows finer bounce in a smaller box round you (32 x 16 x 32 probes whatever the step); changing it starts every probe again.	探针网格间距：间距越小，围绕你的覆盖范围越小但反弹光越精细（无论间距多少，总数均为 32 × 16 × 32 个探针）；修改后会重置所有探针。
 The haze takes the fog's own colour (the zone's, for the time of day); this scales it.	薄霾会沿用雾效本身的颜色（随当前地图与时段变化），此项用于缩放其亮度。
 The lamps lighting you and nearby characters most get a real shadow map of the characters, instead of a guess from the screen.\nCost: Low to Medium with two lamps, more in a crowd.	对你和附近角色照明最强的灯光将获得真实的角色阴影贴图，而非从屏幕估算。\n开销：两盏灯时为低至中，人多时更高。
@@ -903,15 +967,22 @@ The mirror at half resolution.	镜像反射降为半分辨率。
 The mirror only for water at least this wide on screen; fountains and puddles keep screen reflections and save the mirror's cost. 0 any size.	仅对屏幕宽度至少达到此值的水面启用镜像反射；喷泉和水洼保留屏幕空间反射以节省镜像反射开销。0 表示任意大小。
 The mist also thins where a spell is, as long as it lasts (it closes again as the fluid's mist does). Off: only the push and the swirl move it.	技能持续期间，所在处的薄雾也会变稀薄（随后随流体雾效重新合拢）。关闭：仅靠推力和漩涡拨动薄雾。
 The mist lies in large, slow banks that heave and drift.\nCost: small.	薄雾呈缓慢起伏漂移的大团雾带。\n开销：低。
+The mist on a deck, bridge or ledge ended in hard 4 m steps. It now eases off between floors at the same level only: a bridge and the road under it never mix.\nCost: Almost free.	平台、桥面和岩架上的薄雾原先以 4 m 硬边截止。开启后仅在同一高度的地面间柔和过渡，桥面与桥下道路不会混合。\n开销：几乎无开销。
 The mist sits on the same floors from every view.\nCost: Low while it gathers, then nothing.	无论从哪个视角看，薄雾都贴合在相同的地面高度上。\n开销：采集时为低，完成后无开销。
+The mist that moves round you is read at four points along the view in each bit of fog, so its swirls don't shimmer and stay sharp across the view.\nCost: Low, where that mist is.	在每格雾效中沿视线采样四次流动薄雾，使漩涡不闪烁并保持清晰。\n开销：低，仅在有该薄雾处产生。
 The most extra map area added each frame, nearest lamp first. Too much in a crowd can crash the GPU; 512 is about two lamps.	每帧最多新增的额外贴图面积，按最近灯光优先。人多时设得过高可能导致 GPU 崩溃；512 约等于两盏灯。
 The most roughness it may add (as GGX alpha squared; 0.18 as published), so a very bumpy surface can't go fully matte.	允许增加的最大粗糙度（以 GGX alpha 平方计；论文值为 0.18），防止极度凹凸的表面变成完全哑光。
 The motion blur: 180 is half of each frame's motion (film), 0 none.	动态模糊强度：180 表示每帧运动的一半（电影感），0 表示无。
 The nearest lamps with small character maps get Lightwarden's own sharper map, the same size every frame.\nCost: 128 MB a lamp and every character drawn again.	为附近原本只有低分辨率角色阴影贴图的灯光提供 Lightwarden 专属的更清晰贴图，每帧尺寸恒定。\n开销：每盏灯 128 MB 显存，且所有角色需额外绘制一次。
+The next style.	下一个风格
 The overcast options change the moon at night too, so no crisp moon shadows under full cloud.	阴天选项同样影响夜晚的月亮，避免厚云下出现锐利的月影。
 The picked preset as one line of text, for a chat message. Settings only: pictures are named, not carried.	将选中的预设导出为单行文本，方便通过聊天发送。仅含设置：图片仅记录名称而不内嵌。
 The picture shows only the light the spells add to the mist (the lamps' light view, every lamp and glow left out), 16 x as bright as it is, so even a faint spell shows where it lights.	画面只显示技能打在薄雾上的光（基于灯光光照画面，排除了所有灯具和辉光），亮度放大了 16 倍，方便看清微弱技能的照亮范围。
 The rolling banks swirl behind you and round scenery.\nCost: Almost free, and 4 MB of video memory.	翻滚的雾带会在你身后和景物周围打转。\n开销：几乎无开销，约 4 MB 显存。
+The roofs' map: it failed (see the log).	屋顶识别：失败，请查看日志。
+The roofs' map: made while snow lies or falls, or it is wet, foggy or blowing.	屋顶识别：积雪、降雪、潮湿、起雾或起风时进行。
+The roofs' map: reading what was kept of this zone.	屋顶识别：正在读取本区域的已存结果。
+The room's shade couldn't be measured (ReShade.log says why); the night Camera light still applies.	无法测量房间明暗，夜间相机补光仍生效。详见 ReShade.log。
 The same for the game's "housing interior" kind: houses' insides, private chambers, apartments and their lobbies, company workshops. Not the wards outside. No cost.	同样适用于游戏的“房屋室内”类型：房屋内部、个人房间、公寓及其大厅、部队工坊。不含室外住宅区。无开销。
 The same outline check on smooth surfaces, where reflections are sharpest; rough blur also stops mixing in neighbouring surfaces.\nCost: Almost free.	在光滑表面（反射最锐利处）启用相同轮廓检测；粗糙模糊也会停止混入邻近表面。\n开销：几乎无开销。
 The same setting as the Camera page's "ISO noise". Costs a fraction of a millisecond (Finish's own pass).	与“相机”页的“ISO 噪点”为同一设置。开销零点几毫秒（Finish 自身通道）。
@@ -927,6 +998,7 @@ The share of drops landing within 15 m that make a small splash. 0 none.\nCost: 
 The share of the haze's light that comes from the sky, everywhere, rather than from the sun, only in its shafts.	薄霾光照中来自天空（各处均匀）而非太阳（仅在光束中）的比例。
 The sharpest lamp shadows for GPose; the maps are remade going in and out (a short pause each time).	集体动作专用的最锐利灯光阴影；进出时会重建贴图（每次会有短暂停顿）。
 The shortest reflection rays; gear doesn't reflect the scene, and older gear's metal looks as the game draws it.	最短的反射光线距离；装备不再反射周围场景，旧装备的金属保持游戏原生效果。
+The silver left in the print: hard contrast, half the colour gone, coarse grain.	保留银盐的冲印：硬朗对比、褪去一半色彩、粗颗粒。
 The size of each lamp's shadow cube. 256 is plenty for soft lamp light (0.75 MB a lamp). Changing it bakes them all again.	每盏灯的阴影立方体贴图尺寸。256 足以提供柔和灯光阴影（每灯 0.75 MB）。修改后会全部重新烘焙。
 The size the game renders at; DLSS makes the full picture from it. Counts from the next game start, or about a second after picking with the box below ticked. The game's dynamic resolution no longer moves it.\nCost: smaller is faster and softer.	游戏的实际渲染分辨率，DLSS 会基于此生成完整画面。下次启动游戏时生效；若勾选下方复选框，则选择后约 1 秒即生效。游戏自带的动态分辨率将不再改动此设置。\n开销：分辨率越小帧数越高，画面也会更柔和。
 The size the game renders at; FSR makes the full picture from it. This is the game's own 3D Resolution Scaling. At 100 % the game turns FSR off, so Native AA is 99 %.\nCost: smaller is faster and softer.	游戏的实际渲染分辨率，FSR 会基于它放大成完整画面。这就是游戏自带的 3D 分辨率缩放。设为 100 % 时游戏会关闭 FSR，所以原生抗锯齿对应 99 %。\n开销：数值越小帧数越高，画面也会更柔和。
@@ -937,6 +1009,7 @@ The soft darkening in corners, creases and where things meet.\nCost: Low to Medi
 The streamers and the powder kicked up from the ground. Saves their whole cost there.	关闭飘带状风沙/风雪和地面卷起的沙尘与雪粉，并省去其全部开销。
 The strength of every lit window's light on the room. 1 as it is, 0 none. Over 1 it reaches farther and its shadows are baked again.	所有发光窗户对房间的光照强度。1 为原样，0 为无。超过 1 时传播更远并会重新烘焙阴影。
 The strength of light from embers and unlit fires (deep red glows the game gives no light). 1 as it is, 0 none.	余烬和未点燃火焰（游戏未赋予灯光的深红辉光）的光照强度。1 为原样，0 为无。
+The style before this one.	上一个风格
 The sun and moon keep a clear sky's brightness, covered only by the clouds actually in front of them.\nCost: Almost free.	太阳和月亮保持晴空亮度，仅被实际位于前方的云层遮挡。\n开销：几乎无开销。
 The sun and moon light the iris through the clear dome in front of it: a bright crescent on its far side, shade by the rim. Lamps stay as the game lights them.\nCost: Almost free, and 15 MB of video memory at 1440p (33 MB at 4K).	太阳和月亮穿过角膜穹顶照亮虹膜：远侧出现明亮新月形高光，边缘带阴影。灯光保持游戏原样。\n开销：几乎无开销，1440p 约 15 MB 显存（4K 约 33 MB）。
 The sun's (or moon's) radius in the sky. The real one is about 0.27; larger gives a bigger, softer glint.	太阳（或月亮）在天空中的角半径。真实值约 0.27；越大则水面反光越大越柔和。
@@ -951,6 +1024,7 @@ The sway from side to side as a flake falls, and the small gusts a few metres ac
 The sway swells and dies down over 5 to 20 seconds. 0 is steady. In GPose the gusts hold still.	摇摆在 5 到 20 秒间增强和减弱。0 为恒定。在集体动作中阵风保持静止。
 The textures you pick are laid in shifted, blended hexagons, so a tiled texture doesn't visibly repeat. Suits irregular ground.\nCost: one to three reads instead of one, only on picked textures.	所选纹理会以偏移混合的六边形平铺，避免明显重复。适合不规则地面。\n开销：仅对所选纹理从 1 次采样变为 1 至 3 次。
 The time the game's threads spend in Lightwarden's own code per frame (the frame, the GPU's and threads' load and each handler's share are in Diagnostics).	游戏线程每帧在 Lightwarden 代码中花费的时间（帧耗时、GPU 与线程负载及各处理函数占比见“诊断”页）。
+The two-colour film of the 1920s: everything is some mix of brick red and turquoise.	1920 年代的双色胶片：一切都由砖红与青绿混合而成。
 The upgrades on the right half of the screen only.	仅在画面右半显示改进后的效果。
 The water takes the mirror first and the screen search only where the mirror shows nothing. Compare on calm water.	水面优先使用镜像反射，仅在镜像反射无内容处回退至屏幕空间搜索。可在平静水面上对比。
 The water's surface really rises and falls with the longer waves, through the game's own tessellation.\nCost: small at 4; 8 is about four times that.	通过游戏自带的曲面细分，让水面随着长波真实起伏。\n开销：设为 4 时很低；设为 8 时大约是它的四倍。
@@ -959,6 +1033,7 @@ The waves' size on rivers (each river's texture has its own scale). Lower: small
 The weather sets how thick the haze and ground mist are, and they drift with the wind.\nCost: Almost free.	天气决定薄霾和地面薄雾的厚度，且两者随风漂移。\n开销：几乎无开销。
 The wide faint glow round lamps, flames, pets, mounts and spells ends softly and sooner; bright cores and sparkles stay.\nIt works on every glowing effect, so faint spell effects get fainter too. Works with Lightwarden's fog on or off.\nCost: each glowing effect is drawn once more: Low (an estimate), and about 80-120 MB of video memory.	灯光、火焰、宠物、坐骑和技能周围的宽大淡光晕会更柔和、更早消失；明亮核心和星芒保留。\n作用于所有发光特效，因此微弱技能特效也会变淡。无论是否开启 Lightwarden 雾效均有效。\n开销：每个发光特效额外绘制一次，为低（估算），约占 80-120 MB 显存。
 The widest a lamp counts as (as "Lamp size", its width). A big window's shadows would fade to almost nothing without it. 60 cm to start.\nCost: none.	光源宽度上限（对应“光源尺寸”）。不设上限的话，大窗户投出的阴影会虚化到几乎看不见。默认 60 cm。\n开销：无。
+The wisps' pattern no longer repeats every 12 m, and still air doesn't pulse between two patterns. Untick it to compare with the older wisps.\nCost: one or two more texture reads a step.	雾缕图案不再每 12 m 重复，静止空气中也不会在两种图案间脉动。取消勾选可与旧效果对比。\n开销：每步多一到两次贴图读取。
 The world ambient x (1 + this x cover), up to its own limit of 2.	“全局环境光” ×（1 + 此值 × 云量），上限为 2。
 The zone's light-probe light: what lights walls, floors, props and characters where no lamp or sun or moon reaches. Lower makes dim places darker while lamps stay as bright as they are. Also dims reflections of the surroundings. 1.00 = the game's.	区域的光照探针环境光：在没有灯光、太阳或月亮照到的墙壁、地板、道具和角色上提供光照。调低可让昏暗处更暗，而灯光亮度保持不变。也会压暗环境反射。1.00 = 游戏原版。
 These change the game's own lighting. Untick to get the game's values back. World ambient and Fake highlights need the Lightwarden ReShade add-on; the rest works without ReShade.	这些选项会修改游戏自带的光照，取消勾选即可恢复游戏原值。“全局环境光”和“模拟高光”需要 Lightwarden 的 ReShade 附加组件，其余选项不安装 ReShade 也能使用。
@@ -976,6 +1051,7 @@ This needs the ReShade add-on 1.162 (it's older: nothing changes).	需要 ReShad
 This needs the ReShade add-on 1.9 (it's older: nothing changes).	需要 ReShade 附加组件 1.9（当前版本过旧，不会生效）。
 This share of the scenery's fill becomes the sky's own light, dimmed in enclosed places (0.25 looks like Sky light 0.1). No cost.	景物补光中转为天空光的比例，在封闭空间内会相应变暗（0.25 约等于“额外天空光”0.1）。无开销。
 This spotlight shines all round, as a point light, over the same range. Saved for this zone. Untick: a spotlight again.\nPoint lights have no such switch: a spotlight needs an aim and a cone.	此聚光灯在相同范围内像点光源一样向四周照亮。针对当前区域保存。取消勾选：恢复为聚光灯。\n点光源无此开关：只有聚光灯才有朝向和光锥。
+This style needs Lightwarden_Grade.fx 1.4.0: copy it from the zip's reshade folder and reload ReShade's effects.	此风格需要新版调色组件 · 请在运行库页升级
 Ticked: the game's own picture shows only while the key is held down. Unticked: each press switches it on or off.	勾选：仅在按住按键时显示游戏原画面。取消勾选：每次按键切换开/关。
 Time in Lightwarden's code: measured from the next second.	Lightwarden 代码耗时：将从下一秒开始测量。
 Times the game's own drops per cubic metre; 2 to start. Never more than "Most drops".	游戏原版每立方米雨滴数的倍率，初始为 2。不会超过“雨滴上限”。
@@ -993,8 +1069,10 @@ Turns down the game's flat sun shafts, which double up with Lightwarden's. 1 as 
 Turns every part below on at a strong starting look (the one in the round's pictures).	将下方所有模块开启并设为较强的初始效果（即展示图中的效果）。
 Turns every test and debug view listed here off. The light tests (Lighting page, What lights this place) are never saved; the others are saved settings of their tabs.	关闭这里列出的所有测试与调试视图。光照测试（“光照”页的“本地光源测试”）从不保存；其余各项则是各自标签页中保存的设置。
 Twelve entries in all: your own minion, pet or chocobo always takes one, the others' take what is left.	共十二个名额：你自己的宠物、召唤兽或陆行鸟恒占一个，其他人的占用剩余名额。
+Two baths for one picture: the shadows come out navy, the lights amber, with a hard line between them.	一张画面两次冲印：藏青阴影与琥珀高光，界线分明。
 Two fixes for speaking faces left blurred in older cutscenes (1.27.2). Off: exactly as 1.27.1.	两项修复，解决旧过场动画中说话角色脸部失焦模糊的问题（1.27.2）。关闭：与 1.27.1 完全一致。
 Type part of a setting's name, like "mist" or "shadow", and pick a result to go to it.	输入设置名称的一部分（如“薄雾”或“阴影”），选择结果即可跳转。
+Under a guard tower's floodlight: green light, a cold blue dark, blacks that never close.	哨塔探照灯下：绿色光线、冷蓝暗部、始终不沉的黑位。
 Under cloud the sun is a bright patch of sky, not a point: shadows soften, the sky lights more of the scene, and corners under roofs and trees darken broadly. Lightwarden reads how overcast it is from the game each frame. Each change below is its own option.\nOnly in towns, the open world and housing wards, in Clear Skies to Blizzards.\nCover is learned per zone: the first time the zone has Clear or Fair Skies at that hour.	云层下的太阳是一片明亮的天光而非点光源：阴影会变柔和，天空照亮更多场景，屋檐与树荫下的角落也会形成更宽广的暗部。Lightwarden 每帧从游戏读取阴天程度，下方每项变化均有独立开关。\n仅在城镇、野外与住宅区的“碧空”至“暴雪”天气下生效。\n云量按区域学习：首次在该区域对应时段遇到“碧空”或“晴朗”时记录基准。
 Under cloud the sun's light comes from higher up, so shadows shorten and at full cover fall straight down. By day only. No cost.	阴天下太阳光从更高处射来，使阴影变短，完全阴天时垂直落下。仅限白天。无开销。
 Under cloud the sun's light is turned down with cover and the sky's fill and bounce turned up, so the scene gets flatter, not just darker.\nNo GPU cost.	阴天下随云量降低日光强度，同时提高天空补光与反弹光，使画面明暗更柔和均匀，而非单纯变暗。\n无 GPU 开销。
@@ -1015,6 +1093,8 @@ Waiting for the first second measured.	正在等待第一秒测量完成。
 Walk dust, dark smoke and feathers get Lightwarden's fog over them, so they don't stand out dark in thick fog.\nCost: each draw once more and about 79 MB.	扬尘、黑烟和羽毛会叠加 Lightwarden 雾效，避免在浓雾中显得发黑突兀。\n开销：每次绘制需额外执行一次，约 79 MB 显存。
 Walking through the mist opens a trail that curls closed behind you. Paused in GPose.\nCost: Medium where there's mist, almost nothing without, and about 10 MB of video memory.	穿过薄雾时会在身后留下一条缓缓卷合的轨迹。在集体动作中暂停。\n开销：有薄雾时为中，无薄雾时几乎为零，约 10 MB 显存。
 Water reflects the scene: what's on screen, plus a mirrored view of the scene on large calm water.\nCost: Varies: heavy with water in view, almost nothing without.	水面反射周围场景：包含屏幕里的画面，以及大面积平静水面上的镜像反射。\n开销：看场景而定，画面里有水面时开销高，没水面时几乎没有。
+Water: nothing asks for it now.	水面：当前无需识别。
+Water: the map failed (see the log).	水面：识别失败，请查看日志。
 Waves move all sea and lake water within 100 m, even where the game marks it still; it may rise through quays.	波浪会推动 100 m 内的所有海水和湖水，即使游戏将其标记为静止；浪面可能会穿透码头。
 Waves of Lightwarden's own by the weather and the wind, and the game's wave texture turned down with a finer layer of ours in its place. Each off by default.	由 Lightwarden 根据天气和风力生成专属波浪，并调低游戏自带的波浪纹理，替换为更细腻的一层波纹。各项默认关闭。
 Wet stone, earth and wood soak up water and get darker (1 = about half as bright, as real wet stone); metal doesn't. 0 = only glossier.	潮湿的石头、泥土和木材会吸水变暗（1 = 约一半亮度，如真实湿石）；金属不会。0 = 仅变得更有光泽。
@@ -1029,6 +1109,7 @@ When the game's own cutscene focus moves away from the faces, focus follows it u
 Whenever the sky isn't clear, cover counts as at least this for raising the light (0.35 is about Rain's). 0: by cover alone.	只要天空不是晴空，计算日光抬高角度时云量至少按此值计（0.35 约等于“小雨”）。0：仅按实际云量计算。
 Where "Snow settles" lays snow (it needs that option on, and snow lying).	在“积雪沉积”覆盖积雪的位置生效（需开启该选项且地表已有积雪）。
 Where Lightwarden DoF focuses in GPose, overriding GPose's own focus. The face / eye autofocus picks the best face and focuses on its nearer eye; middle-click to choose something else.\nCost: next to nothing.	集体动作中 Lightwarden 景深的对焦方式，会覆盖集体动作自带对焦。面部/眼部自动对焦会选择最佳面部并聚焦较近的眼睛；中键点击可选择其他目标。\n开销：几乎无开销。
+Where Lightwarden draws. Untick a place and you get the game's own picture there (as with the box above), and Lightwarden comes back by itself when you leave it. Most of its graphics memory is given back after a couple of seconds there, and the GI and the exposure settle over about a second on the way back.\nCost: none; an unticked place saves Lightwarden's GPU time there.	选择光照与后期的生效场景。取消勾选的场景显示游戏原画，离开后自动恢复。进入该场景几秒后会释放大部分显存，返回时全局光照与曝光约需一秒稳定。\n开销：无；取消勾选的场景可省去 GPU 开销。
 Where a probe's ray lands, the light the probes there already have is passed on too, so light bounces again and again over the frames. 0: one bounce only.	探针射线命中处已有的探针光照会继续传递，使光线在多帧间反复反弹。0：仅一次反弹。
 Where a reflection finds nothing on screen, it shows the real sky from last frame instead of the game's blurry cubemap.	反射在屏幕内找不到内容时，显示上一帧的真实天空而非游戏模糊的立方体贴图。
 Where many lamps light one spot, only the brightest few get soft shadows and highlights; the rest get plain ones.\nCost: saves time in lamp-heavy places. Its shaders compile for a few seconds the first time.	多盏灯照亮同一处时，仅最亮的几盏获得柔和阴影和高光；其余使用普通光照。\n开销：在多灯场所节省时间。首次启用需编译数秒着色器。
@@ -1050,6 +1131,8 @@ While walking or running, every foot follows the ground: steps land on stair tre
 Who gets gear reflections, older gear's metal and lamp shadows on characters: everyone, just you, or you and the nearest few. Lower saves the most in crowds.	哪些对象获得装备反射、旧装备金属和角色灯光阴影：所有人、仅自己，或自己和最近的几人。调低在人多处最省开销。
 Who gets real thickness for contact shadows: everyone, just you, or you and the nearest few. Others keep the guessed thickness.	哪些对象获得接触阴影真实厚度：所有人、仅自己，或自己和最近的几人。其他人保留估算厚度。
 Wider beams, fewer of them (the caustics' pattern spread this many times).	更宽但更少的光束（焦散纹理按此倍数拉宽）。
+Windows HDR is off for this screen: switch it on in Windows' display settings (or Win+Alt+B).	此屏幕未开启 Windows HDR · 请在显示设置中开启或按 Win+Alt+B
+With dynamic resolution the render size changes often, and each change emptied this memory. This keeps it.\nCost: None.	动态分辨率会频繁改变渲染尺寸，每次改变都会清空已保留的反射。开启后可继续保留。\n开销：无。
 With it go the rolling mist and the mist that moves round you. The game's own fog for the room stays. Saves their whole cost there.	同时关闭翻滚薄雾和随你移动的薄雾。房间内的游戏自带雾效保留。省去其全部开销。
 With no face and the cutscene's focus on empty air, focus goes on the compact thing nearest the middle. Needs "See the scene's depth".	画面中没有人脸且过场焦点落在空处时，对焦最靠近画面中央的小物体。需要开启“查看场景深度（物体、手持物和被遮挡的脸）”。
 With the depth of field off:	景深关闭时：
@@ -1060,6 +1143,7 @@ With two waters at different heights in view, the mirror stays on one until anot
 Works out glow light every other frame, saving about half its time. While the camera turns, it lags a frame.	隔帧计算辉光光照，节省约一半时间。转动镜头时会滞后一帧。
 Writes the dust's own motion into the game's motion buffer, so DLAA and frame generation don't smear it. Untick it if you see ghosting round the dust.	将灰尘自身运动写入游戏运动缓冲区，防止 DLAA 和帧生成产生拖影。若灰尘周围出现重影请取消勾选。
 Writes the picked preset as one file wherever you choose, to hand to someone.	将选中的预设导出为单个文件到指定位置，方便分享给他人。
+Your Lightwarden_Tonemap.fx is older than 1.16 (SDR screens' darks): copy the new one from the zip's game folder.	色调映射组件版本过旧 · 请在运行库页升级
 Your character's feet settle onto slopes and steps while standing.\nCost: Almost free (a little CPU time).	站立时角色双脚会贴合斜坡和台阶。\n开销：几乎无开销（少量 CPU 时间）。
 Your own steps in puddles play the game's shallow-water sound.\nCost: none.	自己在水洼中行走时播放游戏的浅水脚步声。\n开销：无。
 Your own: a 16:9 picture (1920 x 1080 or larger, PNG or JPG; white the dirt, black clean glass) in reshade-shaders\Textures, then Refresh and pick it. A preset you export carries it.	自定义：将 16:9 图片（1920 x 1080 或更大，PNG 或 JPG；白色为污渍，黑色为洁净玻璃）放入 reshade-shaders\Textures，然后点击“刷新”并选择。导出的预设会一并携带它。

@@ -42,7 +42,7 @@ public sealed partial class Plugin
         return "";
     }
     private long lwNext;
-    private string LwReport()=>$"Lightwarden · 内置总开关 {LightEnabled} · 面板 {fullPanel!=null} · 兼容控制 {lightLink!=null} · {lwStatus} · {lightMessage} · 卫月端 {lwVersion??"未检测到"} · {LwBlock} {lwStatus?.AddonHint} {lwStatus?.Warning} {lwError} {lwLive} {lwConflict} {lwResult} · ReShade 帧中特效底图刷新 {fg?.MidframeCopies??0} {lightBudget}";
+    private string LwReport()=>$"Lightwarden · 内置总开关 {LightEnabled} · 面板 {fullPanel!=null} · 兼容控制 {lightLink!=null} · {lwStatus} · 渲染组件 {(lwStatus?.LocalVersion is {Length:>0} local?local:"版本未知")} · 支持 {lwSetup.Version} · {lightMessage} · 卫月端 {lwVersion??"未检测到"} · {LwBlock} {lwStatus?.Invalid} {lwStatus?.AddonHint} {lwStatus?.Warning} {lwError} {lwLive} {lwConflict} {lwResult} · ReShade 帧中特效底图刷新 {fg?.MidframeCopies??0} {lightBudget}";
 
     private void ScanLightwarden(){
         try{
@@ -278,6 +278,11 @@ public sealed partial class Plugin
         DrawManagement();
         if(KeepLight){
             lwConfirm=null;
+            if(lwSetup.BuiltIn&&!lwLoaded){
+                ImGui.TextWrapped(lwSetup.Unusable(status,lwVersion));
+                if(!RuntimeCatalog.Newer(lwVersion,lwSetup.Version))
+                    ImGui.TextDisabled("退出游戏后删除 Lightwarden.addon64 · 重启后修复");
+            }
             if(ImGui.Button("重新检测##lw")){lwSetup.ForgetHashes();Refresh();}
             return;
         }

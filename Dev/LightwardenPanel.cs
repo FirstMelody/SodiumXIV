@@ -40,13 +40,15 @@ public sealed partial class Plugin
         // A 1 s history at 4–5 FPS is still a useful sample.
         return count>=3&&count*mean>=500?(mean,load.Percent):(0,-1);
     }
+    // Only for players who used the built-in controls and still have the files.
+    private string LightBlocked=>lwSetup.BuiltIn&&!lwLoaded&&lightLook is {Managed:true}&&lwStatus is {Files:>0}?lwSetup.Unusable(lwStatus,lwVersion):"";
     private bool LightInstalled=>lwSetup.BuiltIn&&lwStatus is {Installed:true}&&!KeepLight;
     private const string PanelResource="SodiumLightPanel.dll";
     private static readonly bool HavePanel=typeof(Plugin).Assembly.GetManifestResourceInfo(PanelResource)!=null;
 
     private void OpenLighting(){
         visible=true;
-        page=LightInstalled?3:2;
+        page=LightInstalled||LightBlocked!=""?3:2;
         lwExpand=page==2;
         Refresh();
     }
@@ -184,6 +186,11 @@ public sealed partial class Plugin
     }
     private void DrawLightingTab(){
         if(lwLoaded){DrawLightLook(lwStatus);return;}
+        if(LightBlocked is {Length:>0} blocked){
+            ImGui.TextWrapped(blocked);
+            if(ImGui.Button("管理光照组件")){page=2;lwExpand=true;Refresh();}
+            return;
+        }
         if(lightLook!=null){
             bool enabled=LightEnabled;
             if(Switch("启用 Lightwarden",ref enabled,"##lwMaster"))SetLightEnabled(enabled);
