@@ -62,6 +62,9 @@ public sealed class Configuration : IPluginConfiguration
 
     public bool Enabled { get; set; } = true;
     public bool ForceXeSS { get; set; }
+    /// <summary>AMD FSR replaces both DLSS and XeSS. Exclusive with <see cref="ForceXeSS"/>.</summary>
+    public bool FsrUpscaling { get; set; }
+    internal bool SkipsDlss => ForceXeSS || FsrUpscaling;
     public int XeSpatialMode { get; set; }
     public float XeSpatialPercent { get; set; } = 66.7f;
     public bool XeSpatialLock { get; set; } = true;
@@ -90,6 +93,7 @@ public sealed class Configuration : IPluginConfiguration
     public ReflexMode Reflex { get; set; } = ReflexMode.On;
 
     public bool DlssPromptSeen { get; set; }
+    public bool FsrPromptSeen { get; set; }
     public string RuntimePromptKey { get; set; } = "";
     public string LightPromptVersion { get; set; } = "";
     public bool NrPromptSeen { get; set; }

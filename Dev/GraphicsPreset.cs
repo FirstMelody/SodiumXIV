@@ -105,6 +105,8 @@ public sealed record GraphicsPreset
     public float Sharpness {get;init;}
     public MotionVectorScale Motion {get;init;}
     public bool ForceXeSS {get;init;}
+    public bool FsrUpscaling {get;init;}
+    internal bool SkipsDlss=>ForceXeSS||FsrUpscaling;
     public int XeMode {get;init;}
     public float XePercent {get;init;}=66.7f;
     public bool XeLocked {get;init;}=true;
@@ -125,7 +127,7 @@ public sealed record GraphicsPreset
 
     internal static GraphicsPreset Capture(string name,Configuration c,OutputMode mode)=>new(){
         Name=name,Mode=c.Mode,Model=c.Preset,Locked=c.LockResolution,Percent=c.CustomScalePercent,
-        Sharpness=c.Sharpness,Motion=c.MvScale,ForceXeSS=c.ForceXeSS,
+        Sharpness=c.Sharpness,Motion=c.MvScale,ForceXeSS=c.ForceXeSS,FsrUpscaling=c.FsrUpscaling,
         XeMode=c.XeSpatialMode,XeLocked=c.XeSpatialLock,XePercent=c.XeSpatialPercent,XeSharpness=c.XeSpatialSharpness,
         EarlyWait=c.EarlyFrameWait,AntiLag=c.AntiLag2,Reflex=c.Reflex,
         Output=OutputSettings.Panel(c,mode)
@@ -157,7 +159,8 @@ public sealed record GraphicsPreset
         return this with {
             Name=Names[index],Nr=null,Light=null,Mode=device.Rtx?scale.Mode:DlssMode.GameDefault,Model=model,
             Percent=scale.Ratio*100,XeMode=scale.XeMode,XePercent=scale.Ratio*100,
-            ForceXeSS=false,XeLocked=true,Locked=true,Motion=MotionVectorScale.Game,
+            // DLSS is the recommendation on RTX. Elsewhere keep the chosen upscaler.
+            ForceXeSS=false,FsrUpscaling=!device.Rtx&&FsrUpscaling,XeLocked=true,Locked=true,Motion=MotionVectorScale.Game,
             Sharpness=0,XeSharpness=0,EarlyWait=true,
             Reflex=Reflex==ReflexMode.Boost?ReflexMode.Boost:ReflexMode.On,Output=output
         };

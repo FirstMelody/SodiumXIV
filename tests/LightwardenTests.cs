@@ -178,8 +178,61 @@ internal static class LightwardenTests
         }finally{root.Delete(true);}
     }
 
+    // An installed dxgi.dll is only replaced through a confirmed plan. The
+    // host settings next to it are never part of a replacement.
+    static void HostUpgrade(){
+        var source=File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"../../../../Dev/SodiumLight/prepare.py"));
+        if(!source.Contains($"#define VERSION_BUILD {LightwardenSetup.HostBuild}\n")&&
+           !source.Contains($"#define VERSION_BUILD {LightwardenSetup.HostBuild}\r\n"))throw new Exception("HostBuild does not match prepare.py");
+        var root=Directory.CreateTempSubdirectory();
+        try{
+            var game=root.CreateSubdirectory("game").FullName;
+            var setup=new LightwardenSetup(game,root.CreateSubdirectory("pluginConfigs/SodiumXIV").FullName);
+            void Write(string path,string text){
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path,text);
+            }
+            string Installed(string name)=>File.ReadAllText(Path.Combine(game,name));
+            var kept=LightInventory.Resources.Append(LightInventory.Header).ToArray();
+            foreach(var name in kept.Concat(LightInventory.HostBinaries))Write(Path.Combine(game,name),"old "+name);
+            const string settings="[GENERAL]\nPresetPath=mine\n";
+            Write(Path.Combine(game,"SodiumLight.ini"),settings);
+            (string Backup,string Action) Stage(string id,params string[] replaced){
+                var backup=Path.Combine(setup.Backups,"20261224-180000-"+id);
+                var plan=new LightUpgrade(true);
+                foreach(var name in kept.Concat(replaced)){
+                    var before=LightInventory.Hash(Path.Combine(game,name));
+                    var next=Path.Combine(backup,"new",name);
+                    if(replaced.Contains(name))Write(next,"new "+name);
+                    plan.Files.Add((name,before,replaced.Contains(name)?LightInventory.Hash(next):before));
+                }
+                Directory.CreateDirectory(backup);
+                return(backup,plan.Save(backup));
+            }
+            var bad=Stage("0001","SodiumLight.ini");
+            try{LightUpgrade.Apply(game,bad.Backup,bad.Action);throw new Exception("replaced host settings");}catch(InvalidDataException){}
+            if(Installed("SodiumLight.ini")!=settings)throw new Exception("changed host settings");
+            var good=Stage("0002",LightInventory.HostBinaries);
+            // Another client still holds the proxy: nothing may change.
+            using(File.Open(Path.Combine(game,"dxgi.dll"),FileMode.Open,FileAccess.Read,FileShare.Read)){
+                try{LightUpgrade.Apply(game,good.Backup,good.Action);throw new Exception("replaced a loaded host");}
+                catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
+            }
+            if(LightInventory.HostBinaries.Any(name=>Installed(name)!="old "+name)||setup.Inventory().Exists)throw new Exception("partial host upgrade");
+            good=Stage("0003",LightInventory.HostBinaries);
+            LightUpgrade.Apply(game,good.Backup,good.Action);
+            if(LightInventory.HostBinaries.Any(name=>Installed(name)!="new "+name||!setup.Inventory().Manages(name))||
+               !Installed("SodiumLight.ini").Contains("PresetPath=mine"))throw new Exception("host upgrade");
+            setup.Inventory().Remove(root.CreateSubdirectory("remove").FullName);
+            if(LightInventory.HostBinaries.Any(name=>Installed(name)!="old "+name)||Installed("SodiumLight.ini")!=settings)
+                throw new Exception("host upgrade not reversible");
+            Console.WriteLine("PASS SodiumLight host upgrade, locked proxy, preserved settings and revert");
+        }finally{root.Delete(true);}
+    }
+
     internal static void Run(){
         UpgradeRollback();
+        HostUpgrade();
         Controls();
         if(LightProbe.PollIntervalMs(false,false)!=2500||LightProbe.PollIntervalMs(true,false)!=2500||
            LightProbe.PollIntervalMs(false,true)!=2500||LightProbe.PollIntervalMs(true,true)!=10000)
@@ -476,6 +529,34 @@ internal static class LightwardenTests
                     throw new Exception("corrupt payload "+entry.Name);
             }
             Console.WriteLine("PASS dedicated host opt-in, proxy conflicts, fresh installation and repair");
+            // Release builds differ per machine, so age the bundled host itself.
+            var hostPath=Path.Combine(clean,"dxgi.dll");
+            var currentHost=File.ReadAllBytes(hostPath);
+            var agedHost=currentHost.ToArray();
+            int info=agedHost.AsSpan().IndexOf(new byte[]{0xBD,0x04,0xEF,0xFE,0,0,1,0});
+            if(info<0||BitConverter.ToUInt16(agedHost,info+12)!=LightwardenSetup.HostBuild)throw new Exception("bundled host version");
+            agedHost[info+12]--;
+            File.WriteAllBytes(hostPath,agedHost);
+            fresh.ForgetHashes();
+            if(fresh.Inspect() is not {Invalid:"dxgi.dll",Upgrade:null,HostUpgrade:false})throw new Exception("offered to replace an unknown host");
+            var owned=fresh.Inventory();
+            owned.Track("dxgi.dll",true);
+            owned.Save();
+            fresh.ForgetHashes();
+            var aged=fresh.Inspect();
+            if(aged is not {HostUpgrade:true,VersionUpgrade:false,Invalid:"",Block:"",Installed:true}||
+               !aged.Upgrade!.Replacements.SequenceEqual(new[]{"dxgi.dll"})||aged.Upgrade.Additions.Length!=0)
+                throw new Exception("host upgrade not offered");
+            string hostBackup="",hostAction="";
+            handler.Requests=0;
+            fresh.StageUpgrade(aged,http,_=>{},(_,b,a)=>{hostBackup=b;hostAction=a;},CancellationToken.None).GetAwaiter().GetResult();
+            if(!File.ReadAllBytes(hostPath).SequenceEqual(agedHost))throw new Exception("replaced the running host");
+            LightUpgrade.Apply(clean,hostBackup,hostAction);
+            fresh.ForgetHashes();
+            if(handler.Requests!=0||fresh.Inspect() is not {Complete:true,Upgrade:null,HostUpgrade:false}||
+               !File.ReadAllBytes(hostPath).SequenceEqual(currentHost)||!fresh.Inventory().Owns("dxgi.dll"))
+                throw new Exception("host upgrade incomplete");
+            Console.WriteLine("PASS older SodiumLight host upgraded offline, unknown host kept");
             var sodiumIni=Path.Combine(clean,"SodiumLight.ini");
             var sodiumBase=File.ReadAllText(sodiumIni);
             File.AppendAllText(sodiumIni,"\n[ADDON]\nDisabledAddons=Generic Depth,KeepDisabled\n");

@@ -19,6 +19,28 @@ internal sealed unsafe partial class FrameGeneration
         return recoveryAttempts<3;
     }
     private nint eligibleSource;
+    // A lost window or a failed capture says nothing about the FG backend.
+    // Retry the engine that was running once before settling for plain Flip.
+    // Unsupported hardware, runtimes and performance stops never set this.
+    private const int GenerationRetryMs=600000;
+    private OutputMode? generationResume;
+    private long nextGenerationRetry;
+    private void KeepGeneration(){
+        if(Combined&&!trialRequested&&!Changing&&PendingSettings==null)generationResume=ActiveMode;
+    }
+    private OutputMode RecoveryMode(long now)=>
+        generationResume is {} mode&&now>=nextGenerationRetry&&!budget.Blocked&&Runtimes.Missing(mode)==null
+            ?mode:OutputMode.Flip;
+    // The host stays unusable after a failed release. Other engines may still recover.
+    private void ForgetStreamline(){
+        if(generationResume is {} last&&OutputSettings.IsStreamline(last))generationResume=null;
+        if(stalledMode is {} stalled&&OutputSettings.IsStreamline(stalled))stalledMode=null;
+    }
+    private void RecoveryStarted(OutputMode mode,long now){
+        recoveryAttempts++;
+        generationResume=null;
+        if(Generates(mode))nextGenerationRetry=now+GenerationRetryMs;
+    }
 
     private static bool WantsFlip(OutputMode mode)=>
         mode is OutputMode.Flip or OutputMode.FsrFlip or OutputMode.IntelFlip or OutputMode.DlssFlip or OutputMode.CudaFlip;
@@ -98,7 +120,8 @@ internal sealed unsafe partial class FrameGeneration
         nextFlipProbe=now+250;
         bool recovering=autoFlipDone;
         if(!(recovering ? CanRecoverFlip(config,now) : CanAutoFlip(config)))return;
-        var desired=recovering||config.UseAutomaticOutput?OutputMode.Flip:RouteEngine(OutputSettings.SavedMode(config));
+        var desired=recovering?RecoveryMode(now):
+            config.UseAutomaticOutput?OutputMode.Flip:RouteEngine(OutputSettings.SavedMode(config));
         if(Runtimes.Missing(desired)!=null){
             if(!Runtimes.Fsr.Installed)return;
             desired=OutputMode.Flip;
@@ -125,7 +148,7 @@ internal sealed unsafe partial class FrameGeneration
             bool generate=TakeAutoRequest(waitForXe,XeActive,true);
             autoFlipDone=true;
             CancelAutomaticFg();
-            if(recovering)recoveryAttempts++;
+            if(recovering)RecoveryStarted(desired,now);
             LastRequest=generate?OutputMode.FsrFlip:desired;
             eligibleSource=0;
             if(OutputSettings.IsStreamline(LastRequest))CheckDlss(LastRequest);

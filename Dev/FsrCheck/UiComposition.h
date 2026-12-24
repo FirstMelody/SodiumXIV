@@ -187,7 +187,7 @@ struct UiCompositor {
             D3D11_BUFFER_DESC bd{};bd.ByteWidth=32;bd.Usage=D3D11_USAGE_DEFAULT;bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
             const float k[8]{0,0,0,tolerance,0,0,0,0};
             D3D11_SUBRESOURCE_DATA sd{k};
-            CHECK(device->CreateBuffer(&bd,&sd,&maskParams));
+            STEP(5501,device->CreateBuffer(&bd,&sd,&maskParams));
         }
         if(unified){
             // Extract changed pixels before interpolation, including translucent panels.
@@ -224,21 +224,21 @@ struct UiCompositor {
                     ui[id.xy]=float4(b,1);
                 })";
             ComPtr<ID3D11ComputeShader> extract;
-            CHECK(shaders::create(device,mask.data(),mask.size(),nullptr,&extract));
+            STEP(5502,shaders::create(device,mask.data(),mask.size(),nullptr,&extract));
             for(auto surfaces:{input,work,third}){
                 if(!surfaces)continue;
                 ComPtr<ID3D11ShaderResourceView> scene;
                 // Retain the same final-colour view with its rotating input slot.
                 auto& finalColor=surfaces[0].finalView;
-                CHECK(device->CreateShaderResourceView(surfaces[5].image.Get(),nullptr,&scene));
-                CHECK(device->CreateShaderResourceView(surfaces[0].image.Get(),nullptr,&finalColor));
+                STEP(5503,device->CreateShaderResourceView(surfaces[5].image.Get(),nullptr,&scene));
+                STEP(5504,device->CreateShaderResourceView(surfaces[0].image.Get(),nullptr,&finalColor));
                 ID3D11ShaderResourceView* views[]={scene.Get(),finalColor.Get()};
                 deferred->CSSetShader(extract.Get(),nullptr,0);
                 deferred->CSSetConstantBuffers(0,1,maskParams.GetAddressOf());
                 deferred->CSSetShaderResources(0,2,views);
                 deferred->CSSetUnorderedAccessViews(0,1,surfaces[3].uav.GetAddressOf(),nullptr);
                 deferred->Dispatch((W+7)/8,(H+7)/8,1);
-                CHECK(deferred->FinishCommandList(FALSE,&surfaces[0].overlay));
+                STEP(5505,deferred->FinishCommandList(FALSE,&surfaces[0].overlay));
             }
             firstSlot=input[0].image.Get();
             thirdSlot=third?third[0].image.Get():nullptr;
@@ -262,21 +262,21 @@ struct UiCompositor {
                 if((k.x>0&&base.a<.5)||any(abs(color.rgb-base.rgb)>k.w)) midpoint[p.xy]=color;
             })";
         ComPtr<ID3DBlob> hudCode;
-        CHECK(D3DCompile(hudShader,sizeof(hudShader)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&hudCode,nullptr));
+        STEP(5506,D3DCompile(hudShader,sizeof(hudShader)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&hudCode,nullptr));
         ComPtr<ID3D11ComputeShader> composite;
-        CHECK(device->CreateComputeShader(hudCode->GetBufferPointer(),hudCode->GetBufferSize(),nullptr,&composite));
+        STEP(5507,device->CreateComputeShader(hudCode->GetBufferPointer(),hudCode->GetBufferSize(),nullptr,&composite));
         ComPtr<ID3D11ShaderResourceView> scene;
-        CHECK(device->CreateShaderResourceView(input[5].image.Get(),nullptr,&scene));
+        STEP(5508,device->CreateShaderResourceView(input[5].image.Get(),nullptr,&scene));
         for(int i:{0,4}){
             ComPtr<ID3D11ShaderResourceView> finalColor;
-            CHECK(device->CreateShaderResourceView(input[i].image.Get(),nullptr,&finalColor));
+            STEP(5509,device->CreateShaderResourceView(input[i].image.Get(),nullptr,&finalColor));
             ID3D11ShaderResourceView* sources[]={scene.Get(),finalColor.Get()};
             deferred->CSSetShader(composite.Get(),nullptr,0);
             deferred->CSSetConstantBuffers(0,1,maskParams.GetAddressOf());
             deferred->CSSetShaderResources(0,2,sources);
             deferred->CSSetUnorderedAccessViews(0,1,input[3].uav.GetAddressOf(),nullptr);
             deferred->Dispatch((W+7)/8,(H+7)/8,1);
-            CHECK(deferred->FinishCommandList(FALSE,&input[i].overlay));
+            STEP(5510,deferred->FinishCommandList(FALSE,&input[i].overlay));
         }
         firstSlot=input[0].image.Get();
         if(!coverage.init(device,input,nullptr,nullptr,nullptr,nullptr))coverage={};

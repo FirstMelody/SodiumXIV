@@ -74,7 +74,7 @@ internal sealed unsafe partial class FrameGeneration
         try{
             if(fsrHook?.IsEnabled==true)fsrHook.Disable();
             if(easuHook?.IsEnabled==true)easuHook.Disable();
-        }catch(Exception e){log($"XeSS · 停用 EASU 观察失败 · {e.Message}");}
+        }catch(Exception e){log($"超分 · 停用 EASU 观察失败 · {e.Message}");}
         if(easuResource!=null||easuFrame!=0||easuMisses!=0||fsrRead!=0)lock(gate)ReleaseEasu();
     }
     private static bool WantsEasu(bool want,byte channel)=>want&&channel==1;
@@ -105,7 +105,7 @@ internal sealed unsafe partial class FrameGeneration
                     int delay=EasuRetryDelay(++easuMisses);
                     if(delay==0){
                         if(captureChain==null)throw new InvalidOperationException("多次未找到 Fsr1Easu.shcd，可重新检测输入");
-                        log("XeSS · 未找到 Fsr1Easu.shcd，保留三阶段取帧");
+                        log("超分 · 未找到 Fsr1Easu.shcd，保留三阶段取帧");
                     }else nextEasuProbe=now+delay;
                     if(captureChain==null)return;
                 }else{
@@ -143,7 +143,7 @@ internal sealed unsafe partial class FrameGeneration
             if(selected!=easuHook){
                 Volatile.Write(ref easuContext,0);
                 if(easuHook?.IsEnabled==true)easuHook.Disable();
-                if(easuHook!=null)log("XeSS · 重新接入计算上下文");
+                if(easuHook!=null)log("超分 · 重新接入计算上下文");
                 easuHook=selected;
             }
             if(!easuHook.IsEnabled)easuHook.Enable();
@@ -156,11 +156,11 @@ internal sealed unsafe partial class FrameGeneration
                 easuShader=identity;
                 Volatile.Write(ref easuContext,(nint)context);
             }
-            log(identity==0?"XeSS · 等待三阶段放大前输入":"XeSS · 已识别 Fsr1Easu.shcd，等待放大前输入");
+            log(identity==0?"超分 · 等待三阶段放大前输入":"超分 · 已识别 Fsr1Easu.shcd，等待放大前输入");
         }catch(Exception e){
             easuDisabled=true;
             StopEasu();
-            log($"XeSS · EASU 观察不可用，继续空间追踪 · {e.Message}");
+            log($"超分 · EASU 观察不可用，继续空间追踪 · {e.Message}");
         }
     }
     // #4/#8: after the first backbuffer bind the game can draw a single
@@ -240,7 +240,7 @@ internal sealed unsafe partial class FrameGeneration
                 Volatile.Write(ref easuContext,0);
                 easuDisabled=true;easuResult=0;
                 lock(easuGate){chainStep=ChainStep.Idle;chainTarget=0;}
-                log($"XeSS · EASU 取帧异常，继续空间追踪 · {e.Message}");
+                log($"超分 · EASU 取帧异常，继续空间追踪 · {e.Message}");
             }
         }
         hook.Original(context,x,y,z);
@@ -278,7 +278,7 @@ internal sealed unsafe partial class FrameGeneration
                 // Do not retry a failed full-size allocation on every frame.
                 easuDisabled=true;
                 Volatile.Write(ref easuContext,0);
-                log("XeSS · EASU 快照分配失败，继续空间追踪");
+                log("超分 · EASU 快照分配失败，继续空间追踪");
             }
             return false;
         }

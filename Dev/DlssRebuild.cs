@@ -86,6 +86,9 @@ internal sealed unsafe partial class FrameGeneration
     internal bool PrepareDlssRebuild(){
         if(!isolatingDlss||Rebuild!=null)drainDeadline=Environment.TickCount64+HostWaitLimitMs;
         if(Rebuild is { Late:true } previousRequest)pendingMode??=previousRequest.Deferred;
+        if(stalledMode is {} stalled)pendingMode??=stalled;
+        stalledMode=null;
+        stalledRebuild=false;
         isolatingDlss=true;
         Rebuild=null;
         if(!Monitor.TryEnter(gate))return false;
@@ -114,8 +117,35 @@ internal sealed unsafe partial class FrameGeneration
     // a subsequent manual request must still observe the original worker.
     internal bool CancelStalledRebuild(long now){
         if(!isolatingDlss||Rebuild!=null||now<drainDeadline)return false;
-        FailDlssRebuild("旧输出或游戏设备仍未就绪，已取消 DLSS 重建，请稍后重试");
+        // An unconfirmed edit is rejected as usual. Return to what ran before it.
+        OutputMode? mode=pendingTrial?null:PendingSettings==null?pendingMode:beforeSettings;
+        bool blocked=flipBlocked,resume=stallResumes<MaxStallResumes;
+        FailDlssRebuild(resume?"已取消 DLSS 重建，就绪后自动重试":
+            "旧输出或游戏设备仍未就绪，已取消 DLSS 重建，请稍后重试");
+        stalledRebuild=resume;
+        stalledMode=resume?mode:null;
+        stalledBlock=blocked;
         return true;
+    }
+    // The old worker can exit long after the edit was cancelled. Remember the
+    // lost output, so a clean exit restores it together with the DLSS change.
+    private const int MaxStallResumes=3;
+    private OutputMode? stalledMode;
+    private bool stalledRebuild,stalledBlock;
+    private int stallResumes;
+    internal bool ResumeStalledRebuild(bool deviceReady){
+        if(!stalledRebuild||!deviceReady||isolatingDlss||Rebuild!=null||retiringWorker!=null||
+           Volatile.Read(ref layerScopes)!=0)return false;
+        stalledRebuild=false;
+        stallResumes++;
+        if(!stalledBlock)flipBlocked=false;
+        return true;
+    }
+    // The newest manual choice wins. The DLSS change itself is still applied.
+    private void ForgetStalledOutput(){
+        stalledMode=null;
+        stalledBlock=true;
+        stallResumes=0;
     }
     private void FailDlssRebuild(string reason){
         pendingMode=null;
@@ -187,6 +217,7 @@ internal sealed unsafe partial class FrameGeneration
         OutputNote($"渲染目标重建 · 画面已稳定，恢复 {SelectedMode} · {request.Summary()}");
         Rebuild=null;
         isolatingDlss=false;
+        stallResumes=0;
     }
     internal void PresentAfterRebuild(DlssRebuild.Sequence frames,nint swapChain){
         var dev=Device.Instance();

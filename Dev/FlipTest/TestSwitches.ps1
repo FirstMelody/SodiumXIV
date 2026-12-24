@@ -69,6 +69,7 @@ $blob=$asm.GetType('FramePerfect.RuntimeManager+Bundle',$true).GetMethod('Blob',
 $fixture=Join-Path $PSScriptRoot '../obj/RuntimeFixture'
 New-Item -ItemType Directory -Force "$fixture/FSR","$fixture/XeSS"|Out-Null
 Copy-Item "$PSScriptRoot/../obj/FsrCheck/amd_fidelityfx_framegeneration_dx12.dll" "$fixture/FSR" -Force
+Copy-Item "$PSScriptRoot/../obj/FSR/signedbin/amd_fidelityfx_upscaler_dx12.dll" "$fixture/FSR" -Force
 foreach($name in 'libxess.dll','libxess_fg.dll','libxell.dll'){Copy-Item "$PSScriptRoot/../obj/XeSS/bin/$name" "$fixture/XeSS" -Force}
 if(Get-ChildItem $package -Recurse -File|Where-Object Name -Match '^(amd_|libxe|nvngx_)'){throw 'Vendor binaries in plugin package'}
 $actualHash=$blob.Invoke($null,@("$fixture/FSR/amd_fidelityfx_framegeneration_dx12.dll",[Threading.CancellationToken]::None))
@@ -307,7 +308,7 @@ try{
     $misses.SetValue($uiTest,2)
     $type.GetField('xeUnavailable',$flags).SetValue($uiTest,$true)
     $xeTick=$type.GetMethod('UpdateXe',$flags)
-    $xeTick.Invoke($uiTest,@($false,$false,$type.GetField('spatialOptions',$flags).GetValue($uiTest)))
+    $xeTick.Invoke($uiTest,@($false,$false,$false,$type.GetField('spatialOptions',$flags).GetValue($uiTest)))
     if($misses.GetValue($uiTest) -ne 0){throw 'XeSS early return retained EASU state'}
     $type.GetField('xeUnavailable',$flags).SetValue($uiTest,$false)
     'PASS: EASU RTX route, dispatch filter, bounded retries and early exit'
@@ -416,20 +417,22 @@ foreach($state in [Enum]::GetValues($asm.GetType('FramePerfect.OutputMode',$true
 # the base FSR runtime even after the selected generation engine is disabled.
 $recommend=$managerType.GetMethod('Recommend',$static)
 foreach($case in @(
-    @($true,$false,$true,'Flip','Fsr'),
-    @($true,$false,$true,'DlssFlip','Fsr,Streamline'),
-    @($true,$false,$true,'CudaFlip','Fsr,Streamline,Cuda'),
-    @($true,$true,$true,'FsrFlip','Fsr,XeSr'),
-    @($false,$false,$true,'FsrFlip','Fsr,XeSr'),
-    @($false,$false,$true,'IntelFlip','Fsr,XeSr,XeFg'),
-    @($false,$false,$false,'Native','XeSr'),
-    @($true,$false,$false,'Native',''),
-    @($true,$false,$false,'Fsr','Fsr')
+    @($true,$false,$false,$true,'Flip','Fsr'),
+    @($true,$false,$false,$true,'DlssFlip','Fsr,Streamline'),
+    @($true,$false,$false,$true,'CudaFlip','Fsr,Streamline,Cuda'),
+    @($true,$true,$false,$true,'FsrFlip','Fsr,XeSr'),
+    @($false,$false,$false,$true,'FsrFlip','Fsr,XeSr'),
+    @($false,$false,$false,$true,'IntelFlip','Fsr,XeSr,XeFg'),
+    @($false,$false,$false,$false,'Native','XeSr'),
+    @($true,$false,$false,$false,'Native',''),
+    @($true,$false,$false,$false,'Fsr','Fsr'),
+    @($true,$false,$true,$true,'CudaFlip','Fsr,FsrSr,Streamline,Cuda'),
+    @($false,$false,$true,$true,'IntelFlip','Fsr,FsrSr,XeFg')
 )){
-    $mode=[Enum]::Parse($asm.GetType('FramePerfect.OutputMode'),$case[3])
-    $plan=$recommend.Invoke($null,@($case[0],$case[1],$case[2],$mode))
-    $picked=(@('Fsr','XeSr','XeFg','Streamline','Cuda')|Where-Object {$plan.$_}) -join ','
-    if($picked -cne $case[4]){throw "Runtime recommendations for $case gave $picked"}
+    $mode=[Enum]::Parse($asm.GetType('FramePerfect.OutputMode'),$case[4])
+    $plan=$recommend.Invoke($null,@($case[0],$case[1],$case[2],$case[3],$mode))
+    $picked=(@('Fsr','FsrSr','XeSr','XeFg','Streamline','Cuda')|Where-Object {$plan.$_}) -join ','
+    if($picked -cne $case[5]){throw "Runtime recommendations for $case gave $picked"}
 }
 'PASS: GPU and engine recommendations, including explicit Flip opt-out'
 # Super-resolution and native frame generation may be installed independently.
@@ -449,6 +452,39 @@ foreach($srOnly in $true,$false){
         ($null -ne $missing.Invoke($split,@($intelMode))) -ne $srOnly){throw 'XeSS and XeFG installation coupled'}
 }
 'PASS: independent XeSS and XeFG+XeLL installations'
+# Both AMD libraries share a folder and a repository, but nothing else.
+$amdRoot=[IO.Directory]::CreateTempSubdirectory('SodiumAmd-')
+$amdFolder=(New-Item -ItemType Directory -Force "$($amdRoot.FullName)/FSR").FullName
+function Get-AmdState{
+    $set=$managerType.GetConstructors($flags)[0].Invoke(@($amdRoot.FullName))
+    foreach($name in 'Fsr','FsrSr'){
+        $item=$managerType.GetField($name,$flags).GetValue($set)
+        $kind=$item.GetType()
+        [pscustomobject]@{Item=$item;Kind=$kind;Installed=$kind.GetField('Installed',$flags).GetValue($item)
+            Current=$kind.GetField('Current',$flags).GetValue($item);Previous=$kind.GetProperty('HasPrevious',$flags).GetValue($item)}
+    }
+}
+Copy-Item "$fixture/FSR/amd_fidelityfx_upscaler_dx12.dll" $amdFolder
+New-Item -ItemType Directory -Force "$amdFolder/versions/4.0.1.2740"|Out-Null
+$gen,$sr=Get-AmdState
+$sr.Kind.GetMethod('AuditDefault',$flags).Invoke($sr.Item,@())
+if($gen.Installed -or !$sr.Installed -or !$sr.Kind.GetField('Installed',$flags).GetValue($sr.Item) -or
+   !$gen.Previous -or $sr.Previous){throw 'AMD libraries coupled'}
+# Versioned layout: its own pointer, never the frame generation one.
+$srNew="$amdFolder/versions/sr/9.9.9"
+New-Item -ItemType Directory -Force $srNew|Out-Null
+Copy-Item "$fixture/FSR/amd_fidelityfx_upscaler_dx12.dll" $srNew
+Set-Content "$srNew/amd_fidelityfx_upscaler_dx12.dll.sha256" (Get-FileHash "$srNew/amd_fidelityfx_upscaler_dx12.dll").Hash
+$sr.Kind.GetMethod('Activate',$flags).Invoke($sr.Item,@([string](Get-Item $srNew).FullName))
+Copy-Item "$fixture/FSR/amd_fidelityfx_framegeneration_dx12.dll" $amdFolder
+$gen,$sr=Get-AmdState
+if((Test-Path "$amdFolder/runtime.txt") -or !(Test-Path "$amdFolder/runtime-sr.txt") -or !$gen.Installed -or !$sr.Installed -or
+   $gen.Current -ne $gen.Kind.GetProperty('Default',$flags).GetValue($gen.Item) -or (Split-Path $sr.Current -Leaf) -ne '9.9.9'){throw 'AMD version pointers mixed'}
+Set-Content "$srNew/amd_fidelityfx_upscaler_dx12.dll" 'damaged'
+$gen,$sr=Get-AmdState
+if(!$gen.Installed -or !$sr.Installed -or (Split-Path $sr.Current -Leaf) -eq '9.9.9'){throw 'Damaged FSR version not rolled back'}
+Remove-Item -LiteralPath $amdRoot.FullName -Recurse -Force
+'PASS: FSR upscaler installs, versions and rolls back apart from FSR FG'
 # An upgrade from the old combined Intel layout should work offline.
 $legacyXe=Join-Path $xeFolder 'versions/1.2.3'
 New-Item -ItemType Directory -Force $legacyXe | Out-Null
@@ -849,6 +885,7 @@ $pref.UseAutomaticOutput=$true
 $pref.ShowPerformance=$false
 $pref.CompactPerformance=$true
 $pref.ForceXeSS=$true
+$pref.FsrUpscaling=$true
 $pref.LockResolution=$false
 $pref.LimitOriginal=$true
 $pref.AdaptiveOutput=$true
@@ -949,7 +986,7 @@ foreach($name in 'Native','Flip','Fsr','FsrFlip','IntelFlip','DlssFlip','CudaFli
     $json=[Text.Json.JsonSerializer]::Serialize($pref,$pref.GetType(),[Text.Json.JsonSerializerOptions]::Default)
     $copy=[Text.Json.JsonSerializer]::Deserialize($json,$pref.GetType(),[Text.Json.JsonSerializerOptions]::Default)
     if($copy.UseAutomaticOutput -or $savedMode.Invoke($null,@($copy)) -ne $wanted){throw "Restart lost $name"}
-    foreach($key in 'ShowPerformance','CompactPerformance','ForceXeSS','LockResolution','AdaptiveOutput','LimitOriginal','ProtectHud','FsrUi','StopSlowGeneration','Cadence','PreferIntel','PreferFlip','PreferGeneration','PreferStreamline','DlssEngine','FgMultiplier','XeFgMultiplier','CudaFlow'){
+    foreach($key in 'ShowPerformance','CompactPerformance','ForceXeSS','FsrUpscaling','LockResolution','AdaptiveOutput','LimitOriginal','ProtectHud','FsrUi','StopSlowGeneration','Cadence','PreferIntel','PreferFlip','PreferGeneration','PreferStreamline','DlssEngine','FgMultiplier','XeFgMultiplier','CudaFlow'){
         if($copy.$key -ne $pref.$key){throw "Restart lost $key"}
     }
     $probe=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
@@ -1200,6 +1237,104 @@ try{
     if($recovery.Invoke($retryProbe,@($pin,[long]140000))){throw 'Crash guard ignored'}
 }finally{$retryProbe.Dispose()}
 'PASS: persistent Flip, transient modes, commands, diagnostics, bounded recovery and crash guard'
+# A transient output loss retries the running FG engine once, then plain Flip.
+$comboFail=$type.GetMethod('ComboFail',$flags)
+$recoveryMode=$type.GetMethod('RecoveryMode',$flags)
+$recoveryStarted=$type.GetMethod('RecoveryStarted',$flags)
+$g=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+try{
+    function LoseOutput([bool]$transient,[bool]$trial=$false){
+        $type.GetField('Combined',$flags).SetValue($g,$true)
+        $type.GetField('trialRequested',$flags).SetValue($g,$trial)
+        [void]$comboFail.Invoke($g,@('lost',$transient))
+        $type.GetField('trialRequested',$flags).SetValue($g,$false)
+    }
+    function NextMode([long]$now){$recoveryMode.Invoke($g,@($now)).ToString()}
+    if((NextMode 1000) -ne 'Flip'){throw 'Recovery invented a generation mode'}
+    LoseOutput $false
+    if((NextMode 1000) -ne 'Flip'){throw 'Retried FG after a permanent failure'}
+    LoseOutput $true $true
+    if((NextMode 1000) -ne 'Flip'){throw 'Retried an expired trial'}
+    LoseOutput $true
+    if((NextMode 1000) -ne 'FsrFlip'){throw 'Lost FG after a transient failure'}
+    $recoveryStarted.Invoke($g,@([Enum]::Parse($modes,'FsrFlip'),1000L))
+    LoseOutput $true
+    if((NextMode 2000) -ne 'Flip' -or (NextMode 600999) -ne 'Flip'){throw 'Unbounded FG recovery'}
+    if((NextMode 601000) -ne 'FsrFlip'){throw 'FG recovery did not rearm'}
+    $request.Invoke($g,@([Enum]::Parse($modes,'Flip'),$false))
+    if((NextMode 700000) -ne 'Flip'){throw 'Recovery overrode a manual choice'}
+    if($type.GetField('recoveryAttempts',$flags).GetValue($g) -ne 1){throw 'FG recovery bypassed the attempt limit'}
+}finally{$g.Dispose()}
+'PASS: transient output loss retries FG once, permanent failures, trials and manual choices do not'
+# #19. Without a pre-UI image Streamline can only wait. Fall back at runtime.
+$missingBase=$type.GetMethod('CheckMissingBase',$flags)
+$fallbackNote=$type.GetProperty('FallbackNote',$flags)
+$fsrUiValue=$type.GetProperty('FsrUi',$flags)
+$separate=$type.GetProperty('SeparateHud',$flags)
+foreach($case in 'new','working','noFsr','intel'){
+    $root=if($case -eq 'noFsr'){$emptyRoot.FullName}else{[string]$fixture}
+    $g=$ctor.Invoke(@([string]$root,[Action[string]]{param($line)}))
+    try{
+        $type.GetField('session',$flags).SetValue($g,[IntPtr]101)
+        $type.GetField('engine',$flags).SetValue($g,[IntPtr]102)
+        $active.SetValue($g,$true)
+        $type.GetField('IntelActive',$flags).SetValue($g,($case -eq 'intel'))
+        foreach($name in 'DlssActive','DlssXefg'){$type.GetField($name,$flags).SetValue($g,($case -ne 'intel'))}
+        $type.GetField('confirmedGeneration',$flags).SetValue($g,($case -eq 'working'))
+        $limit=if($case -eq 'working'){30}else{10}
+        foreach($interrupt in @(
+            @($false,1000L,60,0,0L),@($true,3000L,60,0,0L),@($true,1000L,4,0,0L),@($true,1000L,60,1,0L),@($true,1000L,60,0,30L)
+        )){
+            for($i=1;$i -lt $limit;$i++){
+                if($missingBase.Invoke($g,@($true,1000L,60,0,0L)) -or $fallbackNote.GetValue($g)){throw "Premature base fallback $case"}
+            }
+            if($missingBase.Invoke($g,$interrupt)){throw 'Counted a paused, slow or healthy window'}
+        }
+        $stopped=$false
+        for($i=1;$i -le $limit;$i++){$stopped=$missingBase.Invoke($g,@($true,1000L,60,0,0L))}
+        if($stopped -ne ($case -ne 'intel')){throw "Wrong base fallback result $case"}
+        switch($case){
+            'noFsr'{
+                if($actualMode.GetValue($g).ToString() -ne 'Flip' -or $fallbackNote.GetValue($g) -or
+                   $type.GetProperty('DlssError',$flags).GetValue($g) -notmatch '底图.*Flip'){throw 'Did not retain Flip without the FSR runtime'}
+            }
+            'intel'{
+                if($actualMode.GetValue($g).ToString() -ne 'IntelFlip' -or $separate.GetValue($g) -or !$fallbackNote.GetValue($g)){throw 'XeFG did not use the whole frame'}
+            }
+            default{
+                if($pending.GetValue($g).ToString() -ne 'FsrFlip' -or $fsrUiValue.GetValue($g) -ne 3 -or $fallbackNote.GetValue($g) -notmatch 'FSR FG'){throw 'Did not switch to whole-frame FSR FG'}
+            }
+        }
+        $request.Invoke($g,@([Enum]::Parse($modes,'Flip'),$false))
+        if($fallbackNote.GetValue($g) -or $fsrUiValue.GetValue($g) -ne 0 -or
+           !$type.GetField('protectHud',$flags).GetValue($g)){throw "Fallback leaked into the saved UI choice $case"}
+    }finally{
+        $type.GetField('engine',$flags).SetValue($g,[IntPtr]::Zero)
+        $type.GetField('session',$flags).SetValue($g,[IntPtr]::Zero)
+        $g.Dispose()
+    }
+}
+'PASS: #19 missing UI base falls back to whole-frame FSR FG, XeFG or Flip and restores the saved choice'
+$forced=$asm.GetType('FramePerfect.DlssController',$true).GetMethod('ForcedFullSize',$static)
+$full=[ValueTuple[uint32,uint32]]::new(2560,1600)
+$scaled=[ValueTuple[uint32,uint32]]::new(1707,1067)
+foreach($case in @(@(3,2,$full,$true),@(5,0,$full,$true),@(3,5,$full,$false),@(1,5,$full,$false),@(3,2,$scaled,$false),@(3,2,[ValueTuple[uint32,uint32]]::new(0,0),$false))){
+    if($forced.Invoke($null,@([byte]$case[0],[int]$case[1],$case[2],$full)) -ne $case[3]){throw "Wrong driver ratio override $case"}
+}
+'PASS: #5 #16 forced DLSS ratio, game-selected DLAA and scaled modes'
+$pluginType=$asm.GetType('FramePerfect.Plugin',$true)
+$addVersion=$pluginType.GetMethod('AddVersion',$static)
+if($addVersion.Invoke($null,@($null,'0.17.24')) -ne '0.17.24' -or $addVersion.Invoke($null,@('0.17.24','0.17.24')) -ne '0.17.24' -or
+   $addVersion.Invoke($null,@('0.17.24','0.17.26')) -ne '0.17.24 → 0.17.26' -or
+   $addVersion.Invoke($null,@('0.17.24 → 0.17.26','0.17.26')) -ne '0.17.24 → 0.17.26'){throw 'Wrong loaded version history'}
+'PASS: loaded version history'
+# A game update can break the hooks. The saved DLSS choice must survive it.
+$broken=[Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject($pluginType)
+$pluginType.GetField('quality',$flags).SetValue($broken,$settings)
+$wants=$pluginType.GetProperty('WantsDlss',$flags)
+$pluginType.GetField('mode',$flags).SetValue($broken,2)
+if($null -ne $pluginType.GetField('dlss',$flags).GetValue($broken) -or !$wants.GetValue($broken)){throw 'DLSS choice depends on the hooks'}
+'PASS: saved DLSS choice does not depend on hook availability'
 $worker=$type.GetField('retiringWorker',$flags)
 $started=$type.GetField('retirementStarted',$flags)
 # #16. Replay the two controller paths with canaries around every field.
@@ -1370,6 +1505,43 @@ foreach($case in 'Flip','DlssFlip','CudaFlip','IntelFlip','FsrFlip','Fsr'){
         $g.Dispose()
     }
 }
+# The worker often exits after the edit was cancelled. Restore both, bounded.
+$cancelRebuild=$type.GetMethod('CancelStalledRebuild',$flags)
+$resumeRebuild=$type.GetMethod('ResumeStalledRebuild',$flags)
+foreach($manual in $false,$true){
+    $g=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+    try{
+        $type.GetField('Combined',$flags).SetValue($g,$true)
+        [void]$prepareRebuild.Invoke($g,@())
+        foreach($round in 1..4){
+            $done=[Threading.ManualResetEvent]::new($false)
+            $worker.SetValue($g,$done.SafeWaitHandle)
+            $started.SetValue($g,[Environment]::TickCount64)
+            if($prepareRebuild.Invoke($g,@()) -or !$cancelRebuild.Invoke($g,@(([Environment]::TickCount64+16000L)))){throw 'Stalled rebuild not cancelled'}
+            if($pending.GetValue($g) -or !$blocked.GetValue($g) -or $resumeRebuild.Invoke($g,@($true))){throw 'Resumed behind a live worker'}
+            if($manual){$request.Invoke($g,@([Enum]::Parse($modes,'Flip'),$false))}
+            [void]$done.Set()
+            $apply.Invoke($g,@())
+            if($worker.GetValue($g)){throw 'Worker exit not observed'}
+            if($resumeRebuild.Invoke($g,@($false))){throw 'Resumed while the device was busy'}
+            $resumed=$resumeRebuild.Invoke($g,@($true))
+            if($resumed -ne ($manual -or $round -le 3)){throw "Wrong resume bound in round $round"}
+            if($resumeRebuild.Invoke($g,@($true))){throw 'Resumed twice'}
+            if(!$resumed){
+                if(!$blocked.GetValue($g) -or $type.GetField('FlipStatus',$flags).GetValue($g) -notmatch '稍后重试'){throw 'Lost the final stall reason'}
+                break
+            }
+            if($blocked.GetValue($g)){throw 'Resume left Flip blocked'}
+            [void]$prepareRebuild.Invoke($g,@())
+            if($pending.GetValue($g).ToString() -ne $(if($manual){'Flip'}else{'FsrFlip'})){throw 'Resume lost the output or a newer choice'}
+            $done.Dispose()
+        }
+    }finally{
+        $worker.SetValue($g,$null)
+        $g.Dispose()
+    }
+}
+'PASS: cancelled DLSS rebuild resumes after a late worker exit, bounded, manual choice wins'
 $stageOutput=$type.GetMethod('StageOutput',$flags)
 $cancelOutput=$type.GetMethod('CancelSettings',$flags)
 foreach($lateCancel in $false,$true){
@@ -1618,13 +1790,53 @@ $policy=$type.GetMethod('SetDisplayPolicy',$flags)
 foreach($case in 'Flip','FsrFlip','IntelFlip','Fsr'){
     $desired=[Enum]::Parse($modes,$case)
     $policy.Invoke($live,@($true,$desired))
-    $expected=if($case -in 'FsrFlip','Fsr'){'Fsr'}else{'Native'}
+    $expected=if($case -eq 'Flip'){'Native'}else{'Fsr'}
     $selected=$type.GetProperty('SelectedMode',$flags)
     if($selected.GetValue($live).ToString() -ne $expected){throw "Exclusive routing $case"}
     $policy.Invoke($live,@($false,$desired))
     if($selected.GetValue($live) -ne $desired){throw "Restore $case"}
 }
+# Streamline engines also fall back inside the game's chain, then return.
+$nvLive=$ctor.Invoke(@([string]$fixture,[Action[string]]{param($line)}))
+$noFsr=$ctor.Invoke(@($emptyRoot.FullName,[Action[string]]{param($line)}))
+try{
+    foreach($g in $nvLive,$noFsr){
+        $type.GetField('hasAdapter',$flags).SetValue($g,$true)
+        $type.GetProperty('Rtx',$flags).SetValue($g,$true)
+    }
+    foreach($case in 'CudaFlip','DlssFlip'){
+        $desired=[Enum]::Parse($modes,$case)
+        $policy.Invoke($nvLive,@($true,$desired))
+        if($selected.GetValue($nvLive).ToString() -ne 'Fsr' -or
+           $type.GetField('deferredOutput',$flags).GetValue($nvLive).ToString() -ne $case){throw "Exclusive fallback $case"}
+        $policy.Invoke($noFsr,@($true,$desired))
+        if($selected.GetValue($noFsr).ToString() -ne 'Native'){throw "Exclusive fallback without the FSR runtime $case"}
+    }
+}finally{$nvLive.Dispose();$noFsr.Dispose()}
+$note=$asm.GetType('FramePerfect.Plugin',$true).GetMethod('ExclusiveNote',$static)
+foreach($case in @(@('Native',$false,''),@('Flip',$true,'独占全屏已暂停 Flip'),@('Fsr',$true,''),@('FsrFlip',$true,''),
+    @('FsrFlip',$false,'独占全屏补帧需安装 FSR FG'),@('CudaFlip',$false,'独占全屏补帧需安装 FSR FG'),
+    @('CudaFlip',$true,'独占全屏暂用 FSR FG ×2'),@('DlssFlip',$true,'独占全屏暂用 FSR FG ×2'),@('IntelFlip',$true,'独占全屏暂用 FSR FG ×2'))){
+    if($note.Invoke($null,@([Enum]::Parse($modes,$case[0]),[bool]$case[1])) -cne $case[2]){throw "Wrong exclusive note $case"}
+}
 'PASS: exclusive and window routing'
+$prefersFsr=$type.GetMethod('PrefersFsr',$static)
+foreach($case in @(@(0x1002,'AMD Radeon RX 7800 XT',$true),@(0x10de,'NVIDIA GeForce GTX 1660 SUPER',$true),
+    @(0x10de,'NVIDIA GeForce RTX 3070 Laptop GPU',$false),@(0x8086,'Intel(R) Arc(TM) A770 Graphics',$false))){
+    if($prefersFsr.Invoke($null,@([uint32]$case[0],[string]$case[1])) -ne $case[2]){throw "Wrong FSR suggestion $case"}
+}
+$offerFsr=$asm.GetType('FramePerfect.Plugin',$true).GetMethod('OfferFsr',$static)
+$fresh=[Activator]::CreateInstance($settings.GetType())
+if(!$offerFsr.Invoke($null,@($fresh,$true,$false)) -or $offerFsr.Invoke($null,@($fresh,$false,$false)) -or
+   $offerFsr.Invoke($null,@($fresh,$true,$true))){throw 'Wrong FSR prompt'}
+$fresh.FsrUpscaling=$true
+if($offerFsr.Invoke($null,@($fresh,$true,$false))){throw 'Offered a required FSR runtime as optional'}
+$fresh.FsrUpscaling=$false;$fresh.FsrPromptSeen=$true
+if($offerFsr.Invoke($null,@($fresh,$true,$false))){throw 'Repeated a dismissed FSR prompt'}
+$scaleName=$asm.GetType('FramePerfect.Plugin',$true).GetMethod('FullScaleName',$static)
+$scaleNames=foreach($engineIndex in 0,1,2){$scaleName.Invoke($null,@([int]$engineIndex))}
+if(($scaleNames -join ',') -ne 'DLAA,XeSS AA,FSR AA'){throw 'Wrong full-scale label'}
+'PASS: FSR upscaler prompt for Radeon and GTX, once, and engine labels'
 $flipDir=[IO.Directory]::CreateTempSubdirectory('SodiumFlip-')
 $autoProbe=$ctor.Invoke(@($flipDir.FullName,[Action[string]]{param($line)}))
 $begin=$type.GetMethod('BeginFlipCheck',$flags)

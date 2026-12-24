@@ -9,11 +9,14 @@ internal sealed unsafe class DisplayProbe
     internal const long ExclusivePollMs = 500;
     internal const long IdlePollMs = 1000;
     internal const long RetryPollMs = 250;
+    internal const long ModeSettleMs = 5000;
+    private const uint FullscreenMode = 1;
 
     private nint lastSource, lastAttemptSource;
     private uint lastWidth, lastHeight;
     private bool lastResizing, lastForeground, lastTrial, lastActiveOutput, hasSample;
-    private long nextPollAt, retryAt;
+    private long nextPollAt, retryAt, settleUntil;
+    private uint? screenMode;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct MonitorInfoEx
@@ -63,6 +66,20 @@ internal sealed unsafe class DisplayProbe
         retryAt = 0;
     }
 
+    // Switching between borderless and exclusive at the same resolution changes
+    // neither the chain nor its size. The saved ScreenMode does change, and the
+    // swap chain follows some frames later.
+    internal void ObserveMode(long now, uint mode)
+    {
+        if (mode == screenMode) return;
+        if (screenMode.HasValue)
+        {
+            settleUntil = now + ModeSettleMs;
+            nextPollAt = 0;
+        }
+        screenMode = mode;
+    }
+
     internal bool ShouldProbe(long now, nint source, uint devWidth, uint devHeight,
         bool resizing, bool foreground, bool activeOutput, bool exclusiveOutput, bool hasDisplaySize)
     {
@@ -86,7 +103,7 @@ internal sealed unsafe class DisplayProbe
         lastActiveOutput = activeOutput;
         if (sourceChanged || sizeChanged || resizeFinished || trialEnded || focusTrigger || activeEnded || retryDue)
             return true;
-        if (!hasDisplaySize || exclusiveOutput || !activeOutput)
+        if (!hasDisplaySize || exclusiveOutput || !activeOutput || screenMode == FullscreenMode || now < settleUntil)
             return now >= nextPollAt;
         return false;
     }
@@ -111,6 +128,7 @@ internal sealed unsafe class DisplayProbe
         lastSource = source;
         lastWidth = devWidth;
         lastHeight = devHeight;
-        nextPollAt = now + (!hasDisplaySize ? RetryPollMs : exclusiveOutput ? ExclusivePollMs : IdlePollMs);
+        nextPollAt = now + (!hasDisplaySize || now < settleUntil ? RetryPollMs :
+            exclusiveOutput || screenMode == FullscreenMode ? ExclusivePollMs : IdlePollMs);
     }
 }

@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Game.ClientState.Conditions;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
 namespace FramePerfect;
 
@@ -102,7 +103,7 @@ internal sealed unsafe partial class FrameGeneration
                         pendingTrial=false;
                     }
                     CancelMemoryResume();
-                    flipBlocked=true;
+                    ForgetStreamline();
                     DlssError=data[1]==0x27&&data[0] is 2 or 4
                         ?"显存不足，Streamline 未能安全释放，请重启游戏"
                         :$"Streamline 释放失败（阶段 {data[0]}，0x{data[1]:X}），已取消重新启用，请重启游戏";
@@ -195,7 +196,7 @@ internal sealed unsafe partial class FrameGeneration
     internal bool MissingXeScene=>UseXe&&!Rtx&&currentChannel==1&&seenSpatial&&xeCode==3;
     internal bool WaitingForXeScene=>!Paused&&!PlainFrames&&(Combined&&!showing||Enabled&&Rate.Length==0)&&
         MissingXeScene&&!SpatialGameInput;
-    internal const string XeSceneWaitLabel="等待 XeSS 场景输入";
+    internal const string XeSceneWaitLabel="等待超分场景输入";
     internal string LatencyLabel=>WantsStreamline?(LatencyResult==3?"Reflex · 帧首":"Reflex · 输出线程"):LatencyResult switch{
         3=>"Streamline Reflex 开",1=>"XeLL 开",2=>"Anti-Lag 2 开",-1=>"XeLL 异常",-2=>"Anti-Lag 2 不可用",
         0 when WantsXeLL&&WaitingForXeScene=>"XeLL 等待场景输入",
@@ -787,6 +788,51 @@ internal sealed unsafe partial class FrameGeneration
         log(DlssError);
         return true;
     }
+    // #19: a ReShade add-on can own the back buffer for the whole session, so
+    // the pre-UI image never arrives and Streamline would wait forever. Real
+    // sessions recovered within 21 s; one that never generated needs less proof.
+    private int missingBaseWindows;
+    private (bool Protect,int Ui)? separateHud;
+    internal string FallbackNote {get;private set;}="";
+    private bool CheckMissingBase(bool eligible,long elapsed,int inputs,int captured,long generated){
+        if(!eligible||!SeparateHud||elapsed>2000||inputs<10||captured!=0||generated!=0){
+            missingBaseWindows=0;
+            return false;
+        }
+        if(++missingBaseWindows<(confirmedGeneration?30:10))return false;
+        missingBaseWindows=0;
+        const string reason="取不到界面底图";
+        if(!DlssActive){
+            UseFullFrame(reason+"，暂用完整插值");
+            return false;
+        }
+        if(Runtimes.Missing(OutputMode.FsrFlip)==null&&!budget.Blocked&&!budget.AvoidRebuild){
+            RequestMode(OutputMode.FsrFlip);
+            UseFullFrame(reason+"，暂用 FSR FG");
+            return true;
+        }
+        if(!FallBackToFlip(reason))return false;
+        DlssError=reason+"，已保留 Flip";
+        return true;
+    }
+    // Runtime only. The saved UI choice returns with the next output request.
+    private void UseFullFrame(string note){
+        separateHud??=(protectHud,FsrUi);
+        protectHud=false;
+        FsrUi=3;
+        FallbackNote=note;
+        log(note);
+    }
+    private void UseSeparateHud(){
+        if(separateHud is not {} saved)return;
+        separateHud=null;
+        FallbackNote="";
+        protectHud=saved.Protect;
+        FsrUi=saved.Ui;
+    }
+    private static bool GameUiAway()=>Plugin.GameGui.GameUiHidden||Plugin.ClientState.IsGPosing||
+        Plugin.Condition[ConditionFlag.OccupiedInCutSceneEvent]||Plugin.Condition[ConditionFlag.WatchingCutscene]||
+        Plugin.Condition[ConditionFlag.WatchingCutscene78];
     private bool FallBackToFlip(string reason="连续两秒提交帧数低于游戏输入"){
         if(trialRequested||pendingMode.HasValue||!Combined||session==0||engine==0)return false;
         pendingTrial=false;
@@ -837,7 +883,8 @@ internal sealed unsafe partial class FrameGeneration
         retirementWarned=false;
         retiringWorker=new SafeWaitHandle(unifiedCloseAsync(old),true);
     }
-    private void ComboFail(string reason){
+    private void ComboFail(string reason,bool transient=false){
+        if(transient)KeepGeneration();
         if(session==0)IntelActive=DlssActive=false;
         Combined=false;
         if(Flip){Flip=false;FlipStatus=reason;}
@@ -921,7 +968,7 @@ internal sealed unsafe partial class FrameGeneration
             }
             var dev=Device.Instance();
             if(dev==null||dev->SwapChain==null||dev->SwapChain->DXGISwapChain==null){
-                ComboFail("未找到游戏交换链");CloseCombined();return;
+                ComboFail("未找到游戏交换链",true);CloseCombined();return;
             }
             void* source=dev->SwapChain->DXGISwapChain;
             if(session==0){
@@ -966,7 +1013,7 @@ internal sealed unsafe partial class FrameGeneration
                         unchecked((int)0x887A0004)=>"当前交换链不支持联合输出，请检查显示模式",
                         unchecked((int)0x80070057)=>"输出参数无效，请检查游戏分辨率与窗口客户区是否一致",
                         _=>$"启动失败 0x{hr:X8}"
-                    });
+                    },hr==unchecked((int)0x80070005));
                     return;
                 }
                 congestion.NewSession();
@@ -1050,9 +1097,9 @@ internal sealed unsafe partial class FrameGeneration
                     -1001=>"输出超时",
                     -1002=>"输出窗口失效或尺寸变化",
                     -1004=>"鼠标命中检查失败",
-                    _=>$"错误 {rc} / 0x{detail(engine):X8}"
+                    _=>$"错误 {NativeError.Describe(rc)} / 0x{detail(engine):X8}"
                 };
-                ComboFail($"{reason} · 阶段 {info[3]}");CloseCombined();return;
+                ComboFail($"{reason} · 阶段 {info[3]}",rc==-1002);CloseCombined();return;
             }
             // A working proxy may still be presenting only original frames.
             // Confirm a new generated frame after startup or a hot switch.
@@ -1062,7 +1109,7 @@ internal sealed unsafe partial class FrameGeneration
                 frameBudget.Hold();
                 outputSample=null;
                 showing=true;
-                emptyGenerationWindows=0;
+                emptyGenerationWindows=missingBaseWindows=0;
                 congestion.Start(now);
                 if(trialRequested&&combinedDeadline==0)combinedDeadline=now+15000;
                 combinedSample=now;lastReal=info[0];lastGenerated=info[1];lastDisplay=info[2];
@@ -1171,6 +1218,7 @@ internal sealed unsafe partial class FrameGeneration
                     ScheduleStats+=$" · SDK 提交倍率 {submissions/(double)completed:F2}（引擎 ×{factor}）";
                 if(SeparateHud)ComboStatus+=$" · 底图 {hudCaptured}/{submittedInputs}";
                 else if(!IntelActive&&!DlssActive)ComboStatus+=" · 完整插值";
+                int captured=hudCaptured,inputs=submittedInputs;
                 hudCaptured=submittedInputs=0;hudWindow.Reset();
                 if(SourceTiming is { } timing){
                     Span<float> intervals=stackalloc float[512];
@@ -1181,8 +1229,9 @@ internal sealed unsafe partial class FrameGeneration
                 inputResets=0;
                 if(pressure.Cap>0)ScheduleStats+=$" · 队列限速 {pressure.Cap:F1}";
                 if(Relief>0)ScheduleStats+=$" · 过载保护 {Relief}";
-                if(trialRequested || DlssActive || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · XeSS 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')} · 原帧完成 {completed}/{offered}");
+                if(trialRequested || DlssActive || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · {SrName} 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')} · 原帧完成 {completed}/{offered}");
                 if(CheckEmptyGeneration(eligible,guarded,now-combinedSample,completed,nvAttempts,info[1]-lastGenerated))return;
+                if(CheckMissingBase(eligible&&(captured!=0||!GameUiAway()),now-combinedSample,inputs,captured,info[1]-lastGenerated))return;
                 // A frame accepted late in this window may complete in the next.
                 // Compare submissions against actual offers, not completions + misses.
                 if(SlowGeneration(lastDisplay!=0&&submissions<offered)){
@@ -1277,7 +1326,7 @@ internal sealed unsafe partial class FrameGeneration
             else if(rc==ColorChanged)pendingColorChange=true;
             else if(rc==-1001)return; // Owner poll handles bounded stall recovery.
             else if(DlssActive&&(rc is -3104 or -3105 or -3118 or -3123))ComboFail(RecordSupportFailure(rc));
-            else if(rc<0)ComboFail($"取帧失败 {rc}");
+            else if(rc<0)ComboFail($"取帧失败 {NativeError.Describe(rc)}",NativeError.Stage(rc).Length!=0);
             else if(rc==0){
                 if(captureBusy)busySkips++;
                 Interlocked.Increment(ref skipped);

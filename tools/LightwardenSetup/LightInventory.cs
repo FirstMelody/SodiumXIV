@@ -19,6 +19,8 @@ internal sealed class LightInventory
     internal const string Plugin="@plugin/";
     internal const string Ini="ReShade.ini";
     internal static readonly string[] Host={"SodiumLight.ini","SodiumLightPreset.ini","SodiumLight-Notices.txt","SodiumLightApi.dll","dxgi.dll"};
+    // Program files of the dedicated host. Its settings are never replaced.
+    internal static readonly string[] HostBinaries={"SodiumLightApi.dll","dxgi.dll"};
     internal static readonly string[] Addon={"Lightwarden.dll","Lightwarden.deps.json","Lightwarden.json","LICENSE.txt","NOTICE.txt"};
     internal static readonly string[] Shaders={"Bloom","Diffusion","DoF","Finish","Grade","Halation","Lens","LensFlare","Light","MotionBlur","Tonemap"};
     internal static readonly string[] Resources=new[]{"Lightwarden.addon64","reshade-shaders/Textures/Lightwarden_LUT.png","reshade-shaders/Textures/Lightwarden_LensDirt.png"}
@@ -42,6 +44,8 @@ internal sealed class LightInventory
     internal bool Exists=>File.Exists(file);
     internal bool Paused=>entries.Values.Any(x=>x.mode=="paused");
     internal bool Owns(string name)=>entries.TryGetValue(name,out var item)&&item.mode=="created";
+    // Installed or upgraded by us. "existing" files belong to the player.
+    internal bool Manages(string name)=>entries.TryGetValue(name,out var item)&&(item.mode=="created"||item.mode=="upgraded");
     internal string Expected(string name)=>entries.TryGetValue(name,out var item)?item.hash:"";
     internal int Created=>entries.Values.Count(x=>x.mode=="created");
     internal int Restorable=>entries.Values.Count(x=>x.mode=="upgraded");
@@ -71,7 +75,7 @@ internal sealed class LightInventory
             var name=fields[0];
             var mode=fields[2];
             if(!(mode=="existing" || (mode=="paused"&&Reno.Contains(name)) ||
-                (mode=="upgraded"&&(Resources.Contains(name)||name==Header||name==Control)) ||
+                (mode=="upgraded"&&(Resources.Contains(name)||HostBinaries.Contains(name)||name==Header||name==Control)) ||
                 (mode=="changed"&&(name==Ini||name=="SodiumLight.ini"||name==Profile)) ||
                 (mode=="created"&&(Resources.Contains(name)||Host.Contains(name)||name==Header||name==Control||name.StartsWith(Plugin,StringComparison.Ordinal)))))
                 throw new InvalidDataException("光照清单条目无效");

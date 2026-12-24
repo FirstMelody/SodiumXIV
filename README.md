@@ -1,6 +1,6 @@
 # SodiumXIV
 
-最终幻想 XIV 的 Dalamud 图形插件：支持 **DLSS / XeSS 超分**、**FSR FG / XeFG / DLSSG / CUDA XeFG 补帧**、**无边框 Flip**、**RTX DLSS NR** 与 **Lightwarden 光照**。
+最终幻想 XIV 的 Dalamud 图形插件：支持 **DLSS / XeSS / FSR 超分**、**FSR FG / XeFG / DLSSG / CUDA XeFG 补帧**、**无边框 Flip**、**RTX DLSS NR** 与 **Lightwarden 光照**。
 
 ## 安装
 
@@ -27,7 +27,7 @@ https://raw.githubusercontent.com/FirstMelody/DalamudPlugins/main/pluginmaster.j
 | GeForce RTX 20 / 30 系 | DLSS · Preset K | CUDA XeFG |
 | GeForce RTX 40 系 | DLSS · Preset M / L | CUDA XeFG |
 | GeForce RTX 50 系 | DLSS · Preset M / L | CUDA XeFG |
-| 非 RTX 显卡 | XeSS | XeFG + XeLL |
+| 非 RTX 显卡 | XeSS / FSR | XeFG + XeLL |
 
 > CUDA XeFG 与兼容版 DLSSG 需要 **NVIDIA R580+** 驱动（无需安装 CUDA Toolkit）；驱动版本不足时可选 FSR FG。
 
@@ -46,10 +46,11 @@ https://raw.githubusercontent.com/FirstMelody/DalamudPlugins/main/pluginmaster.j
 ## 功能要点
 
 - **前后台独立限帧**：在「补帧 → 帧率限制」中单独限制前台或后台原始帧率，无需开启补帧。
+- **FSR 超分**：在「超分 → 引擎」选择，RX 6000 及以上为 FSR 4.1，其余显卡为 3.1。
 - **HDR / 10 位输入**：保留游戏原始位深与 RenoDX 等输出的 HDR10；若开启了系统 HDR 但游戏输出 10 位 SDR，可在「补帧 → 10 位输入」手动指定。FP16 scRGB 下自动回退 FSR FG + Flip。
 - **铭牌平滑**：使用 CUDA XeFG 时默认开启，支持 SDR 与 HDR10，可在「补帧」页开关。
 - **个人预设**：在「预设」页保存当前画质与补帧配置（可选包含 NR / Lightwarden），切换后支持一键恢复。
-- **集体动作（GPose）**：进入时自动弹出预设页，退出时自动收起。
+- **集体动作（GPose）**：进入时自动弹出折叠的预设页，退出时自动收起。
 
 ## 构建
 

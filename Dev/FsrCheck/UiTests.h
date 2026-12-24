@@ -1,5 +1,7 @@
 #pragma once
 #include "PixelPack.h"
+// Tests only. Shipped code uses STEP with a fixed number.
+#define CHECK(x) do { auto rc_=(x); if(rc_!=0){error=(unsigned)rc_;return -__LINE__;} }while(0)
 
 static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMAT format){
     unsigned error{};

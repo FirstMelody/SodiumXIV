@@ -176,6 +176,7 @@ internal sealed unsafe partial class FrameGeneration
     private OutputMode beforeSettings;
     private bool confirmedGeneration;
     private void UseSettings(OutputSettings settings,Configuration saved){
+        UseSeparateHud();
         SeparateHud=settings.Protect;
         UiDetect=settings.UiDetect;
         FsrUi=settings.FsrUi;
@@ -214,7 +215,11 @@ internal sealed unsafe partial class FrameGeneration
         }
         PendingSettings=null;
         if(accepted)draft.Write(saved);
-        else UseSettings(OutputSettings.Read(saved,OutputSettings.SavedMode(saved)),saved);
+        else{
+            string note=FallbackNote;
+            UseSettings(OutputSettings.Read(saved,OutputSettings.SavedMode(saved)),saved);
+            if(note.Length!=0&&Combined&&!DlssActive)UseFullFrame(note);
+        }
         return accepted;
     }
     private OutputMode? pendingMode;
@@ -256,6 +261,7 @@ internal sealed unsafe partial class FrameGeneration
             bool activeOutput=Combined&&!Paused&&session!=0;
             bool hasSize=DisplayWidth!=0&&DisplayHeight!=0;
             long now=Environment.TickCount64;
+            if(Plugin.GameConfig.System.TryGetUInt("ScreenMode",out var screenMode))displayProbe.ObserveMode(now,screenMode);
             if(displayProbe.ShouldProbe(now,source,devW,devH,resizing,foreground,activeOutput,ExclusiveOutput,hasSize)){
                 // The output size is known even before the first DLSS/XeSS frame.
                 var sampled=SwapChainStatus.Exclusive(out var width,out var height);
@@ -290,6 +296,9 @@ internal sealed unsafe partial class FrameGeneration
     }
     internal void RequestMode(OutputMode mode,bool test=false){
         CancelMemoryResume();
+        generationResume=null;
+        ForgetStalledOutput();
+        UseSeparateHud();
         if(Rebuild is { Late:true })Rebuild=null;
         mode=RouteEngine(mode);
         CancelAutomaticFg();
@@ -298,8 +307,10 @@ internal sealed unsafe partial class FrameGeneration
         if(flipCheck!=null)FinishFlipCheck(true);
         deferredOutput=null;
         if(ExclusiveOutput&&WantsFlip(mode)){
+            // A second window cannot show over exclusive fullscreen. Only FSR FG
+            // can generate inside the game's own chain, so it stands in for all.
             if(!test&&mode!=OutputMode.Native)deferredOutput=mode;
-            mode=!test&&mode==OutputMode.FsrFlip&&Runtimes.Fsr.Installed
+            mode=!test&&Generates(mode)&&Runtimes.Fsr.Installed
                 ?OutputMode.Fsr:OutputMode.Native;
         }
         verifyManualFlip=WantsFlip(mode);

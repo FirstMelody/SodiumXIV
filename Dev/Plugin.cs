@@ -23,6 +23,12 @@ public sealed partial class Plugin : IDalamudPlugin
     private static readonly Version AssemblyVersion=typeof(Plugin).Assembly.GetName().Version!;
     private static readonly string BuildVersion=AssemblyVersion.ToString(AssemblyVersion.Revision>0?4:3);
     private const string FullscreenHandoff="SodiumXIV.FullscreenHandoff";
+    private const string VersionsKey="SodiumXIV.Versions.v1";
+    // Every build loaded into this game process, oldest first.
+    private static string LoadedVersions=>AppDomain.CurrentDomain.GetData(VersionsKey) as string??BuildVersion;
+    internal static string AddVersion(string? loaded,string version)=>
+        string.IsNullOrEmpty(loaded)?version:
+        loaded==version||loaded.EndsWith(" → "+version,StringComparison.Ordinal)?loaded:loaded+" → "+version;
     private readonly Dalamud.Plugin.Services.IFramework framework;
     private string modules = "", original = "", saved = "", error = "";
     private volatile bool busy, changed;
@@ -109,6 +115,8 @@ public sealed partial class Plugin : IDalamudPlugin
                 AppDomain.CurrentDomain.SetData(FullscreenHandoff+".mode",null);
                 AppDomain.CurrentDomain.SetData(FullscreenHandoff+".owned",null);
             }
+            AppDomain.CurrentDomain.SetData(VersionsKey,
+                AddVersion(AppDomain.CurrentDomain.GetData(VersionsKey) as string,BuildVersion));
             Write($"SodiumXIV {BuildVersion} · 本地运行库模式 · 禁用自动全屏切换");
             InitQuality(dir);
             changed=AppDomain.CurrentDomain.GetData(RestartKey) is string;
@@ -187,15 +195,19 @@ public sealed partial class Plugin : IDalamudPlugin
     }
 
     private void Toggle() { visible = !visible; confirmRestore=false; lwConfirm=null; if (visible&&page==2) Refresh(); }
-    private bool poseOpenedWindow,expandPoseWindow;
+    private bool poseOpenedWindow,poseCollapsed;
+    private bool? collapseWindow;
     private void UpdatePoseWindow(bool pose){
+        // ImGui remembers our automatic collapse. Undo it once the window
+        // closes, so opening it by hand still shows the full window.
+        if(poseCollapsed&&!visible){poseCollapsed=false;collapseWindow=false;}
         if(inGPose==pose)return;
         inGPose=pose;
         Write(pose?"GPose · 进入":"GPose · 退出");
-        expandPoseWindow=pose;
         if(pose){
-            poseOpenedWindow=!visible;
-            if(poseOpenedWindow){page=PresetPage;Toggle();}
+            // An open window keeps the state the player left it in.
+            poseOpenedWindow=poseCollapsed=!visible;
+            if(poseOpenedWindow){collapseWindow=true;page=PresetPage;Toggle();}
         }else if(poseOpenedWindow){
             visible=false;
             poseOpenedWindow=false;
@@ -253,30 +265,35 @@ public sealed partial class Plugin : IDalamudPlugin
     private RuntimeManager.Plan PlanFor(FrameGeneration gen){
         var mode=quality.UseAutomaticOutput&&!quality.PreferStreamline
             ? OutputMode.Flip : gen.RouteEngine(OutputSettings.SavedMode(quality));
-        return RuntimeManager.Recommend(gen.Rtx,quality.ForceXeSS,quality.PreferFlip,mode);
+        return RuntimeManager.Recommend(gen.Rtx,quality.ForceXeSS,quality.FsrUpscaling,quality.PreferFlip,mode);
     }
     private void PreparePrompt(FrameGeneration fg){
         promptChecked=true;
         var plan=PlanFor(fg);
-        offerDlss=!quality.DlssPromptSeen&&fg.Rtx&&!quality.ForceXeSS&&DllUpdater.NeedsUpgrade(original,DllUpdater.Compatible);
+        offerDlss=!quality.DlssPromptSeen&&fg.Rtx&&!quality.SkipsDlss&&DllUpdater.NeedsUpgrade(original,DllUpdater.Compatible);
         wantDlss=false; // Replacing the game's DLL is an optional upgrade.
         wantFsr=plan.Fsr&&!fg.Runtimes.Fsr.Installed;
-        wantIntel=plan.XeSr&&!fg.Runtimes.XeSr.Installed;
+        wantSr=(plan.XeSr||plan.FsrSr)&&!fg.Runtimes.Upscaler(plan.FsrSr).Installed;
         wantXeFg=plan.XeFg&&!fg.Runtimes.Intel.Installed;
+        offerFsrSr=OfferFsr(quality,fg.SuggestFsr,fg.Runtimes.FsrSr.Installed);
+        wantFsrSr=false;
         promptCuda=plan.Cuda;
         var sl=fg.Installer(promptCuda);
         promptFamily=promptCuda?3:sl.Compatible?2:1;
         offerStreamline=plan.Streamline&&!sl.Ready(promptCuda)&&quality.StreamlinePromptSeen!=promptFamily;
         wantStreamline=offerStreamline&&!sl.Compatible;
         // A dismissal on an older GPU must not suppress a new dependency.
-        promptKey=wantFsr||wantIntel||wantXeFg?$"{fg.AdapterName}|{wantFsr}|{wantIntel}|{wantXeFg}":"";
+        promptKey=wantFsr||wantSr||wantXeFg?$"{fg.AdapterName}|{wantFsr}|{wantSr}|{wantXeFg}{(plan.FsrSr?"|FSR":"")}":"";
         offerLight=lwSetup.BuiltIn&&lwStatus!=null&&!KeepLight&&!LightInstalled&&quality.LightPromptVersion!=BuildVersion;
         offerNr=fg.Rtx&&!quality.NrPromptSeen&&NrInstaller.Select(fg.AdapterName)!=NrInstaller.Variant.Unknown&&
             CheckNrFiles().State==NrInstaller.State.Missing&&!NrLoaded;
-        offerRuntimes=offerNr||offerLight||offerStreamline||offerDlss||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
+        offerRuntimes=offerNr||offerLight||offerStreamline||offerDlss||offerFsrSr||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
         if(offerLight||offerNr)CheckCatalog();
         if(promptKey=="")quality.RuntimePromptKey="";
     }
+    // Once per user. A selected but missing FSR is a required runtime instead.
+    internal static bool OfferFsr(Configuration c,bool suggested,bool installed)=>
+        suggested&&!installed&&!c.FsrPromptSeen&&!c.FsrUpscaling;
     private bool HidePluginUi()
     {
         // A collapsed window still has visible=true. Manual hide always wins,
@@ -352,7 +369,7 @@ public sealed partial class Plugin : IDalamudPlugin
 
     private bool offerRuntimes,checkedLibraries,librariesScanned,promptChecked,offerDlss,offerLight,wantLight;
     private int promptFamily;
-    private bool wantDlss,wantFsr,wantIntel,wantXeFg,offerStreamline,wantStreamline,promptCuda;
+    private bool wantDlss,wantFsr,wantSr,wantXeFg,offerFsrSr,wantFsrSr,offerStreamline,wantStreamline,promptCuda;
     private const string ThirdPartyWarning="第三方兼容包 · 需 R580+ 驱动";
     private void DrawRuntimePrompt(RuntimeManager manager){
         ImGui.SetNextWindowSize(new System.Numerics.Vector2(30*Em,0),ImGuiCond.Always);
@@ -367,11 +384,18 @@ public sealed partial class Plugin : IDalamudPlugin
                     if(wantDlss)ImGui.TextColored(Warn,"覆盖游戏目录 DLSS，需重启游戏");
                 }
                 var amd=manager.Fsr;
-                var intel=manager.XeSr;
+                var sr=manager.Upscaler(quality.FsrUpscaling);
                 var xeFg=manager.Intel;
                 if(!amd.Installed)Switch(amd.Description,ref wantFsr);
-                if(!intel.Installed&&(!fg!.Rtx||quality.ForceXeSS))Switch(intel.Description,ref wantIntel);
+                if(!sr.Installed&&(!fg!.Rtx||quality.SkipsDlss))Switch(sr.Description,ref wantSr);
                 if(!fg!.Rtx&&!xeFg.Installed)Switch(xeFg.Description,ref wantXeFg);
+                var fsrSr=manager.FsrSr;
+                bool optionalFsr=offerFsrSr&&sr!=fsrSr&&!fsrSr.Installed;
+                if(optionalFsr){
+                    Switch("可选 · "+fsrSr.Description,ref wantFsrSr);
+                    if(ImGui.IsItemHovered())ImGui.SetTooltip(FsrHint);
+                    if(wantFsrSr)ImGui.TextWrapped("安装后在「超分 → 引擎」选择");
+                }
                 var sl=fg!.Installer(promptCuda);
                 if(offerStreamline){
                     Switch(promptCuda?sl.CudaDescription:sl.Description,ref wantStreamline);
@@ -388,16 +412,17 @@ public sealed partial class Plugin : IDalamudPlugin
                     if(wantLight)ImGui.TextWrapped($"约 {lwSetup.Render.Size/1048576.0:F0} MiB · 需重启游戏");
                 }
                 ImGui.Separator();
-                bool installAmd=wantFsr&&!amd.Installed,installIntel=wantIntel&&!intel.Installed;
-                bool installFg=wantXeFg&&!fg.Rtx&&!xeFg.Installed;
-                if((wantNr||wantLight||wantDlss||installAmd||installIntel||installFg||wantStreamline)&&!busy&&!cache.Busy&&!amd.Busy&&!intel.Busy&&!xeFg.Busy&&!sl.Busy){
+                bool installAmd=wantFsr&&!amd.Installed,installSr=wantSr&&!sr.Installed;
+                bool installFg=wantXeFg&&!fg.Rtx&&!xeFg.Installed,installFsrSr=optionalFsr&&wantFsrSr;
+                if((wantNr||wantLight||wantDlss||installAmd||installSr||installFg||installFsrSr||wantStreamline)&&!busy&&!cache.Busy&&!amd.Busy&&!sr.Busy&&!fsrSr.Busy&&!xeFg.Busy&&!sl.Busy){
                     ImGui.BeginDisabled((wantNr||wantLight)&&catalogCheck!=null||wantLight&&lwStatus==null||wantNr&&!acceptNr&&NrInstaller.Select(fg.AdapterName)==NrInstaller.Variant.Fp16);
                     if(Primary("下载并安装")){
                         if(wantNr)StartNrInstall(fg);
                         if(wantDlss)Install(null,DllUpdater.Compatible);
                         if(installAmd)amd.InstallCompatible();
-                        if(installIntel)intel.InstallCompatible();
+                        if(installSr)sr.InstallCompatible();
                         if(installFg)xeFg.InstallCompatible();
+                        if(installFsrSr)fsrSr.InstallCompatible();
                         if(wantStreamline){
                             if(promptCuda)sl.InstallCuda();else sl.Install();
                         }
@@ -417,6 +442,7 @@ public sealed partial class Plugin : IDalamudPlugin
             if(offerNr){quality.NrPromptSeen=true;acceptNr=false;}
             if(offerLight)quality.LightPromptVersion=BuildVersion;
             if(offerDlss)quality.DlssPromptSeen=true;
+            if(offerFsrSr)quality.FsrPromptSeen=true;
             if(offerStreamline)quality.StreamlinePromptSeen=promptFamily;
             quality.Save();
         }
@@ -429,7 +455,7 @@ public sealed partial class Plugin : IDalamudPlugin
         Section("运行库");
         if(changed)ImGui.TextColored(Warn,"DLSS 已更换，需重启游戏");
         var manager=fg?.Runtimes;
-        if(!busy&&!cache.Busy&&catalogCheck==null&&manager?.Fsr.Busy!=true&&manager?.Intel.Busy!=true&&manager?.XeSr.Busy!=true){
+        if(!busy&&!cache.Busy&&catalogCheck==null&&manager?.Fsr.Busy!=true&&manager?.FsrSr.Busy!=true&&manager?.Intel.Busy!=true&&manager?.XeSr.Busy!=true){
             if(!checkedLibraries&&!offerRuntimes){checkedLibraries=true;CheckLibraries(false);}
             if(Primary("检查全部"))CheckLibraries();
         }else ImGui.TextColored(Subtle,"正在处理运行库…");
@@ -445,6 +471,7 @@ public sealed partial class Plugin : IDalamudPlugin
         }
         if(manager!=null){
             DrawBundle(manager.Fsr,["Flip / FSR FG"]);
+            DrawBundle(manager.FsrSr,["FSR 超分"]);
             DrawBundle(manager.XeSr,["XeSS"]);
             if(fg is {AdapterReady:true,Rtx:false})DrawBundle(manager.Intel,["XeFG","XeLL"]);
             if(fg is {AdapterReady:true,Rtx:true}){
@@ -481,6 +508,7 @@ public sealed partial class Plugin : IDalamudPlugin
         CheckCatalog();
         if(fg.Rtx)cache.Fetch();
         if(all||fg.Runtimes.Fsr.Installed)fg.Runtimes.Fsr.Check();
+        if(all||fg.Runtimes.FsrSr.Installed)fg.Runtimes.FsrSr.Check();
         if(all||fg.Runtimes.XeSr.Installed)fg.Runtimes.XeSr.Check();
         if(!fg.Rtx&&(all||fg.Runtimes.Intel.Installed))fg.Runtimes.Intel.Check();
         if(all){fg.CheckStreamline();refreshNr=true;lwSetup.ForgetHashes();scanRequested=true;}
@@ -528,7 +556,7 @@ public sealed partial class Plugin : IDalamudPlugin
                     if(bundle.Current!=bundle.Default){
                         if(ImGui.Button("恢复兼容版"))bundle.InstallCompatible();
                     }else ImGui.TextColored(Subtle,"当前使用兼容版");
-                    if(!bundle.IsIntel&&bundle.Current!=bundle.Previous&&Directory.Exists(bundle.Previous)&&ImGui.Button("回退至 4.0.1.2740"))
+                    if(bundle.HasPrevious&&bundle.Current!=bundle.Previous&&ImGui.Button("回退至 4.0.1.2740"))
                         bundle.Select(bundle.Previous);
                 }finally{ImGui.TreePop();}
             }
@@ -584,6 +612,7 @@ public sealed partial class Plugin : IDalamudPlugin
         {
             ImGui.TextColored(Subtle,fg.AdapterName+"  ·  "+gpuText);
             if(gpuHint.Length>0)ImGui.TextColored(Warn,gpuHint);
+            if(fg.HostOutdated)ImGui.TextColored(Warn,"重启游戏以完成更新");
             Row("超分与延迟");
             ImGui.TextUnformatted(hudScale+"   ·   "+hudReflex);
             Row("输出");

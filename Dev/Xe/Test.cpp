@@ -1,6 +1,8 @@
 #define XE_TEST
 #include "Xe.cpp"
 #include "TestSpatial.h"
+#include <vector>
+#include "TestMotion.h"
 int main(int argc,char** argv){
     bool spatial=argc>1;
     bool presets=spatial&&!strcmp(argv[1],"presets");
@@ -17,6 +19,7 @@ int main(int argc,char** argv){
     }
     ComPtr<ID3D11Device> dev;ComPtr<ID3D11DeviceContext> ctx;
     HR(D3D11CreateDevice(adapter.Get(),adapter?D3D_DRIVER_TYPE_UNKNOWN:D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&dev,nullptr,&ctx));
+    if(spatial&&!strcmp(argv[1],"motion"))return testMotion(dev.Get(),ctx.Get());
     if(spatial&&!strcmp(argv[1],"issue8"))return testOffscreenFormats(dev.Get(),ctx.Get());
     if(spatial&&!strcmp(argv[1],"issue4")){
         if(int rc=testOffscreen(dev.Get(),ctx.Get()))return rc;
@@ -53,7 +56,7 @@ int main(int argc,char** argv){
     d.Width=1920;d.Height=1080;
     d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     HR(dev->CreateTexture2D(&d,nullptr,&read));
-    wchar_t path[MAX_PATH];GetFullPathNameW(L"bin\\libxess.dll",MAX_PATH,path,nullptr);
+    wchar_t path[MAX_PATH];runtimePath(path);
     Session* s=nullptr;
     if(presets){
         // Exercise the actual linked SDK on a D3D11 device, including the

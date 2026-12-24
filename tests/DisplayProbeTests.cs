@@ -83,6 +83,24 @@ internal static class DisplayProbeTests
         Check(!fresh.ShouldProbe(DisplayProbe.RetryPollMs - 1, 10, 1920, 1080, false, true, true, false, false), "fresh failure backoff");
         Check(fresh.ShouldProbe(DisplayProbe.RetryPollMs, 10, 1920, 1080, false, true, true, false, false), "fresh failure retry");
 
+        // Borderless -> exclusive at the same size only shows in ScreenMode. The chain follows later.
+        var modes = new DisplayProbe();
+        modes.ObserveMode(0, 2);
+        modes.Record(0, 1, 2560, 1440, false, true, true, false, succeeded: true, hasDisplaySize: true);
+        bool Due(long at) => modes.ShouldProbe(at, 1, 2560, 1440, false, true, true, false, true);
+        modes.ObserveMode(60_000, 2);
+        Check(!Due(60_000), "unchanged screen mode");
+        modes.ObserveMode(60_016, 1);
+        Check(Due(60_016), "screen mode changed");
+        modes.Record(60_016, 1, 2560, 1440, false, true, true, false, succeeded: true, hasDisplaySize: true);
+        Check(!Due(60_016 + DisplayProbe.RetryPollMs - 1) && Due(60_016 + DisplayProbe.RetryPollMs), "screen mode settling");
+        modes.Record(70_000, 1, 2560, 1440, false, true, true, false, succeeded: true, hasDisplaySize: true);
+        Check(!Due(70_000 + DisplayProbe.ExclusivePollMs - 1) && Due(70_000 + DisplayProbe.ExclusivePollMs), "fullscreen requested but still windowed");
+        modes.ObserveMode(80_000, 2);
+        Check(Due(80_000), "screen mode restored");
+        modes.Record(80_000 + DisplayProbe.ModeSettleMs, 1, 2560, 1440, false, true, true, false, succeeded: true, hasDisplaySize: true);
+        Check(!Due(200_000), "borderless steady after settling");
+
         // Win32 layout and refresh-rate helper checks.
         Check(DisplayProbe.MonitorInfoSize == 104, $"MonitorInfoEx size {DisplayProbe.MonitorInfoSize} != 104");
         Check(DisplayProbe.WindowHz(0) == 0, "WindowHz(0) != 0");

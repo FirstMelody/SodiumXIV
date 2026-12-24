@@ -22,7 +22,7 @@ if ($entries.Count -ne 1 -or $entries[0].InternalName -ne 'SodiumXIV' -or
 & (Join-Path $PSScriptRoot 'check-package.ps1') -Path $zip
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try {
-    if($archive.Entries | Where-Object Name -In @('amd_fidelityfx_framegeneration_dx12.dll','nvngx_dlss.dll','libxess.dll','libxess_fg.dll','libxell.dll')){
+    if($archive.Entries | Where-Object Name -In @('amd_fidelityfx_framegeneration_dx12.dll','amd_fidelityfx_upscaler_dx12.dll','nvngx_dlss.dll','libxess.dll','libxess_fg.dll','libxell.dll')){
         throw 'Vendor runtimes must be installed separately.'
     }
     $reader = [IO.StreamReader]::new($archive.GetEntry('SodiumXIV.json').Open())

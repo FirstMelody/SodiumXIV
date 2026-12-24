@@ -1,5 +1,7 @@
 #define FPCN_SMOKE_TEST
 #include "Bridge.cpp"
+// Tests only. Shipped code uses STEP with a fixed number.
+#define CHECK(x) do { auto rc_=(x); if(rc_!=0){error=(unsigned)rc_;return -__LINE__;} }while(0)
 int main(int argc,char** argv){
     testLegacyDevice=argc>1&&std::string_view(argv[1])=="--issue11";
     const bool rgb10=argc>1&&std::string_view(argv[1])=="rgb10";

@@ -246,13 +246,13 @@ API int intelSubmit(Engine* e,IDXGISwapChain* sc,const float* camera){
     if(!e||(!e->useIntel&&!e->useNv)||!camera)return -1;
     if(!e->ready)return 0;
     memcpy(e->camera,camera,sizeof(e->camera));
-    try{return e->enqueue(sc);}catch(...){return -__LINE__;}
+    try{return e->enqueue(sc);}catch(...){return -5216;}
 }
 API int unifiedPlain(Engine* e,IDXGISwapChain* sc){
-    try{return e&&e->unified?e->enqueue(sc,true):-1;}catch(...){return -__LINE__;}
+    try{return e&&e->unified?e->enqueue(sc,true):-1;}catch(...){return -5217;}
 }
 API int unifiedSubmit(Engine* e,IDXGISwapChain* sc){
-    try{return e&&e->unified?e->enqueue(sc):-1;}catch(...){return -__LINE__;}
+    try{return e&&e->unified?e->enqueue(sc):-1;}catch(...){return -5218;}
 }
 // Only the owner thread changes visibility. Keep the worker and swap chain alive
 // through Alt+Tab, without presenting stale content or charging idle time to the watchdog.

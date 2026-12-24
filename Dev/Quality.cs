@@ -63,12 +63,16 @@ public sealed partial class Plugin
             fg.InitHud();
             pacing=new FramePacing(quality,log){Generation=fg};
             fg.SourceTiming=pacing.History;
+            // Older builds saved false here when a game update broke the hooks.
+            quality.Enabled|=WantsDlss;
             dlss=new DlssController(quality,log){Pacing=pacing};
-            if(!dlss.HooksOk) quality.Enabled=false;
             Write($"画质模块 {dlss.HooksOk} · Present {pacing.HookOk}");
         }
         catch(Exception e){qualityInfo=e.Message;Write("画质 "+e);DisposeQuality();}
     }
+    // Derived from the choices only. Hook availability is runtime state and
+    // must never be written into the saved configuration.
+    private bool WantsDlss=>mode!=0||preset!=0||quality.Sharpness>0||mvScale!=0;
     private readonly CleanWindowCompat cleanWindow=new();
     private AcrylicNameplates? acrylicNameplates;
     // Separate, so a Dalamud without Harmony only loses this fix.
@@ -124,7 +128,7 @@ public sealed partial class Plugin
             }
             FinishSettings(fg);
             if(applyQuality)ApplyQualityChanges();
-            fg?.UpdateXe(!NrOwnsDlss() && quality.ForceXeSS,dlss?.HooksOk==true,SavedXe);
+            fg?.UpdateXe(!NrOwnsDlss() && quality.SkipsDlss,quality.FsrUpscaling,dlss?.HooksOk==true,SavedXe);
             // Pre-SR TargetW is the dynamic render width. Anchor limits to
             // display pixels so a varying render scale cannot churn NR buffers.
             fg?.CheckBudget(nrRouted?standalone:null,dlss?.Status.OutputW??0,quality.AllowNrRelief,snapshot.ModelUs,LightEnabled&&fullPanel!=null);
@@ -194,14 +198,15 @@ public sealed partial class Plugin
             quality.AntiLag2=antiLag2;
             quality.EarlyFrameWait=earlyWait;
             quality.Reflex=(ReflexMode)reflexMode;
-            if(quality.ForceXeSS!=(superResolution==1)){
+            if(quality.ForceXeSS!=(superResolution==1)||quality.FsrUpscaling!=(superResolution==2)){
                 quality.ForceXeSS=superResolution==1;
+                quality.FsrUpscaling=superResolution==2;
                 fg?.RetryXe();
                 dlss?.RequestHistoryReset("super resolution switch");
             }
         }
         applyNrDlss=false;
-        quality.Enabled=dlss?.HooksOk==true && (mode!=0 || preset!=0 || quality.Sharpness>0 || mvScale!=0);
+        quality.Enabled=WantsDlss;
         quality.Save();
         if(dlss?.HooksOk==true) dlss.OnSettingsChanged(rebuild);
         qualityInfo="已保存";
@@ -216,11 +221,13 @@ public sealed partial class Plugin
         finally{ImGui.EndCombo();}
     }
 
+    // XeSS and FSR replace DLSS on the same game settings.
+    internal static string FullScaleName(int engine)=>engine switch{1=>"XeSS AA",2=>"FSR AA",_=>"DLAA"};
     private void DrawDlssOptions(FrameGeneration gen,bool nrPage)
     {
         if(gen.AdapterReady&&gen.Rtx&&dlss?.HooksOk==true)
         {
-            Choice("渲染模式",["跟随游戏","DLAA  ·  100%","质量  ·  67%","平衡  ·  58%","性能  ·  50%","超级性能  ·  33%","自定义"],ref mode);
+            Choice("渲染模式",["跟随游戏",FullScaleName(nrPage||nrRouted?0:superResolution)+"  ·  100%","质量  ·  67%","平衡  ·  58%","性能  ·  50%","超级性能  ·  33%","自定义"],ref mode);
             Row("渲染比例");
             float percent=mode switch{1=>100f,2=>66.7f,3=>58f,4=>50f,5=>33.3f,_=>scale};
             ImGui.SetNextItemWidth(-1);
@@ -230,6 +237,7 @@ public sealed partial class Plugin
                 mode=6;
             }
             if(mode!=0){
+                if(dlss.ScaleForced&&!QualityEdited)ImGui.TextColored(Warn,"比例未生效，请检查 NVIDIA App 覆盖");
                 Row("动态分辨率");
                 Switch("锁定比例",ref fixedScale);
             }
@@ -250,7 +258,9 @@ public sealed partial class Plugin
 
     private void DrawSpatialOptions(FrameGeneration gen){
         int selected=xeDraft.Mode;
-        Choice("质量模式",["跟随游戏","XeSS AA · 100%","超高质量+ · 76.9%","超高质量 · 66.7%",
+        if(superResolution==2)Choice("质量模式",["跟随游戏","FSR AA · 100%","超高质量 · 76.9%","质量 · 66.7%",
+            "平衡 · 58.8%","性能 · 50%","高性能 · 43.5%","超级性能 · 33.3%","自定义"],ref selected);
+        else Choice("质量模式",["跟随游戏","XeSS AA · 100%","超高质量+ · 76.9%","超高质量 · 66.7%",
             "质量 · 58.8%","平衡 · 50%","性能 · 43.5%","超级性能 · 33.3%","自定义"],ref selected);
         xeDraft=xeDraft with{Mode=selected};
         float percent=selected is 0 or XeScale.Custom?xeDraft.Percent:xeDraft.Ratio*100;
@@ -270,20 +280,24 @@ public sealed partial class Plugin
         if(gen.XeActive){Row("实际尺寸");ImGui.TextUnformatted(gen.XeDimensions);}
     }
 
+    private const string FsrHint="RX 6000 及以上为 FSR 4.1，其余 3.1";
     private void DrawQuality()
     {
         var gen=fg!;
         Section("超分辨率");
         Row("引擎");
         if(!gen.AdapterReady)ImGui.TextUnformatted("正在识别显卡…");
-        else if(gen.Rtx&&nrRouted)ImGui.TextUnformatted("DLSS · NR 接管（暂停 XeSS）");
-        else if(gen.Rtx)Segments("sr",["DLSS","XeSS"],ref superResolution);
-        else ImGui.TextUnformatted("XeSS");
-        DrawDlssOptions(gen,false);
-        if(!nrRouted&&gen.AdapterReady&&FrameGeneration.ChooseXe(superResolution==1,gen.Rtx)&&!gen.Runtimes.XeSr.Installed){
-            if(ImGui.Button("前往安装 XeSS 超分")){page=2;Refresh();}
+        else if(gen.Rtx&&nrRouted)ImGui.TextUnformatted("DLSS · NR 接管");
+        else if(gen.Rtx)Segments("sr",["DLSS","XeSS","FSR"],ref superResolution,hints:["","",FsrHint]);
+        else{
+            int pick=superResolution==2?1:0;
+            if(Segments("sr",["XeSS","FSR"],ref pick,hints:["",FsrHint]))superResolution=pick*2;
         }
-        if(gen.NeedsXeAttention||((nrRouted||!quality.ForceXeSS)&&gen.DlssPending)){
+        DrawDlssOptions(gen,false);
+        if(!nrRouted&&gen.AdapterReady&&FrameGeneration.ChooseXe(superResolution!=0,gen.Rtx)&&!gen.Runtimes.Upscaler(superResolution==2).Installed){
+            if(ImGui.Button($"前往安装 {(superResolution==2?"FSR":"XeSS")} 超分")){page=2;Refresh();}
+        }
+        if(gen.NeedsXeAttention||((nrRouted||!quality.SkipsDlss)&&gen.DlssPending)){
             ImGui.TextWrapped(gen.XeStatus);
             if(ImGui.SmallButton("重新检测输入"))gen.RetryXe();
         }

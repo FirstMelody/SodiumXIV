@@ -67,10 +67,10 @@ internal sealed unsafe partial class FrameGeneration
     private void LogSpatialEvents(){
         if(spatialEventCount==0)return;
         int start=Math.Max(0,spatialEventCount-spatialEvents.Length);
-        if(lastLostScene.Index>0&&lastLostScene.Index<=start)log($"XeSS 场景中断 · {lastLostScene}");
+        if(lastLostScene.Index>0&&lastLostScene.Index<=start)log($"超分场景中断 · {lastLostScene}");
         var lines=new List<string>(spatialEvents.Length);
         for(int i=start;i<spatialEventCount;i++)lines.Add(spatialEvents[i%spatialEvents.Length].ToString());
-        log("XeSS 绑定顺序 · 绑定前目标 → 即将绑定 [追踪步数] · "+string.Join(" | ",lines));
+        log("超分绑定顺序 · 绑定前目标 → 即将绑定 [追踪步数] · "+string.Join(" | ",lines));
     }
     private delegate* unmanaged<SpatialTrail*,void*,void*,uint,uint,void*,int,void> observeSpatialV4;
     private bool spatialUnbound;
@@ -95,6 +95,13 @@ internal sealed unsafe partial class FrameGeneration
     private XeScale spatialOptions=XeScale.Default;
     internal volatile string XeDimensions="";
     private delegate* unmanaged<nint,void> closeXe;
+    private delegate* unmanaged<nint,byte*,int,int> upscalerVersion;
+    private delegate* unmanaged<float,float,float,void> setCamera;
+    // XeSS and AMD FSR share this whole path. Only the runtime DLL differs.
+    private volatile bool amdSr;
+    private volatile string srVersion="";
+    private string SrEngine=>amdSr?"FSR":"XeSS";
+    internal string SrName=>amdSr&&srVersion.Length>0?"FSR "+srVersion:SrEngine;
     private nint xeModule,xeSession,adapterSource;
     private string xePath="";
     private Task<string>? verifiedRuntime;
@@ -148,19 +155,22 @@ internal sealed unsafe partial class FrameGeneration
     internal bool Rtx {get;private set;}
     internal bool XeActive=>UseXe&&xeCode==0&&Environment.TickCount64-Interlocked.Read(ref lastXe)<500;
     internal static bool ChooseXe(bool manual,bool rtx)=>manual||!rtx;
+    // Radeon and GTX cards have no DLSS. Arc is better served by XeSS.
+    internal bool SuggestFsr {get;private set;}
+    internal static bool PrefersFsr(uint vendor,string name)=>vendor is 0x1002 or 0x10de&&!IsRtx(vendor,name);
     internal static bool IsRtx(uint vendor,string name)=>vendor==0x10de&&
         name.Contains("RTX",StringComparison.OrdinalIgnoreCase);
     private static void VerifyXe(string path,string hash){
         using var stream=File.OpenRead(path);
-        if(Convert.ToHexString(SHA256.HashData(stream))!=hash)throw new IOException("XeSS 文件校验失败");
+        if(Convert.ToHexString(SHA256.HashData(stream))!=hash)throw new IOException("超分文件校验失败");
     }
     private void LoadXe(){
         var bridge=Path.Combine(xeDir,"bridge.sha256");
-        if(!File.Exists(bridge))throw new IOException("缺少 XeSS 桥接文件 · 请把 XeSS 文件夹放到 "+xeDir);
+        if(!File.Exists(bridge))throw new IOException("缺少超分桥接文件 · 请把 XeSS 文件夹放到 "+xeDir);
         var hash=File.ReadAllText(bridge).Trim();
-        if(hash.Length!=64||!hash.All(Uri.IsHexDigit))throw new IOException("XeSS 桥接文件无效");
+        if(hash.Length!=64||!hash.All(Uri.IsHexDigit))throw new IOException("超分桥接文件无效");
         string file=Path.Combine(xeDir,hash+".dll");
-        if(!File.Exists(file))throw new IOException("缺少 XeSS 桥接文件 · 请重新安装插件");
+        if(!File.Exists(file))throw new IOException("缺少超分桥接文件 · 请重新安装插件");
         VerifyXe(file,hash);
         xeModule=NativeLibrary.Load(file);
         try{BindXe();}
@@ -197,11 +207,14 @@ internal sealed unsafe partial class FrameGeneration
                 spatialV4=(delegate* unmanaged<nint*,char*,void*,void*,void*,uint,uint,int,int,float,SpatialPass*,SpatialProbe*,int>)report;
         }
         closeXe=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(xeModule,"closeXe");
+        upscalerVersion=(delegate* unmanaged<nint,byte*,int,int>)NativeLibrary.GetExport(xeModule,"upscalerVersion");
+        setCamera=(delegate* unmanaged<float,float,float,void>)NativeLibrary.GetExport(xeModule,"setCamera");
     }
     private void ReleaseXe(){
         offscreenReported=false;
         ReleaseEasu();
         if(xeSession!=0){closeXe(xeSession);xeSession=0;}
+        srVersion="";
         xeCode=int.MinValue;lastXe=0;lastLoggedXe=0;seenSpatial=false;nextSpatialLog=0;
         Interlocked.Exchange(ref lastGameInput,0);
         ResetScene();
@@ -238,7 +251,7 @@ internal sealed unsafe partial class FrameGeneration
         if(cfg==null||dev==null)return;
         if(spatialOverride.Update((nint)cfg,ref cfg->GraphicsRezoScale,ref cfg->DynamicRezoEnable,options,now)){
             RequestRouteRebuild(ref dev->RequestResolutionChange);
-            log($"XeSS · 渲染比例 {cfg->GraphicsRezoScale:P1} · 动态 {cfg->DynamicRezoEnable}");
+            log($"{SrEngine} · 渲染比例 {cfg->GraphicsRezoScale:P1} · 动态 {cfg->DynamicRezoEnable}");
         }
     }
     private void RestoreSpatialScale(){
@@ -253,10 +266,26 @@ internal sealed unsafe partial class FrameGeneration
     }
     private void XeError(string error){
         UseXe=false;xeUnavailable=true;
-        XeStatus="XeSS 未接管 · "+error;log(XeStatus);
+        XeStatus=SrEngine+" 未接管 · "+error;log(XeStatus);
     }
-    internal void UpdateXe(bool manual,bool hooksOk,XeScale spatialSettings){
+    // The camera belongs to the framework thread, so it is only read here.
+    private void UpdateCamera(){
+        var manager=FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CameraManager.Instance();
+        var scene=manager==null?null:manager->CurrentCamera;
+        var camera=scene==null?null:scene->RenderCamera;
+        if(camera!=null)setCamera(camera->NearPlane,camera->FiniteFarPlane?camera->FarPlane:0,camera->FoV);
+    }
+    internal void UpdateXe(bool manual,bool amd,bool hooksOk,XeScale spatialSettings){
         if(disposed)return;
+        if(amdSr!=amd)lock(gate){
+            // The other engine's session, path and failure state do not apply.
+            UseXe=false;
+            ReleaseXe();
+            xePath="";verifiedRuntime=null;
+            xeUnavailable=easuDisabled=false;
+            resetInput=true;
+            amdSr=amd;
+        }
         if(Interlocked.Exchange(ref retryPending,0)!=0){
             // A UI request must not clear the path underneath an in-flight render callback.
             xeUnavailable=easuDisabled=false;
@@ -296,6 +325,7 @@ internal sealed unsafe partial class FrameGeneration
                     DedicatedMiB=(int)(info.DedicatedVideoMemory>>20);
                     Radeon=info.VendorId==0x1002;
                     Rtx=IsRtx(info.VendorId,AdapterName);
+                    SuggestFsr=PrefersFsr(info.VendorId,AdapterName);
                     log($"DXGI 渲染设备 · {AdapterName} · {info.VendorId:X4}:{info.DeviceId:X4} · RTX={Rtx}");
                     hasAdapter=true;adapterSource=(nint)sc;
                 }
@@ -322,7 +352,7 @@ internal sealed unsafe partial class FrameGeneration
             }
             if(!Rtx&&routedDlss)RestoreRoute();
             currentChannel=graphics->GraphicsRezoUpscaleType;
-            string reason=manual?"已选择 XeSS":!Rtx?"非 RTX 渲染设备，使用 XeSS":
+            string reason=manual?"已选择 "+SrEngine:!Rtx?"非 RTX 渲染设备，使用 "+SrEngine:
                 currentChannel==2?"已选择 DLSS · 游戏 DLSS 通道":
                 !hooksOk?"DLSS 接入未就绪":!dev->IsDlssSupported?"游戏未报告 DLSS 支持":"等待游戏 DLSS 通道";
             if(reason!=RouteReason){
@@ -332,18 +362,20 @@ internal sealed unsafe partial class FrameGeneration
             bool want=ChooseXe(manual,Rtx);
             bool spatialRoute=want&&!Rtx&&currentChannel==1;
             if(!spatialRoute)RestoreSpatialScale();
-            if(want&&!Runtimes.XeSr.Installed){
+            var library=Runtimes.Upscaler(amdSr);
+            if(want&&!library.Installed){
                 RestoreSpatialScale();
-                XeStatus="需要安装 XeSS 超分，请前往「运行库」";
+                XeStatus=$"需要安装 {SrEngine} 超分，请前往「运行库」";
                 return;
             }
             if(want&&xePath.Length==0){
                 if(verifiedRuntime==null){
-                    var file=Path.Combine(Runtimes.XeSr.Current,"libxess.dll");
-                    if(!File.Exists(file))throw new IOException("缺少 libxess.dll · 请在运行库页安装 Intel 组件");
-                    verifiedRuntime=Task.Run(()=>{VerifyXe(file,Runtimes.XeSr.Expected(file,IntelHash));return file;});
+                    var file=Path.Combine(library.Current,amdSr?RuntimeManager.AmdSr:"libxess.dll");
+                    if(!File.Exists(file))throw new IOException($"缺少 {Path.GetFileName(file)} · 请在运行库页重新安装");
+                    var pinned=amdSr?RuntimeManager.AmdSrHash:IntelHash;
+                    verifiedRuntime=Task.Run(()=>{VerifyXe(file,library.Expected(file,pinned));return file;});
                 }
-                if(!verifiedRuntime.IsCompleted){XeStatus="正在校验 Intel XeSS";return;}
+                if(!verifiedRuntime.IsCompleted){XeStatus="正在校验 "+SrEngine;return;}
                 xePath=verifiedRuntime.GetAwaiter().GetResult();
             }
             var next=spatialRoute?spatialSettings:XeScale.Default;
@@ -360,6 +392,7 @@ internal sealed unsafe partial class FrameGeneration
                     UseXe=want;
                 }
             }
+            if(UseXe&&amdSr)UpdateCamera();
             if(spatialRoute)ApplySpatialScale(graphics,dev,next,now);
             if(UseXe&&xeCode==0&&Environment.TickCount64-lastXe>750){
                 xeCode=int.MinValue;
@@ -435,7 +468,7 @@ internal sealed unsafe partial class FrameGeneration
                     $" · 候选 {trailCandidates} 保留场景 {trailMatches} 次 尺寸 {trailWidth}×{trailHeight} · 候选前视口 {candidateView.TopLeftX},{candidateView.TopLeftY} {candidateView.Width}×{candidateView.Height} · 追踪 {trailBreak}";
             }
         }
-        log($"XeSS 空间通道 · {w}×{h} → {outWidth}×{outHeight} · rc={rc?.ToString()??"未调用"} · {reason} · PS={probe.Slot} · 连续={consecutiveSpatial} · EASU={easuResult} 三阶段={chainStep} 调度 {easuDispatches} 尺寸命中 {easuGrids} · {route}{details}");
+        log($"超分空间通道 · {w}×{h} → {outWidth}×{outHeight} · rc={rc?.ToString()??"未调用"} · {reason} · PS={probe.Slot} · 连续={consecutiveSpatial} · EASU={easuResult} 三阶段={chainStep} 调度 {easuDispatches} 尺寸命中 {easuGrids} · {route}{details}");
         LogSpatialEvents();
         if(!rc.HasValue)LogFsrTrace(null);
     }
@@ -456,16 +489,21 @@ internal sealed unsafe partial class FrameGeneration
             XeDimensions=code==0?$"{w}×{h} → {outWidth}×{outHeight}":"";
             seenSpatial=fromSpatial;
             xeCode=code;
+            if(code==0&&amdSr&&srVersion.Length==0&&xeSession!=0){
+                byte* text=stackalloc byte[32];
+                if(upscalerVersion(xeSession,text,32)>0)srVersion=Marshal.PtrToStringAnsi((nint)text)??"";
+            }
             XeStatus=code switch{
-                0=>$"XeSS 已接管 · {w}×{h} → {outWidth}×{outHeight} · "+(fromSpatial?"游戏 FSR 通道":"游戏 DLSS 通道"),
-                1=>"XeSS 正在初始化，暂用游戏画面",
-                2=>"XeSS 队列繁忙，暂用游戏画面",
+                0=>$"{SrName} 已接管 · {w}×{h} → {outWidth}×{outHeight} · "+(fromSpatial?"游戏 FSR 通道":"游戏 DLSS 通道"),
+                1=>SrEngine+" 正在初始化，暂用游戏画面",
+                2=>SrEngine+" 队列繁忙，暂用游戏画面",
                 3 when fromSpatial=>$"未匹配缩放前的场景纹理（{w}×{h}），保留游戏画面",
                 3=>"未匹配缩放前的场景纹理，保留游戏画面",
                 4=>$"等待游戏调整尺寸 · 当前 {w}×{h}",
                 -1001=>"该显卡不支持 XeSS",
                 -1002=>"驱动不支持 XeSS",
-                _=>$"XeSS 未接管 · 错误 {code}"
+                -5714=>"该显卡不支持 FSR",
+                _=>$"{SrEngine} 未接管 · 错误 {code}"
             };
             if(code!=2&&(code==0?lastLoggedXe==0:changed)){log(XeStatus);if(code==0)lastLoggedXe=1;}
         }
@@ -640,15 +678,15 @@ internal sealed unsafe partial class FrameGeneration
                         return;
                     }
                     if(rc==0&&!offscreenReported){
-                        log($"XeSS · 离屏 UI 前输入 {w}×{h} → {dev->Width}×{dev->Height}");
+                        log($"{SrEngine} · 离屏 UI 前输入 {w}×{h} → {dev->Width}×{dev->Height}");
                         offscreenReported=true;
                     }
                 }else if((chained||easuResult==1)&&paired&&dev->RequestResolutionChange==0){
                     rc=applyEasu(easuFrame,sessionPtr,file,depth,motion,target->D3D11Texture2D,
                         w,h,reset,spatialOptions.Quality,spatialOptions.Sharpness);
                     if(fsrTrace&&(rc==3||rc<0)){
-                        if(fsrConfirmed)RejectFsr($"UI 提交 rc={rc}");
-                        else legacyReject??=$"UI 提交 rc={rc}";
+                        if(fsrConfirmed)RejectFsr($"UI 提交 {NativeError.Describe(rc)}");
+                        else legacyReject??=$"UI 提交 {NativeError.Describe(rc)}";
                     }
                     if(rc<0){
                         // A failed Xe session is sticky. Retire it before trying
@@ -656,11 +694,11 @@ internal sealed unsafe partial class FrameGeneration
                         easuDisabled=true;
                         Volatile.Write(ref easuContext,0);
                         if(xeSession!=0){closeXe(xeSession);xeSession=0;}
-                        log($"XeSS · {(fsrConfirmed?"FSR 入口":chained?"三阶段":"EASU")} 提交失败 {rc}，继续空间追踪");
+                        log($"{SrEngine} · {(fsrConfirmed?"FSR 入口":chained?"三阶段":"EASU")} 提交失败 {NativeError.Describe(rc)}，继续空间追踪");
                         rc=3;
                     }
                     if(rc==0&&!easuReported){
-                        log($"XeSS · {(fsrConfirmed?"FSR 入口":chained?"三阶段":"EASU")} 放大前输入 {w}×{h} → {dev->Width}×{dev->Height}");
+                        log($"{SrEngine} · {(fsrConfirmed?"FSR 入口":chained?"三阶段":"EASU")} 放大前输入 {w}×{h} → {dev->Width}×{dev->Height}");
                         easuReported=true;
                     }
                 }

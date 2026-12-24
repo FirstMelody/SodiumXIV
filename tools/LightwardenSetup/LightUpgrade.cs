@@ -37,7 +37,7 @@ internal sealed class LightUpgrade
         foreach(var line in lines.Skip(1)){
             var fields=line.Split('|');
             if(fields.Length!=3||!allowed.Remove(fields[0])||fields[2].Length!=64||
-                (fields[1]!=""&&(fields[1].Length!=64||LightInventory.Host.Contains(fields[0]))))
+                (fields[1]!=""&&(fields[1].Length!=64||LightInventory.Host.Except(LightInventory.HostBinaries).Contains(fields[0]))))
                 throw new InvalidDataException("升级条目无效");
             plan.Files.Add((fields[0],fields[1],fields[2]));
         }

@@ -208,6 +208,7 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
         internal LightUpgrade? Upgrade {get;init;}
         internal bool VersionUpgrade=>Upgrade!=null&&OlderRenderer;
         internal bool OlderRenderer {get;init;}
+        internal bool HostUpgrade {get;init;}
         internal bool OldController {get;init;}
         internal bool InstalledThisSession {get;init;}
         internal bool CanAddControls=>!Newer&&Upgrade==null&&Invalid==""&&MissingControls&&Files==Resources.Length&&Standard&&Mode!=Host.OfferSodiumLight;
@@ -290,9 +291,11 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
             hash==RuntimeCatalog.Bundled.Light.Hashes["Lightwarden.addon64"]?RuntimeCatalog.Bundled.Light.Hashes:Pinned;
         string invalid=Integrity(mode,hashes);
         bool prior=RuntimeCatalog.Older(local,Version);
+        bool olderHost=OlderHost(mode);
         return new(files,File.Exists(Standard),configured,block,warning,mode,live,BuiltIn&&!File.Exists(controller)){
             LocalVersion=local??"",RendererHash=hashes["Lightwarden.addon64"],OlderRenderer=prior,
-            Upgrade=block==""&&(prior&&invalid==""||Resources.Contains(invalid)||invalid=="ReShade.fxh")?PlanUpgrade(mode):null,
+            Upgrade=block==""&&((prior||olderHost)&&invalid==""||Resources.Contains(invalid)||invalid=="ReShade.fxh")?PlanUpgrade(mode):null,
+            HostUpgrade=olderHost&&!prior&&invalid=="",
             AddonHint=hint,
             IncompleteHost=mode==Host.SodiumLight&&HostFiles.Any(name=>name!="SodiumLight-Notices.txt"&&!File.Exists(Path.Combine(game,name))),
             Invalid=invalid,

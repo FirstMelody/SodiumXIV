@@ -155,6 +155,20 @@ $optOut=Get-BuiltInPreset 2 240 -Flip $false
 if($optOut.Output.Flip -or $optOut.Output.Generation){throw 'Flip opt-out lost'}
 if(!$original.ForceXeSS -or $original.Percent -ne 73){throw 'Personal options changed'}
 if($null -ne $original.Nr -or $null -ne $original.Light){throw 'Implicit effects'}
+# Built-in presets recommend DLSS on RTX, but must not undo FSR elsewhere.
+$settings.ForceXeSS=$false
+$settings.FsrUpscaling=$true
+$withXe=$original
+$original=$capture.Invoke($null,@('FSR',$settings,[Enum]::Parse($modes,'FsrFlip')))
+if(!$original.FsrUpscaling -or $original.ForceXeSS -or $withXe.FsrUpscaling){throw 'Preset lost the FSR upscaler'}
+foreach($index in 0..3){
+    if((Get-BuiltInPreset $index 144).FsrUpscaling -or
+       !(Get-BuiltInPreset $index 144 2560 1440 'AMD Radeon RX 7800 XT').FsrUpscaling){throw "FSR upscaler in built-in preset $index"}
+}
+$original=$withXe
+$settings.FsrUpscaling=$false
+$settings.ForceXeSS=$true
+'PASS: built-in presets keep the chosen upscaler without RTX'
 $original.Nr=[Activator]::CreateInstance($Assembly.GetType('FramePerfect.NrProfile'),@($true,"[SodiumNR]`nNRStyle=1",$false))
 $original.Light=[Activator]::CreateInstance($Assembly.GetType('FramePerfect.LightProfile'),@($true,'LWPRESET1:test',3))
 $recommended=Get-BuiltInPreset 1 144

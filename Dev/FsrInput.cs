@@ -84,17 +84,17 @@ internal sealed unsafe partial class FrameGeneration
                    Marshal.ReadInt32(entry+0x166)!=0x08438B48||
                    Marshal.ReadInt32(entry+0x3cc)!=0x10438B48||
                    Marshal.ReadInt32(entry+0x55e)!=0x18438B48){
-                    log("XeSS · FSR 入口未通过版本校验，保留原有取帧");return;
+                    log("超分 · FSR 入口未通过版本校验，保留原有取帧");return;
                 }
                 fsrHook=Plugin.GameInterop.HookFromAddress<RecordFsr>(entry,OnRecordFsr);
             }
             if(fsrHook is { IsEnabled:false }){
                 fsrHook.Enable();
-                log("XeSS · 已接入游戏 FSR 命令录制");
+                log("超分 · 已接入游戏 FSR 命令录制");
             }
         }catch(Exception e){
             fsrEnableFailed=true;
-            log($"XeSS · FSR 入口不可用，保留原有取帧 · {e.Message}");
+            log($"超分 · FSR 入口不可用，保留原有取帧 · {e.Message}");
         }
     }
     private void OnRecordFsr(nint manager){
@@ -118,7 +118,7 @@ internal sealed unsafe partial class FrameGeneration
                     }else ClearRecordedFsr();
                 }
             }
-        }catch(Exception e){log($"XeSS · FSR 入口观察失败 · {e.Message}");}
+        }catch(Exception e){log($"超分 · FSR 入口观察失败 · {e.Message}");}
         fsrHook!.Original(manager);
     }
     private static bool MatchesFsr(FsrRoute r,FsrDispatch d,bool prepare)=>
@@ -177,7 +177,7 @@ internal sealed unsafe partial class FrameGeneration
         if(tracing)RejectFsr($"Prepare 快照拒绝 rc={rc}");
         if(rc==-8){
             easuDisabled=true;Volatile.Write(ref easuContext,0);
-            log("XeSS · FSR 快照分配失败，继续空间追踪");
+            log("超分 · FSR 快照分配失败，继续空间追踪");
             return true;
         }
         return false;
@@ -271,7 +271,7 @@ internal sealed unsafe partial class FrameGeneration
             else if(!rc.HasValue&&fsrRead==0&&spatialOptions is {Mode:1,Locked:true})
                 why="100% 无需放大，等待 UI 前目标";
             outcome+=$" · 目标 后缓冲 {xeBackBinds} / 全尺寸离屏 {xeFullBinds} / 带深度 {xeDepthBinds} / 离屏配对 {xePairs}";
-            FsrInputReport=$"XeSS FSR 追踪 · {DateTime.Now:HH:mm:ss} · 入口 {fsrRead} · 确认 {fsrConfirmed} · rc={outcome} · 首次拒绝 {why} · 兼容路径 {legacyReject??(chainStep==ChainStep.Ready?"已确认":legacyCandidate??"-")} · 调度 {fsrEventCount}（最多 48 条，T0 为空） · {fsrEvents}";
+            FsrInputReport=$"超分 FSR 追踪 · {DateTime.Now:HH:mm:ss} · 入口 {fsrRead} · 确认 {fsrConfirmed} · rc={outcome} · 首次拒绝 {why} · 兼容路径 {legacyReject??(chainStep==ChainStep.Ready?"已确认":legacyCandidate??"-")} · 调度 {fsrEventCount}（最多 48 条，T0 为空） · {fsrEvents}";
             log(FsrInputReport);
         }
     }

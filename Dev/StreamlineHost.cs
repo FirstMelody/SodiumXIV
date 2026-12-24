@@ -13,6 +13,8 @@ internal sealed unsafe partial class FrameGeneration
     private const int HostWaitLimitMs=15000;
     private delegate* unmanaged<int> hostBusy;
     private long hostWaitingSince;
+    // The resident host cannot be unloaded. A changed one starts with the game.
+    internal bool HostOutdated {get;private set;}
 
     private void AttachHost(){
         if(hostBusy!=null)return;
@@ -32,6 +34,7 @@ internal sealed unsafe partial class FrameGeneration
                 if(domain.GetData(HostDigestKey) is not string resident)
                     throw new IOException("旧版渲染桥仍持有 Streamline，首次升级需重启游戏");
                 if(attach(owner)==0)throw new IOException("Streamline 宿主接口不兼容，请重启游戏");
+                HostOutdated=resident!=digest;
                 status=resident==digest?"复用常驻宿主":"复用兼容宿主，重启游戏后更新宿主";
             }else{
                 string library=Path.Combine(folder,digest+".dll");

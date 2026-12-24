@@ -250,6 +250,19 @@ for(int reload=0;reload<32;reload++){
 Console.WriteLine("PASS NR creation recovery: 32 cycles");
 CongestionTests.Run();
 DisplayProbeTests.Run();
+foreach(var (code,text) in new[]{(-5001,"打开输出 -5001"),(-5204,"提交画面 -5204"),(-5599,"合成界面 -5599"),(-5601,"XeSS -5601"),(-5714,"FSR -5714"),
+    (-1001,"-1001"),(-3123,"-3123"),(-4109,"-4109"),(-5800,"-5800"),(-2112,"-2112")})
+    Check(NativeError.Describe(code)==text,"native error "+code);
+var usedCodes=new HashSet<string>();
+var nativeRoot=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../Dev"));
+foreach(var file in new[]{"FsrCheck/Bridge.cpp","FsrCheck/Unified.h","FsrCheck/UiComposition.h","Xe/Xe.cpp","Xe/Ffx.h"}){
+    var source=File.ReadAllText(Path.Combine(nativeRoot,file));
+    Check(!source.Contains("__LINE__"),"line number as error code in "+file);
+    foreach(System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(source,@"(?:STEP\(|FN\(|FFX\(|fail\(|-)(5[0-7]\d\d)\b"))
+        Check(usedCodes.Add(m.Groups[1].Value),"reused native error "+m.Groups[1].Value);
+}
+Check(usedCodes.Count>=149,"native error scan");
+Console.WriteLine($"PASS native errors: {usedCodes.Count} fixed unique codes");
 DlssSrTests.Run();
 LightwardenTests.Run();
 NrInstallerTests.Run().GetAwaiter().GetResult();

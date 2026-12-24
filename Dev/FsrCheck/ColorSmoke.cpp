@@ -15,6 +15,8 @@
 // The desktop HDR setting is never changed.
 #define FPCN_COLOR_TEST
 #include "Bridge.cpp"
+// Tests only. Shipped code uses STEP with a fixed number.
+#define CHECK(x) do { auto rc_=(x); if(rc_!=0){error=(unsigned)rc_;return -__LINE__;} }while(0)
 #include <DirectXMath.h>
 #include <DirectXPackedVector.h>
 #include "../DlssG/ProbeFocus.h"

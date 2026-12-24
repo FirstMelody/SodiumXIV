@@ -91,6 +91,17 @@ class Program
         void Tick()=>type.GetMethod("ApplyStartupDefaults",flags)!.Invoke(plugin,[gen]);
         var dlss=type.GetField("dlss",flags)!.GetValue(plugin)!;
         var hooks=dlss.GetType().GetField("<HooksOk>k__BackingField",flags)!;
+        // A failed Streamline release must not stop another engine from recovering.
+        var outputMode=type.Assembly.GetType("FramePerfect.OutputMode",true)!;
+        foreach(var name in new[]{"generationResume","stalledMode"}){
+            var resume=gt.GetField(name,flags)!;
+            foreach(var (mode,kept) in new[]{("DlssFlip",false),("CudaFlip",false),("FsrFlip",true)}){
+                resume.SetValue(gen,Enum.Parse(outputMode,mode));
+                gt.GetMethod("ForgetStreamline",flags)!.Invoke(gen,null);
+                if(resume.GetValue(gen)!=null!=kept)throw new Exception($"{name} after failed release: {mode}");
+            }
+            resume.SetValue(gen,null);
+        }
         gt.GetField("hasAdapter",flags)!.SetValue(gen,true);
         gt.GetProperty("Rtx",flags)!.SetValue(gen,true);
         gt.GetField("AdapterName",flags)!.SetValue(gen,"GeForce RTX 5070 Ti");
@@ -435,21 +446,29 @@ class Program
             panel.SetValue(plugin,null);
             var poseChange=type.GetMethod("UpdatePoseWindow",fields)!.CreateDelegate<Action<bool>>(plugin);
             void Pose(bool value){gposing=value;poseChange(value);}
+            var collapse=type.GetField("collapseWindow",fields)!;
             page.SetValue(plugin,0);
-            Pose(true);Pose(false);
-            if(visible.GetValue(plugin) is not true||page.GetValue(plugin) is not 0)throw new Exception("Changed existing window");
+            collapse.SetValue(plugin,null);
+            Pose(true);
+            // Neither expand a collapsed window nor collapse an expanded one.
+            if(collapse.GetValue(plugin)!=null)throw new Exception("Changed the collapse state of an open window");
+            Pose(false);
+            if(collapse.GetValue(plugin)!=null||visible.GetValue(plugin) is not true||page.GetValue(plugin) is not 0)throw new Exception("Changed existing window");
             visible.SetValue(plugin,false);
             gameUiHidden=true;
             Pose(true);
             if(!hidden())throw new Exception("Hidden UI ignored on GPose entry");
             gameUiHidden=false;
             if(hidden()||visible.GetValue(plugin) is not true||page.GetValue(plugin) is not 4)throw new Exception("No GPose preset window");
+            if(collapse.GetValue(plugin) is not true)throw new Exception("GPose window not collapsed");
             visible.SetValue(plugin,false);
             Pose(true);
+            if(collapse.GetValue(plugin) is not false)throw new Exception("Closed GPose window stays collapsed");
             if(visible.GetValue(plugin) is true||!hidden())throw new Exception("Reopened during GPose");
             Pose(false);Pose(true);
-            if(hidden())throw new Exception("GPose re-entry");
-            Pose(false);
+            if(hidden()||collapse.GetValue(plugin) is not true)throw new Exception("GPose re-entry");
+            Pose(false);Pose(false);
+            if(collapse.GetValue(plugin) is not false)throw new Exception("Window stays collapsed after GPose");
             if(visible.GetValue(plugin) is true)throw new Exception("GPose window left open");
             page.SetValue(plugin,0);
             visible.SetValue(plugin,false);
@@ -491,6 +510,12 @@ class Program
             if(!(bool)debounce.Invoke(null,a3)!)throw new Exception("DebounceBackground did not trip at 400ms");
             object?[] a4=[false,1500L,a3[2]];
             if((bool)debounce.Invoke(null,a4)!||(long)a4[2]! != 0L)throw new Exception("DebounceBackground did not reset");
+            var released=type.Assembly.GetType("FramePerfect.FramePacing",true)!.GetMethod("ReflexReleased",BindingFlags.Static|BindingFlags.NonPublic)!;
+            var reflexMode=type.Assembly.GetType("FramePerfect.ReflexMode",true)!;
+            bool Released(bool configuring,bool created,string? applied)=>
+                (bool)released.Invoke(null,[configuring,created,applied==null?null:Enum.Parse(reflexMode,applied)])!;
+            if(Released(true,false,null)||Released(true,true,"Off")||Released(false,true,"On")||Released(false,true,null)||
+               !Released(false,false,null)||!Released(false,true,"Off"))throw new Exception("Reflex handover while configuring");
             plugin.Dispose();
             plugin.Dispose();
             if(dtrRemovals!=before+1)throw new Exception("DTR entry was leaked or removed twice");

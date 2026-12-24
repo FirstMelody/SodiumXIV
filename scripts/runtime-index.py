@@ -141,7 +141,7 @@ def main():
     index = json.loads(path.read_text(encoding="utf-8"))
     sources = {
         "NVIDIA/DLSS": lambda _: collect("NVIDIA/DLSS", "lib/Windows_x86_64/rel/", ["nvngx_dlss.dll"]),
-        "GPUOpen-LibrariesAndSDKs/FidelityFX-SDK": lambda _: collect("GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "Kits/FidelityFX/signedbin/", ["amd_fidelityfx_framegeneration_dx12.dll"]),
+        "GPUOpen-LibrariesAndSDKs/FidelityFX-SDK": lambda _: collect("GPUOpen-LibrariesAndSDKs/FidelityFX-SDK", "Kits/FidelityFX/signedbin/", ["amd_fidelityfx_framegeneration_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll"]),
         "intel/xess": lambda _: collect("intel/xess", "bin/", ["libxess.dll", "libxess_fg.dll", "libxell.dll"]),
         NR: bridge, NATIVE: native, MODELS: fp16, LW: light,
     }

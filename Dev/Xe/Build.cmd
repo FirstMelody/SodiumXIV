@@ -8,4 +8,9 @@ cl %opts% ..\..\Xe\Test.cpp /Fe:Test.exe %libs% || exit /b 1
 :bridge
 cl %opts% /LD ..\..\Xe\Xe.cpp /Fe:FpXe.dll %libs% || exit /b 1
 if /i "%~1"=="build-only" exit /b 0
-.\Test.exe
+.\Test.exe || exit /b 1
+.\Test.exe motion || exit /b 1
+set SR_RUNTIME=..\FSR\signedbin\amd_fidelityfx_upscaler_dx12.dll
+.\Test.exe || exit /b 1
+.\Test.exe issue8 || exit /b 1
+.\Test.exe presets

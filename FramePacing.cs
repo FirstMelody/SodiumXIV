@@ -79,6 +79,10 @@ internal sealed partial class FramePacing : IDisposable
         return now-since>=BackgroundDowngradeDelayMs;
     }
 
+    // A pending task may still switch Reflex on, even before the object exists.
+    internal static bool ReflexReleased(bool configuring,bool created,ReflexMode? applied)=>
+        !configuring&&(!created||applied==ReflexMode.Off);
+
     // XeLL must own latency control before this frame's sleep, including the first frame.
     public void FrameStart()
     {
@@ -123,7 +127,7 @@ internal sealed partial class FramePacing : IDisposable
     private void WaitForFrame()
     {
         sleepTicks=0;
-        Generation?.BeginLatency(config.AntiLag2,reflex==null||applied==ReflexMode.Off);
+        Generation?.BeginLatency(config.AntiLag2,ReflexReleased(configureTask!=null,reflex!=null,applied));
         var r=reflex;
         if(!reflexLive||r==null){
             Generation?.LimitOriginalFrame(config);

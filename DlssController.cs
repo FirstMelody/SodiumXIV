@@ -132,6 +132,7 @@ internal sealed unsafe class DlssController : IDisposable
     private readonly bool targetRefreshVerified;
     private long? verifyApplyAt;
     private bool forceRecreate = true;
+    private bool stalledRecreate,stalledNrCreate;
     private volatile bool recoverNrCreate;
 
     public void RecoverNrCreate()
@@ -247,6 +248,13 @@ internal sealed unsafe class DlssController : IDisposable
 
     // ------------------------------------------------------------------ hooks
 
+    // #5, #16: NGX accepts a scaled mode but answers with the display size when
+    // the driver or NVIDIA App overrides the ratio. The game choosing DLAA by
+    // itself also renders full size, but reports DLAA as the NGX mode.
+    internal volatile bool ScaleForced;
+    internal static bool ForcedFullSize(byte mode,int ngx,(uint W,uint H) render,(uint W,uint H) display)=>
+        mode is >=3 and <=6&&ngx==PoseDlss.Ngx(mode)&&render.W!=0&&render.H!=0&&render==display;
+
     private byte SelectModeDetour(nint dlss, uint* displaySize, byte flag)
     {
         using var lease=callbacks.Enter();
@@ -326,6 +334,8 @@ internal sealed unsafe class DlssController : IDisposable
             uint w=*(uint*)(dlss+DlssOptimal),h=*(uint*)(dlss+DlssOptimal+4);
             int ngx=*(int*)(dlss+DlssPerfQuality);
             rebuild?.Selected(result!=0,dlss,w,h,display[0],display[1],ngx);
+            ScaleForced=active&&result!=0&&config.Mode!=DlssMode.Custom&&
+                ForcedFullSize(requestedMode,ngx,(w,h),(display[0],display[1]));
             poseDlss.Selected(dynamicBefore,requestedMode,ngx,active&&result!=0&&w!=0&&h!=0,
                 Environment.TickCount64,(display[0],display[1]),w==display[0]&&h==display[1]);
             // The game asks every other frame. Format only when something changed.
@@ -337,7 +347,7 @@ internal sealed unsafe class DlssController : IDisposable
             {
                 this.lastSelect = state;
                 this.log.Enqueue($"SelectMode -> {(result != 0 ? "ok" : "FAILED")} | display={Dim(displaySize)} cfgMode {modeBefore}->{(cfg != null ? cfg[CfgDlssMode] : 0)} " +
-                       $"| NGX mode={PerfQualityName(*(int*)(dlss + DlssPerfQuality))} optimal={Dim((uint*)(dlss + DlssOptimal))} " +
+                       $"| NGX mode={PerfQualityName(*(int*)(dlss + DlssPerfQuality))} optimal={Dim((uint*)(dlss + DlssOptimal))}{(ScaleForced?" (forced full size)":"")} " +
                        $"min={Dim((uint*)(dlss + DlssMin))} max={Dim((uint*)(dlss + DlssMax))} useRezoScale={*(byte*)(dlss + DlssUseRezoScale)} " +
                        $"flags=0x{*(byte*)(dlss + DlssFlags):X2}" + (swappedDynamic?" (GPose)":active ? string.Empty : " (pass-through)"));
             }
@@ -566,6 +576,12 @@ internal sealed unsafe class DlssController : IDisposable
     {
         // Spatial scaling also needs the worker barrier when NGX hooks are absent.
         var output=Pacing?.Generation;
+        var ready=Device.Instance();
+        if(output?.ResumeStalledRebuild(ready!=null&&ready->RequestResolutionChange==0)==true){
+            forceRecreate|=stalledRecreate;
+            recoverNrCreate|=stalledNrCreate;
+            ApplyNow("previous output retired");
+        }
         if (!HooksOk&&!pendingApply&&output?.Rebuild==null)return;
         // The DLSS mode is only re-selected when the render targets are rebuilt, so watch for the
         // situations where the game would otherwise keep a stale size (lobby -> in game, FSR -> DLSS).
@@ -597,6 +613,7 @@ internal sealed unsafe class DlssController : IDisposable
             // manual edits and automatic zone/GPose/route changes take this path.
             verifyApplyAt=null;
             if(output?.CancelStalledRebuild(Environment.TickCount64)==true){
+                (stalledRecreate,stalledNrCreate)=(forceRecreate,recoverNrCreate);
                 pendingApply=forceRecreate=recoverNrCreate=false;
                 log.Warn("DLSS rebuild cancelled before issuing the device request");
             }

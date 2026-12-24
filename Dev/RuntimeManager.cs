@@ -8,22 +8,26 @@ namespace FramePerfect;
 internal sealed class RuntimeManager
 {
     internal const string Amd="amd_fidelityfx_framegeneration_dx12.dll";
+    internal const string AmdSr="amd_fidelityfx_upscaler_dx12.dll";
+    internal const string AmdSrHash="AAD4FCCCCB29084A655F9A4F9F613BD22C8C03FB4A0F8840148CC6543B4CCACE";
     internal const string NewHash="E6843252F58B0341A0D80F6A20BC0D840643EE95BC48C22CAC08745344577BB6";
     internal const string OldHash="02297BEEDD285E822D3A64F314CF00FAF378DCEC0EDC47FF0C4DD71B3A8C2F18";
     private static readonly HttpClient Http=DllUpdater.CreateClient();
     internal const string XeHash="251659DD84A3E84DE67C886A4186E01F3ECA49B00641906FE38BB6B807E5D5B7";
     internal const string XeFgHash="EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27";
     internal const string XeLlHash="D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7";
-    internal readonly Bundle Fsr,Intel,XeSr;
+    internal readonly Bundle Fsr,FsrSr,Intel,XeSr;
+    internal Bundle Upscaler(bool amd)=>amd?FsrSr:XeSr;
     // The caller routes saved engines through the current DXGI adapter first.
     // Plain Flip (including the fallback after stopping FG) uses the FSR runtime.
-    internal readonly record struct Plan(bool Fsr,bool XeSr,bool XeFg,bool Streamline,bool Cuda);
-    internal static Plan Recommend(bool rtx,bool forceXe,bool flip,OutputMode routed)=>new(
-        flip||routed==OutputMode.Fsr,!rtx||forceXe,!rtx&&routed==OutputMode.IntelFlip,
+    internal readonly record struct Plan(bool Fsr,bool FsrSr,bool XeSr,bool XeFg,bool Streamline,bool Cuda);
+    internal static Plan Recommend(bool rtx,bool forceXe,bool amdSr,bool flip,OutputMode routed)=>new(
+        flip||routed==OutputMode.Fsr,amdSr,!amdSr&&(!rtx||forceXe),!rtx&&routed==OutputMode.IntelFlip,
         rtx&&OutputSettings.IsStreamline(routed),rtx&&routed==OutputMode.CudaFlip);
 
     internal void Audit(Plan plan){
         if(plan.Fsr)Fsr.AuditDefault();
+        if(plan.FsrSr)FsrSr.AuditDefault();
         if(plan.XeSr)XeSr.AuditDefault();
         if(plan.XeFg)Intel.AuditDefault();
     }
@@ -35,6 +39,7 @@ internal sealed class RuntimeManager
     internal RuntimeManager(string dir)
     {
         Fsr=new(Path.Combine(dir,"FSR"),"GPUOpen-LibrariesAndSDKs/FidelityFX-SDK","Kits/FidelityFX/signedbin/",[Amd]);
+        FsrSr=new(Path.Combine(dir,"FSR"),"GPUOpen-LibrariesAndSDKs/FidelityFX-SDK","Kits/FidelityFX/signedbin/",[AmdSr]);
         XeSr=new(Path.Combine(dir,"XeSS"),"intel/xess","bin/",["libxess.dll"]);
         Intel=new(Path.Combine(dir,"XeSS"),"intel/xess","bin/",["libxess_fg.dll","libxell.dll"]);
     }
@@ -45,7 +50,7 @@ internal sealed class RuntimeManager
         internal readonly string Current;
         internal volatile string[] Versions;
         internal volatile bool Installed;
-        internal string Description=>!IsIntel?"Flip / FSR FG（约 28 MB）":
+        internal string Description=>IsAmdSr?"FSR 超分（55 MiB）":!IsIntel?"Flip / FSR FG（约 28 MB）":
             files.Length==1?"XeSS 超分（74 MiB）":"XeFG + XeLL（22 MiB）";
         internal volatile string Status="待检查";
         internal volatile string Pending="";
@@ -53,13 +58,16 @@ internal sealed class RuntimeManager
         private string tag="";
         private string[] blobs=[];
         internal bool IsIntel=>repo=="intel/xess";
-        private string Group=>!IsIntel?"":files.Length==1?"sr":"fg";
+        private bool IsAmdSr=>files[0]==AmdSr;
+        // Only the original FSR FG bundle keeps the ungrouped layout.
+        private string Group=>IsAmdSr||IsIntel&&files.Length==1?"sr":IsIntel?"fg":"";
+        internal bool HasPrevious=>Group==""&&Directory.Exists(Previous);
         internal string Default=>root;
         internal string Previous=>Path.Combine(root,"versions","4.0.1.2740");
         internal Bundle(string path,string repository,string folder,string[] names)
         {
             root=path;repo=repository;prefix=folder;files=names;
-            pointer=Path.Combine(root,IsIntel?$"runtime-{Group}.txt":"runtime.txt");
+            pointer=Path.Combine(root,Group!=""?$"runtime-{Group}.txt":"runtime.txt");
             Current=root;
             try{
                 // Pre-split Intel installs used one pointer for all three libraries.
@@ -77,7 +85,7 @@ internal sealed class RuntimeManager
             Installed=!Versions.Contains("缺失");
             if(!Installed)Status="未安装";
         }
-        private string[] Pinned=>!IsIntel?[NewHash]:files.Length==1?[XeHash]:[XeFgHash,XeLlHash];
+        private string[] Pinned=>IsAmdSr?[AmdSrHash]:!IsIntel?[NewHash]:files.Length==1?[XeHash]:[XeFgHash,XeLlHash];
         internal void AuditDefault(){
             // Versioned installs were already verified against their own manifests.
             if(!Installed||Busy||Current!=root)return;
@@ -145,6 +153,8 @@ internal sealed class RuntimeManager
         internal void Check()=>Run(async()=>{
             Status="检查中";Available=false;
             var (release,offline)=await GitHubMetadata.Get(Http,root,repo,CancellationToken.None);
+            // An index cached before this file was listed cannot describe it.
+            if(!files.All(release.Files.ContainsKey))(release,offline)=(GitHubMetadata.Embedded[repo],true);
             tag=release.Tag;
             blobs=files.Select(f=>release.Files[f].Sha).ToArray();
             if(Ahead){Status="本地新版";return;}

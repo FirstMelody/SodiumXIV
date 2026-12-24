@@ -178,7 +178,7 @@ public sealed partial class Plugin
         void Button(string key,string text){
             if(ImGui.Button(text))lwAction=key;
         }
-        if(upgrade&&ImGui.Button(versionChange?"备份并升级 Lightwarden":"备份并修复光照组件")){
+        if(upgrade&&ImGui.Button(versionChange?"备份并升级 Lightwarden":status!.HostUpgrade?"备份并更新特效宿主":"备份并修复光照组件")){
             lwUpgrade=status;
             lwAction="upgrade";
         }
@@ -215,7 +215,7 @@ public sealed partial class Plugin
             if(approved.AddonHint!="")ImGui.TextWrapped(approved.AddonHint);
         }
         ImGui.TextColored(Warn,action switch{
-            "upgrade"=>versionChange?"退出后升级至 "+lwSetup.Version+"（需重启）":"退出后修复上述文件（需重启）",
+            "upgrade"=>versionChange?"退出后升级至 "+lwSetup.Version+"（需重启）":status!.HostUpgrade?"退出后更新特效宿主（需重启）":"退出后修复上述文件（需重启）",
             "repair"=>"备份并替换 "+Path.GetFileName(m.Repairable),
             "configure"=>"退出后配置 ReShade",
             "adopt"=>"登记现有组件，保留原文件",
@@ -264,6 +264,7 @@ public sealed partial class Plugin
         var label=KeepLight?$"Lightwarden · 本地新版 {(RuntimeCatalog.Newer(lwVersion,lwSetup.Version)?lwVersion:lwStatus?.LocalVersion)}":
             lwStatus?.NeedsHost==true?"Lightwarden · 缺少特效宿主":
             lwStatus?.VersionUpgrade==true?$"Lightwarden · {lwStatus.LocalVersion} → {lwSetup.Version}":
+            lwStatus is {Upgrade:not null,HostUpgrade:true}?$"Lightwarden · {lwSetup.Version} · 特效宿主可更新":
             lwStatus?.Upgrade!=null?$"Lightwarden · {lwSetup.Version} · 文件待修复":
             LightInstalled?$"Lightwarden · 已安装 {lwStatus?.LocalVersion}":$"光照组件 · Lightwarden {lwSetup.Version} / ReShade / RenoDX";
         if(!ImGui.CollapsingHeader(label+"###lwSetup")){lwAction=null;lwConfirm=null;return;}

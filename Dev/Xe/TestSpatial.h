@@ -1,9 +1,16 @@
 #pragma once
+// Tests only. Shipped code uses STEP with a fixed number.
+#define HR(call) do{auto code=(call);if(FAILED(code))return -__LINE__;}while(0)
+// Run any mode against another runtime, e.g. the AMD FSR upscaler.
+static void runtimePath(wchar_t (&path)[MAX_PATH]){
+    const wchar_t* file=_wgetenv(L"SR_RUNTIME");
+    GetFullPathNameW(file?file:L"bin\\libxess.dll",MAX_PATH,path,nullptr);
+}
 // Reproduce a colour-only offscreen scene followed by a UI-depth command.
 // The visible back buffer stays green until the game performs its final blit.
 static int testOffscreen(ID3D11Device* device,ID3D11DeviceContext* ctx,DXGI_FORMAT texture=DXGI_FORMAT_R8G8B8A8_TYPELESS,
     DXGI_FORMAT view=DXGI_FORMAT_R8G8B8A8_UNORM,float strength=0){
-    wchar_t path[MAX_PATH];GetFullPathNameW(L"bin\\libxess.dll",MAX_PATH,path,nullptr);
+    wchar_t path[MAX_PATH];runtimePath(path);
     constexpr UINT W=1920,H=1080;
     D3D11_TEXTURE2D_DESC d{};d.Width=W;d.Height=H;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
     d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.BindFlags=D3D11_BIND_RENDER_TARGET;
@@ -93,7 +100,7 @@ static int testOffscreenFormats(ID3D11Device* device,ID3D11DeviceContext* ctx){
 // Feed deliberately different colours through the scene, upscale and final
 // passes. Only the red, low-resolution source may reach the XeSS history.
 static int testSpatialInputs(ID3D11Device* device,ID3D11DeviceContext* ctx,UINT W,UINT H,UINT w,UINT h,bool padded=false,bool trail=false){
-    wchar_t path[MAX_PATH];GetFullPathNameW(L"bin\\libxess.dll",MAX_PATH,path,nullptr);
+    wchar_t path[MAX_PATH];runtimePath(path);
     D3D11_TEXTURE2D_DESC d{};d.Width=W;d.Height=H;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
     d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
     d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;

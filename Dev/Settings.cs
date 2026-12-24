@@ -48,9 +48,11 @@ public sealed partial class Plugin
     }
     private void DrawWindow()
     {
-        if(expandPoseWindow){
-            ImGui.SetNextWindowCollapsed(false);
-            expandPoseWindow=false;
+        // A command asked for another page while the window was still collapsed.
+        if(poseCollapsed&&page!=PresetPage){poseCollapsed=false;collapseWindow=false;}
+        if(collapseWindow is {} collapse){
+            ImGui.SetNextWindowCollapsed(collapse);
+            collapseWindow=null;
         }
         float unit=Em;
         ImGui.SetNextWindowSize(new Vector2(36,30)*unit,ImGuiCond.FirstUseEver);
@@ -76,6 +78,7 @@ public sealed partial class Plugin
         try
         {
             var open=ImGui.Begin("SodiumXIV###SodiumXIV.Settings",ref visible,ImGuiWindowFlags.NoScrollbar);
+            if(!ImGui.IsWindowCollapsed())poseCollapsed=false;
             try { if(open)DrawSettings(); }
             finally { ImGui.End(); }
         }
@@ -100,7 +103,7 @@ public sealed partial class Plugin
                 }
                 bool pressed=ImGui.Button(options[i],new Vector2(width,Em*(navigation?2.15f:1.8f)));
                 if(selected)ImGui.PopStyleColor(2);
-                if(i<hints.Length&&ImGui.IsItemHovered())ImGui.SetTooltip(hints[i]);
+                if(i<hints.Length&&hints[i].Length>0&&ImGui.IsItemHovered())ImGui.SetTooltip(hints[i]);
                 if(!selected&&pressed){index=i;changed=true;}
             }
         }
@@ -212,6 +215,14 @@ public sealed partial class Plugin
         return current;
     }
 
+    // XeFG and DLSSG present through their own window, which exclusive fullscreen hides.
+    internal static string ExclusiveNote(OutputMode mode,bool fsrInstalled)=>mode switch{
+        OutputMode.Native=>"",
+        OutputMode.Flip=>"独占全屏已暂停 Flip",
+        _ when !fsrInstalled=>"独占全屏补帧需安装 FSR FG",
+        OutputMode.Fsr or OutputMode.FsrFlip=>"",
+        _=>"独占全屏暂用 FSR FG ×2",
+    };
     private void DrawOutput(FrameGeneration gen)
     {
         var current=CurrentOutput(gen);
@@ -231,7 +242,6 @@ public sealed partial class Plugin
                 "强制 10 位 SDR",
                 "强制 HDR10 (PQ)"]);
         }
-        if(gen.ExclusiveOutput)ImGui.TextWrapped("独占全屏仅支持 FSR FG");
         if(cleanWindow.NeedsUpdate)ImGui.TextColored(Warn,CleanWindowCompat.Warning);
         bool compatibility=!draft.Flip;
         if(Switch("FSR FG 兼容模式",ref compatibility))
@@ -242,6 +252,8 @@ public sealed partial class Plugin
         Switch("补帧",ref draft.Generation);
         if(gen.WaitingForVram)ImGui.TextColored(Warn,"显存不足 · 正在重试释放 Streamline");
         else if(gen.BudgetBlocked)ImGui.TextColored(Warn,"显存保护中 · 暂停补帧");
+        else if(gen.ExclusiveOutput&&ExclusiveNote(draft.Mode,gen.Runtimes.Fsr.Installed) is {Length:>0} exclusive)
+            ImGui.TextColored(Warn,exclusive);
         if(draft.Generation)
         {
             Row("补帧引擎");
@@ -250,7 +262,8 @@ public sealed partial class Plugin
                 else{
                     int selected=draft.EngineIndex;
                     if(!gen.Rtx&&selected==2)selected=0;
-                    Segments("engine",gen.Rtx?["FSR FG","XeFG","DLSSG"]:["FSR FG","XeFG"],ref selected);
+                    Segments("engine",gen.Rtx?["FSR FG","XeFG","DLSSG"]:["FSR FG","XeFG"],ref selected,hints:[
+                        "","独占全屏时改用 FSR FG ×2","独占全屏时改用 FSR FG ×2"]);
                     draft.SelectEngine(selected,gen.Rtx);
                 }
                 if(draft.Intel&&gen.Radeon){
@@ -384,6 +397,7 @@ public sealed partial class Plugin
             if(!string.IsNullOrEmpty(note)&&note is not ("已关闭" or "关闭" or "跟随游戏原生输出"))
                 ImGui.TextWrapped(note);
         }
+        else if(!gen.Changing&&gen.FallbackNote.Length!=0)ImGui.TextWrapped(gen.FallbackNote);
     }
 
     private bool ShowOutputError(FrameGeneration gen)=>!outputDraft.HasValue&&!gen.Changing&&

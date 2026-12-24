@@ -117,6 +117,12 @@ internal sealed partial class LightwardenSetup
         }else throw new InvalidOperationException();
         inventory.Save();
     }
+    // VERSION_BUILD of the bundled host, see SodiumLight/prepare.py.
+    internal const int HostBuild=4;
+    // Only called for a dxgi.dll that DetectHost identified as SodiumLight.
+    bool OlderHost(Host mode)=>BuiltIn&&Bundled&&mode==Host.SodiumLight&&
+        File.Exists(Path.Combine(game,"dxgi.dll"))&&
+        System.Diagnostics.FileVersionInfo.GetVersionInfo(Path.Combine(game,"dxgi.dll")).FilePrivatePart<HostBuild;
     LightUpgrade PlanUpgrade(Host mode){
         var plan=new LightUpgrade(mode!=Host.ReShade);
         void Add(string name,string expected){
@@ -138,8 +144,11 @@ internal sealed partial class LightwardenSetup
             Add(Controller,current==""||PreviousControl(current)?EmbeddedHashes.Value[Controller]:current);
         }
         if(plan.Dedicated){
+            // Integrity has already excluded unknown host files.
+            bool replace=OlderHost(mode);
             foreach(var name in HostFiles)
-                if(!File.Exists(Path.Combine(game,name)))Add(name,EmbeddedHashes.Value[name]);
+                if(!File.Exists(Path.Combine(game,name))||replace&&LightInventory.HostBinaries.Contains(name))
+                    Add(name,EmbeddedHashes.Value[name]);
         }
         return plan;
     }
@@ -246,7 +255,7 @@ internal sealed partial class LightwardenSetup
                 string actual=CachedHash(path);
                 if(hash==actual||Preview(name,actual))continue;
                 var inventory=Inventory();
-                if(!inventory.Owns(name)||inventory.Expected(name)!=actual)return name;
+                if(!inventory.Manages(name)||inventory.Expected(name)!=actual)return name;
             }
         }
         foreach(var name in Resources){

@@ -134,6 +134,7 @@ public sealed partial class Plugin
         var report=new StringBuilder()
             .AppendLine($"SodiumXIV {BuildVersion} · {DateTimeOffset.Now:O}")
             .AppendLine($"{Environment.OSVersion} · {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} · Dalamud {typeof(Dalamud.Plugin.IDalamudPluginInterface).Assembly.GetName().Version}")
+            .AppendLine($"本进程加载过 {LoadedVersions} · Streamline 宿主待重启更新 {fg?.HostOutdated} · DLSS 比例被覆盖 {dlss?.ScaleForced} · 输出降级 {(fg?.FallbackNote is {Length:>0} note?note:"无")}")
             .AppendLine($"DLSS Hook {dlss?.HooksOk} · Present Hook {pacing?.HookOk} · {pacing?.WaitStatus}")
             .AppendLine($"原始帧样本 {n} · 平均 {mean:F2} ms · P95 {p95:F2} ms · P99 {p99:F2} ms")
             .AppendLine($"保存 {OutputSettings.SavedMode(quality)} · 请求 {fg?.SelectedMode} · 当前引擎 {fg?.ActiveMode} · 角色已入场 {fg?.InWorld} · GPose {inGPose} · 正在切换 {fg?.Changing} · 后台暂停 {fg?.Paused} · 独占全屏 {fg?.ExclusiveOutput}")
@@ -143,7 +144,7 @@ public sealed partial class Plugin
             .AppendLine($"过载保护 {quality.BalanceFsrQueue} · 档位 {fg?.Relief} · 光照显存保护 {fg?.LightingMemory} · 临时仅原帧 {fg?.OriginalOnly} · 允许降分辨率 NR {quality.AllowNrRelief} / 动态 DLSS {quality.AllowDynamicRelief}")
             .AppendLine($"NR {nrRouted} · 配置 {nrProfile} · 独立版 {standalone!=null} · {standaloneError} {standalone?.Failure}")
             .AppendLine($"DLSS SR · {standalone?.SrLabel??srWait}")
-            .AppendLine($"XeSS · 模式 {xe.Mode} · 比例 {xeScale} · CAS {xe.Sharpness:P0} · {xeInput}")
+            .AppendLine($"{fg?.SrName??"XeSS"} · 模式 {xe.Mode} · 比例 {xeScale} · CAS {xe.Sharpness:P0} · {xeInput}")
             .AppendLine($"NR 工作尺寸 {snapshot.WorkW}×{snapshot.WorkH} · 目标 {snapshot.TargetW}×{snapshot.TargetH} · 交付 {snapshot.Delivered} · 跳过 {snapshot.Skipped} · 模型 {snapshot.ModelUs} us")
             .AppendLine($"{qualityInfo} · {fg?.DlssError} · {fg?.LatencyStats} · {pacing?.ReflexState}")
             .AppendLine($"NVIDIA DLSS FG 倍率配置 · {fg?.FrameProfile?.Detail??"未检测"} · 插件设置 {quality.FgMultiplier}（0 为自适应）")
@@ -159,7 +160,7 @@ public sealed partial class Plugin
         if(nrResources.Length>0)report.AppendLine($"NR 资源 · {nrResources}");
         if(fg is {} generation){
             var libs=generation.Runtimes;
-            foreach(var bundle in new[]{libs.Fsr,libs.XeSr,libs.Intel})
+            foreach(var bundle in new[]{libs.Fsr,libs.FsrSr,libs.XeSr,libs.Intel})
                 report.AppendLine($"{bundle.Description} · {string.Join(", ",bundle.Versions)} · {bundle.Status}");
             report.AppendLine(generation.BudgetStatus);
             report.AppendLine(generation.OutputResources());

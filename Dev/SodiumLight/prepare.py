@@ -2,6 +2,7 @@
 from pathlib import Path
 from hashlib import sha256
 import re
+import shutil
 import subprocess
 import sys
 
@@ -16,10 +17,19 @@ def put(name,text):
     data=text.encode('utf-8')
     if not Path(name).exists() or Path(name).read_bytes()!=data:
         Path(name).write_bytes(data)
+        # Ninja cannot read the header list of a localized MSVC. Objects using
+        # the old class layout would otherwise be linked into the new host.
+        if name.endswith(('.h','.hpp')) and Path('../build').exists():
+            shutil.rmtree('../build')
 
 def cut(text,start,end,replace=''):
     i=text.index(start)
     return text[:i]+replace+text[text.index(end,i):]
+
+def swap(text,old,new):
+    if text.count(old)!=1:
+        raise RuntimeError('Unexpected ReShade source: '+old.strip())
+    return text.replace(old,new)
 
 controls = Path(__file__).with_name('Controls.txt').read_bytes()
 rows = []
@@ -71,14 +81,39 @@ for name, args in [('CreateDXGIFactory','riid, ppFactory'), ('CreateDXGIFactory1
 put(p,s)
 for p in ['source/d3d11/d3d11.cpp','source/d3d11/d3d11on12.cpp']:
     put(p,'extern bool sodium_light_active();\n'+original(p).replace('if (g_in_dxgi_runtime)','if (g_in_dxgi_runtime || !sodium_light_active())'))
+# The game creates 11000 shaders on one thread while its first frames are shown.
+# NVIDIA drivers stop compiling those in parallel as soon as effects are created
+# on the render thread, so load effects once the game is done (or after 30 s).
+p='source/d3d11/d3d11_device.cpp'
+s=swap(original(p),'using reshade::d3d11::to_handle;\n',r'''using reshade::d3d11::to_handle;
+
+static std::atomic<ULONGLONG> sodium_shader_tick = 0;
+bool sodium_game_shaders_ready()
+{
+	const ULONGLONG now = GetTickCount64(), last = sodium_shader_tick;
+	static const ULONGLONG first = now; // There is a longer pause before this frame.
+	return now - first >= 30000 || (now - first >= 2000 && now - last >= 2000);
+}
+''')
+s,found=re.subn(r'(D3D11Device::Create(?:Vertex|Hull|Domain|Geometry|Pixel|Compute)Shader\([^\n]*\)\n\{\n)',r'\1\tsodium_shader_tick = GetTickCount64();\n',s)
+if found!=6:
+    raise RuntimeError('Unexpected ReShade shader hooks')
+put(p,swap(s,'#include <intrin.h>','#include <atomic>\n#include <intrin.h>'))
 p='source/ini_file.cpp'
 put(p,original(p).replace('ReShade.ini','SodiumLight.ini'))
 p='source/runtime_manager.cpp'
 s=original(p).replace('std::string config_name = "ReShade";','std::string config_name = "SodiumLight";')
 s=s.replace('if (graphics_queue == nullptr ||','if (swapchain->get_device()->get_api() != api::device_api::d3d11 || graphics_queue == nullptr ||')
 put(p,s)
+p='source/runtime.hpp'
+put(p,swap(original(p),'\t\tuint64_t _frame_count = 0;\n','\t\tuint64_t _frame_count = 0;\n\t\tbool _first_load_pending = false;\n'))
 p='source/runtime.cpp'
 s=original(p).replace('ReShadePreset.ini','SodiumLightPreset.ini')
+# ReShade asks GitHub for its latest version on the render thread at startup.
+s='extern bool sodium_game_shaders_ready();\n'+swap(s,'\tcheck_for_update();\n','')
+s=swap(s,'\t_frame_count = 0;\n','\t_frame_count = 0;\n\t_first_load_pending = !_no_reload_on_init;\n')
+s=swap(s,'\tif (_frame_count == 0 && !_no_reload_on_init)\n','\tif (_first_load_pending && sodium_game_shaders_ready())\n')
+s=swap(s,'\t// Clear out any previous effects\n\tdestroy_effects();\n','\t_first_load_pending = false;\n\n\t// Clear out any previous effects\n\tdestroy_effects();\n')
 s=s.replace('#if RESHADE_GUI\n\t// Draw overlay','#if !RESHADE_GUI && RESHADE_ADDON\n\tinvoke_addon_event<addon_event::reshade_overlay>(this);\n#endif\n#if RESHADE_GUI\n\t// Draw overlay')
 # No input interception or generic hotkey processing in this host.
 s=cut(s,'\t\tconst input::window_handle window = get_hwnd();','\n\t}\n\n\t// Reset frame count','\t\t_primary_input_handler = false;')
@@ -114,8 +149,8 @@ put(p,'EXPORTS\n'+s[s.index('\t; d3d11.dll'):s.index('\t; d3d12.dll')]+s[s.index
 put('res/version.h','''#define VERSION_MAJOR 6
 #define VERSION_MINOR 8
 #define VERSION_REVISION 0
-#define VERSION_BUILD 3
-#define VERSION_STRING_FILE "6.8.0.3"
+#define VERSION_BUILD 4
+#define VERSION_STRING_FILE "6.8.0.4"
 #define VERSION_STRING_PRODUCT "6.8.0 SodiumLight"
 ''')
 p='res/resource.rc'
@@ -135,5 +170,6 @@ s=s.replace('    \u0024{RESHADE_SOURCE_OPENGL}','').replace('    \u0024{RESHADE_
 s=s.replace('fpng glad ImGui jxl MinHook OpenVR OpenXR stb utfcpp VMA Windows','fpng jxl MinHook stb utfcpp Windows')
 s=s.replace(' /GL /GF /GS-',' /GF').replace(' /LTCG','').replace(' /OPT:NOICF',' /OPT:ICF')
 s=s.replace('  examples/15-effect_runtime_sync/runtime_sync_addon.cpp\n','')
+s=swap(s,'  source/runtime_update_check.cpp\n','')
 s=re.sub(r'^  source/imgui.*\n','',s,flags=re.M)
 put(p,s)
