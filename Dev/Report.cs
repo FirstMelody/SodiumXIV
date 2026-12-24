@@ -136,6 +136,7 @@ public sealed partial class Plugin
             .AppendLine($"{Environment.OSVersion} · {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} · Dalamud {typeof(Dalamud.Plugin.IDalamudPluginInterface).Assembly.GetName().Version}")
             .AppendLine($"本进程加载过 {LoadedVersions} · Streamline 宿主待重启更新 {fg?.HostOutdated} · DLSS 比例被覆盖 {dlss?.ScaleForced} · 输出降级 {(fg?.FallbackNote is {Length:>0} note?note:"无")}")
             .AppendLine($"DLSS Hook {dlss?.HooksOk} · Present Hook {pacing?.HookOk} · {pacing?.WaitStatus}")
+            .AppendLine($"ReShade 深度自动校正 · {dlss?.Depth?.Status??"未连接外部控制组件"} {controllerUpdate}".TrimEnd())
             .AppendLine($"原始帧样本 {n} · 平均 {mean:F2} ms · P95 {p95:F2} ms · P99 {p99:F2} ms")
             .AppendLine($"保存 {OutputSettings.SavedMode(quality)} · 请求 {fg?.SelectedMode} · 当前引擎 {fg?.ActiveMode} · 角色已入场 {fg?.InWorld} · GPose {inGPose} · 正在切换 {fg?.Changing} · 后台暂停 {fg?.Paused} · 独占全屏 {fg?.ExclusiveOutput}")
             .AppendLine($"FSR FG 兼容模式 · 设置 {!quality.PreferFlip} · 当前输出 {outputWindow} · 原窗口补帧 {fg?.ActiveMode==OutputMode.Fsr}")

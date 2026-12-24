@@ -178,6 +178,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 }
                 error="";
             }else error=done.Exception?.GetBaseException().Message??"刷新失败";
+            ScheduleControllerUpdate();
         }
         if(scan!=null||busy||presentation.Busy||(!scanRequested&&(!visible||page is not (2 or 3))))return;
         long now=Environment.TickCount64;

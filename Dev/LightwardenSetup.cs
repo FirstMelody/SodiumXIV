@@ -51,24 +51,36 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
     const string GroupsControl="65EC6B11FFDC012BF54ABEA4A00603430AEBA8787212D3EC4CCD9C6B2B714399";
     const string ReleaseControl167="90678FBF74AD434A69D592898BFE17B8B7476B2A5068C8105813EB6D795BB08C";
     const string DevControl167="082DE7FF0F68CC98926D1A2BFAFF8A8B75F7CEAEDD27228589852FDD9D5DDFAC";
-    static bool PreviousControl(string hash)=>hash is LegacyControl or GroupsControl or ReleaseControl167 or DevControl167;
+    const string ReleaseControl1728="B32AD247470E6A99B81EBEECF57E244C3A116ADB10F87A7F15ECAA36FED9E40E";
+    const string DevControl1728="8624AF83671325FBDA9983C3CFB5DB53AEC11C4DA202E2C2406C6081D7A22855";
+    const string ManualDepthControl="4615BD60D19FD3FDBC54344E2A908B900C53AA4C5EA97AA56051C01825B1EEC4";
+    static bool PreviousControl(string hash)=>hash is LegacyControl or GroupsControl or ReleaseControl167 or DevControl167
+        or ReleaseControl1728 or DevControl1728 or ManualDepthControl;
     static readonly bool Bundled=typeof(LightwardenSetup).Assembly.GetManifestResourceInfo("SodiumLight.zip")!=null;
     static readonly string Payload=Bundled?"SodiumLight.zip":"SodiumLight.Controls.zip";
     internal bool BuiltIn {get;}=useControls&&typeof(LightwardenSetup).Assembly.GetManifestResourceInfo(Payload)!=null;
-    internal void StageController(Action<string,string,string,string> queue){
+    internal bool StageController(Action<string,string,string,string> queue){
+        if(!BuiltIn||!File.Exists(Path.Combine(game,"ffxiv_dx11.exe")))return false;
         using var guard=LockChanges();
-        if(Inspect().Newer)return;
+        // A hot reload can see the old DLL until this process exits.
+        if(File.Exists(LightInventory.ControllerLock(Backups,Environment.ProcessId)))return true;
+        ForgetHashes();
+        if(!Inspect().CanUpdateController)return false;
         var current=Path.Combine(game,Controller);
-        CheckPath(game,current);
+        LightInventory.Safe(current);
         var oldHash=LightInventory.Hash(current);
-        if(!PreviousControl(oldHash)||oldHash==EmbeddedHashes.Value[Controller])
-            throw new IOException("控制组件版本未知，已保留原文件");
-        var backup=Directory.CreateDirectory(Path.Combine(Backups,DateTime.Now.ToString("yyyyMMdd-HHmmss-ffff"))).FullName;
+        var expected=Inventory().Expected(Controller);
+        var nextHash=EmbeddedHashes.Value[Controller];
+        if(!PreviousControl(oldHash)||oldHash==nextHash||expected!=""&&expected!=oldHash)return false;
+        var backup=NextBackup();
         var next=Path.Combine(backup,"controller.new");
+        LightInventory.Safe(next);
         using var stream=typeof(LightwardenSetup).Assembly.GetManifestResourceStream(Payload)!;
         using var zip=new ZipArchive(stream);
         zip.GetEntry(Controller)!.ExtractToFile(next);
-        queue(game,backup,oldHash,LightInventory.Hash(next));
+        if(LightInventory.Hash(next)!=nextHash)throw new IOException("控制组件校验失败");
+        queue(game,backup,oldHash,nextHash);
+        return true;
     }
     internal void AddControls(){
         if(!BuiltIn)throw new InvalidOperationException("缺少内置控制组件");
@@ -193,6 +205,8 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
         internal bool OlderRenderer {get;init;}
         internal bool HostUpgrade {get;init;}
         internal bool OldController {get;init;}
+        // Optional renderer upgrades are independent of the bundled controller.
+        internal bool CanUpdateController=>OldController&&!Newer&&Block==""&&Mode!=Host.OfferSodiumLight&&Invalid!=Controller;
         internal bool InstalledThisSession {get;init;}
         internal bool CanAddControls=>!Newer&&Upgrade==null&&Invalid==""&&MissingControls&&Files==Resources.Length&&Standard&&Mode!=Host.OfferSodiumLight;
         internal bool Installed=>!Newer&&!IncompleteHost&&Invalid==""&&!MissingControls&&Files==Resources.Length&&Standard&&Mode!=Host.OfferSodiumLight;
@@ -283,9 +297,7 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
             AddonHint=hint,
             IncompleteHost=mode==Host.SodiumLight&&HostFiles.Any(name=>name!="SodiumLight-Notices.txt"&&!File.Exists(Path.Combine(game,name))),
             Invalid=invalid,
-            OldController=(controlHash==LegacyControl||controlHash==GroupsControl||
-                mode==Host.SodiumLight&&PreviousControl(controlHash))&&
-                controlHash!=EmbeddedHashes.Value[Controller],
+            OldController=PreviousControl(controlHash)&&controlHash!=EmbeddedHashes.Value[Controller],
             InstalledThisSession=BuiltIn&&(mode==Host.SodiumLight&&File.GetCreationTimeUtc(Path.Combine(game,"dxgi.dll"))>=Started||
                 File.GetCreationTimeUtc(controller)>=Started||
                 File.GetCreationTimeUtc(Path.Combine(game,"Lightwarden.addon64"))>=Started)

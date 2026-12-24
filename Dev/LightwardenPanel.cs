@@ -216,7 +216,7 @@ public sealed partial class Plugin
         }
         if(panelFailure!="")ImGui.TextWrapped(panelFailure);
         else if(LightEnabled&&!FullPanelAvailable){
-            if(legacyControls)ImGui.TextDisabled("兼容模式 · 请更新控制组件");
+            if(legacyControls)ImGui.TextDisabled("兼容模式");
             DrawLightLook(lwStatus);
         }else if(LightEnabled)ImGui.TextWrapped(lightMessage.Length>0?lightMessage:"正在连接光照控制器…");
         if(ImGui.Button("管理光照组件")){page=2;lwExpand=true;Refresh();}

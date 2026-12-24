@@ -63,6 +63,31 @@ internal sealed class LightUpgrade
             else File.Replace(temp,path,null);
         }finally{if(File.Exists(temp))File.Delete(temp);}
     }
+    internal static void ApplyController(string game,string backup,string before,string after){
+        var inventory=new LightInventory(game,Directory.GetParent(backup)!.FullName);
+        var path=Path.Combine(game,LightInventory.Control);
+        var source=Path.Combine(backup,"controller.new");
+        var original=Path.Combine(backup,"controller.old");
+        var tracked=inventory.Expected(LightInventory.Control);
+        if(before.Length!=64||after.Length!=64||before==after||tracked!=""&&tracked!=before)
+            throw new IOException("控制组件记录已变化");
+        Expect(source,after);
+        Expect(path,before);
+        LightInventory.Safe(original);
+        // Another game client can still have the image mapped.
+        using(File.Open(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){}
+        File.Copy(path,original);
+        Expect(original,before);
+        Publish(source,path,before,after);
+        try{
+            Expect(path,after);
+            inventory.UpdatedControl(before,after);
+        }catch{
+            Publish(original,path,after,before);
+            throw;
+        }
+    }
+
     internal static void Apply(string game,string backup,string action){
         var plan=Read(backup,action);
         var inventory=new LightInventory(game,Directory.GetParent(backup)!.FullName);

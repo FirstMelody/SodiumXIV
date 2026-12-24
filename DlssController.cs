@@ -163,6 +163,7 @@ internal sealed unsafe class DlssController : IDisposable
     private DlssStatus status=new();
 
     public bool HooksOk { get; }
+    internal ReShadeDepth? Depth { get; private set; }
 
     public DlssStatus Status => Volatile.Read(ref status);
 
@@ -175,6 +176,7 @@ internal sealed unsafe class DlssController : IDisposable
         var module = process.MainModule!;
         log.Info($"==== SodiumXIV start | exe={module.FileName} base=0x{module.BaseAddress:X} game={ReadGameVersion(module.FileName)}");
         this.sharpener = new Sharpener(log);
+        Depth=ReShadeDepth.Open();
 
         this.selectHook = this.TryHook<SelectModeDelegate>("DlssManager::SelectMode", SigSelectMode, this.SelectModeDetour, module.BaseAddress);
         this.rangeHook = this.TryHook<RangeCallbackDelegate>("RTM DLSS range callback", SigRangeCallback, this.RangeDetour, module.BaseAddress);
@@ -222,6 +224,7 @@ internal sealed unsafe class DlssController : IDisposable
             cleanup.Release(rangeHook);
             cleanup.Release(selectHook);
             cleanup.Release(sharpener);
+            cleanup.Release(Depth);
         });
     }
 
@@ -537,6 +540,16 @@ internal sealed unsafe class DlssController : IDisposable
                 oh = *(uint*)(dlss + DlssDisplay + 4);
             }
 
+            if(Depth is {} depth){
+                if(result!=0&&w<ow&&h<oh){
+                    var rt=RenderTargetManager.Instance();
+                    var dev=Device.Instance();
+                    var z=rt==null?null:rt->DepthStencil;
+                    if(dev!=null&&dev->Width==ow&&dev->Height==oh&&z!=null&&z->ActualWidth==w&&z->ActualHeight==h)
+                        depth.Publish((nint)dev->hWnd,(nint)z->D3D11Texture2D,w,h,ow,oh);
+                    else depth.Clear();
+                }else depth.Clear();
+            }
             if(result!=0){
                 curW=w;curH=h;outW=ow;outH=oh;
                 ngxMode=dlss==0?-1:*(int*)(dlss+DlssPerfQuality);

@@ -16,7 +16,9 @@ SodiumLight 是 SodiumXIV 内置的可选光照组件。它采用 ReShade 6.8.0 
 
 Light 包配合 SodiumLight 专用宿主时，使用基于 Lightwarden 1.208.9 的中文面板。首次接入时将原版设置和 .lwpreset 文件复制到 SodiumXIV 配置目录下的 Lightwarden 子目录。原版设置不再随内置控制更新。导入时关闭原版 HDR 和超分接管，避免与 SodiumXIV 重复控制。后期独立保存到游戏目录的 SodiumLightPreset.ini。关闭总开关或对比游戏原画时暂停专用宿主的全部后期绘制，保留预设勾选和参数。游戏版本自检失败的功能会受限。部分动态提示保留英文。
 
-外部 ReShade 完整附加组件版配合新版控制组件也可使用中文面板。旧版可在「运行库与状态」选择退出游戏后更新控制组件。更新前沿用兼容面板。
+外部 ReShade 完整附加组件版配合新版控制组件也可使用中文面板。已识别的旧版控制组件会在退出游戏后自动更新，下次启动生效。
+
+DLSS 超分时，新版控制组件会自动对齐外部 ReShade 的场景深度，保留已有的手动缩放和偏移设置。
 
 外部模式默认叠加。可选「仅 LW」「仅用户滤镜」「叠加」。切换只影响当前绘制，保留预设勾选。关闭 LW 时保留用户滤镜。手动编辑后期或载入预设时遵循 ReShade 的保存设置。重复提示按效果名称估计。面板打开时采样 DX11 后期 GPU 时间，不含 LW 场景渲染。一个效果批次最多计时 64 项。
 
@@ -39,5 +41,7 @@ Light 包配合 SodiumLight 专用宿主时，使用基于 Lightwarden 1.208.9 �
 ## 构建与验证
 
 使用 PowerShell 7 执行 Dev/Pack.ps1 -WithSodiumLight。需要常规打包环境以及 Git、Python 3.9+、MSVC、Visual Studio CMake、Ninja 和 Windows SDK 的 fxc。首次构建会在 Dev/obj 下获取锁定的上游源码。普通构建只使用其 SDK 头文件编译控制组件，不包含专用宿主。Light 包另需构建宿主依赖的子模块。
+
+构建控制组件后，设置下文的 LW_RESHADE_DLL 和 LW_FIXTURES，运行 Dev/SodiumLight/smoke.cmd depth 可在独立 DX11 窗口复测深度错位与校正。此项只需 ReShade.fxh 和外部 ReShade DLL。
 
 将环境变量 LW_FIXTURES 设为包含与 runtimes.json 版本一致的原版 Lightwarden 渲染包、latest.zip 和 ReShade.fxh 的目录。运行 Dev/SodiumLight/smoke.cmd repeat 在独立进程重建设备三次，再运行 dotnet run --project tests/CoreTests.csproj -c Release -p:WithSodiumLight=true 检查安装和冲突处理。额外设置 LW_RESHADE_DLL 指向可信的原版 ReShade 6.8.0 64 位完整附加组件 DLL，可验证双代理启动和原版接管。合成测试不覆盖游戏场景识别、视觉效果或真实输入延迟。

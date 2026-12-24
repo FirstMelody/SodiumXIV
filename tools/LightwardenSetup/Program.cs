@@ -10,11 +10,20 @@ internal static class Program
     private static int Main(string[] args){
         if(args.Length!=4&&args.Length!=5&&args.Length!=6)return 2;
         var backup=args[3];
-        var log=Path.Combine(backup,"setup.log");
+        bool controller=args.Length==6;
+        var log=Path.Combine(backup,controller?"controller.log":"setup.log");
         try{
-            using var guard=new FileStream(Path.Combine(Directory.GetParent(backup).FullName,"pending.lock"),
-                FileMode.OpenOrCreate,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
-            using(var game=Process.GetProcessById(int.Parse(args[0]))){
+            int pid=int.Parse(args[0]);
+            var backups=Directory.GetParent(backup).FullName;
+            var pending=Path.Combine(backups,"pending.lock");
+            FileStream Lock(string path){
+                LightInventory.Safe(path);
+                return new FileStream(path,FileMode.OpenOrCreate,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
+            }
+            // Waiting for an automatic update must not lock the management UI.
+            // An explicit install, upgrade or removal owns pending.lock first.
+            using var guard=Lock(controller?LightInventory.ControllerLock(backups,pid):pending);
+            using(var game=Process.GetProcessById(pid)){
                 if(game.StartTime.ToUniversalTime().Ticks!=long.Parse(args[1]))return 3;
                 Directory.CreateDirectory(backup);
                 File.WriteAllText(log,"等待退出");
@@ -22,9 +31,17 @@ internal static class Program
                 Console.Out.Flush();
                 game.WaitForExit();
             }
-            var backups=Directory.GetParent(backup).FullName;
-            using var mutation=new FileStream(Path.Combine(Directory.GetParent(backups).FullName,"lightwarden.lock"),
-                FileMode.OpenOrCreate,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose);
+            if(controller&&File.Exists(pending)){
+                File.WriteAllText(log,"已让位给手动操作");
+                return 0;
+            }
+            using var commit=controller?Lock(pending):null;
+            using var mutation=Lock(Path.Combine(Directory.GetParent(backups).FullName,"lightwarden.lock"));
+            if(controller){
+                LightUpgrade.ApplyController(args[2],backup,args[4],args[5]);
+                File.WriteAllText(log,"控制组件已更新");
+                return 0;
+            }
             var inventory=new LightInventory(args[2],backups);
             if(args.Length==5){
                 if(args[4].StartsWith(LightUpgrade.Prefix,StringComparison.Ordinal)){
@@ -46,27 +63,6 @@ internal static class Program
                     default:throw new IOException("未知操作");
                 }
                 File.WriteAllText(log,result);
-                return 0;
-            }
-            if(args.Length==6){
-                var target=Path.Combine(args[2],"SodiumLightControl.addon64");
-                var source=Path.Combine(backup,"controller.new");
-                var temp=target+"."+Guid.NewGuid().ToString("N")+".tmp";
-                string Hash(string path){
-                    using var hash=System.Security.Cryptography.SHA256.Create();
-                    using var file=File.OpenRead(path);
-                    return BitConverter.ToString(hash.ComputeHash(file)).Replace("-","");
-                }
-                try{
-                    File.Copy(source,temp);
-                    if(Hash(target)!=args[4]||Hash(temp)!=args[5]||(File.GetAttributes(target)&FileAttributes.ReparsePoint)!=0)
-                        throw new IOException("控制组件已更改");
-                    File.Copy(target,Path.Combine(backup,"controller.old"));
-                    File.Replace(temp,target,null);
-                    try{inventory.UpdatedControl(args[4],args[5]);}
-                    catch{File.Copy(Path.Combine(backup,"controller.old"),target,true);throw;}
-                }finally{if(File.Exists(temp))File.Delete(temp);}
-                File.WriteAllText(log,"控制组件已更新");
                 return 0;
             }
             ReShadeSettings.Apply(args[2],backup);

@@ -15,6 +15,7 @@ internal sealed class LightInventory
     internal static readonly string[] Reno={"renodx-dlss5.addon64","dlss5-dx11-bridge.addon64","dlss5-bridge.addon64"};
     internal const string Disabled=".sodium-disabled";
     internal const string Control="SodiumLightControl.addon64";
+    internal static string ControllerLock(string backups,int pid)=>Path.Combine(backups,"controller-"+pid+".lock");
     internal const string Profile="@profile";
     internal const string Plugin="@plugin/";
     internal const string Ini="ReShade.ini";

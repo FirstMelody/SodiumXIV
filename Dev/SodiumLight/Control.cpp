@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <mutex>
+#include <string>
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <vector>
@@ -34,7 +35,13 @@ struct Channel {
     UINT64 measured, heartbeat;
     DWORD overlayVersion;
     volatile LONG openOverlay;
+    DWORD depthVersion;
+    volatile LONG depthSeq;
+    UINT64 depthWindow,depthSource,depthTick;
+    UINT w,h,W,H;
+    LONG depthStatus;
 };
+static_assert(offsetof(Channel,depthVersion)==360&&offsetof(Channel,depthStatus)==408);
 static_assert(offsetof(Channel, values) == 64);
 static_assert(offsetof(Channel, mix)==320 && offsetof(Channel, heartbeat)==344);
 static_assert(offsetof(Channel, openOverlay)==356);
@@ -50,6 +57,16 @@ static bool privateHost;
 static Runtime *masterOwner;
 static bool previousEffects;
 #include "EffectGroups.hpp"
+#include "SceneDepth.hpp"
+
+static void beginDepth(Runtime *rt,Command *cmd,View target,View){
+    std::lock_guard lock(guard);
+    if(channel)sceneDepth.begin(rt,cmd,target,*channel);
+}
+static void finishDepth(Runtime *rt,Command *cmd,View,View){
+    std::lock_guard lock(guard);
+    sceneDepth.finish(rt,cmd);
+}
 
 // Only SodiumLight has an exclusive LW-only shader list. Do not toggle a
 // shared ReShade runtime, even if an old command is left in the channel.
@@ -126,11 +143,13 @@ static void reset(){
 }
 static void invalidate(Runtime *rt){
     std::lock_guard lock(guard);
+    sceneDepth.reset(rt);
     groups.reset(rt);
     if(rt==owner)reset();
 }
 static void destroyed(Runtime *rt){
     std::lock_guard lock(guard);
+    sceneDepth.reset(rt);
     groups.reset(rt);
     if(rt==masterOwner)masterOwner=nullptr;
     if(rt==owner)reset();
@@ -139,6 +158,7 @@ static void presetChanged(Runtime *rt,const char *){invalidate(rt);}
 static void present(Runtime *rt){
     std::unique_lock lock(guard);
     auto &c=*channel;
+    if(!privateHost)sceneDepth.present(rt,c);
     if(!privateHost && c.openOverlay==1 && c.window && c.window==reinterpret_cast<UINT64>(rt->get_hwnd()) &&
        rt->get_device()->get_api()==reshade::api::device_api::d3d11 && InterlockedCompareExchange(&c.openOverlay,0,1)==1){
         // open_overlay can invoke other add-ons. Don't hold our FX lock across it.
@@ -201,6 +221,8 @@ __declspec(dllexport) bool AddonInit(HMODULE self, HMODULE){
     channel->masterVersion=privateHost?1:0;
     channel->overlayVersion=privateHost?0:1;
     channel->openOverlay=0;
+    channel->depthVersion=privateHost?0:1;
+    channel->depthSeq=channel->depthStatus=0;
     channel->reserved=0x31475846; // FXG1
     if(privateHost){
         InterlockedCompareExchange(&channel->master,2,0);
@@ -208,7 +230,10 @@ __declspec(dllexport) bool AddonInit(HMODULE self, HMODULE){
     }
     channel->magic=0x584C5753;
     if(!privateHost){
+        // Filter the active group before deciding whether it needs scene depth.
         reshade::register_event<reshade::addon_event::reshade_begin_effects>(beginGroup);
+        reshade::register_event<reshade::addon_event::reshade_begin_effects>(beginDepth);
+        reshade::register_event<reshade::addon_event::reshade_finish_effects>(finishDepth);
         reshade::register_event<reshade::addon_event::reshade_render_technique>(endTechnique);
         reshade::register_event<reshade::addon_event::reshade_finish_effects>(endGroup);
     }
@@ -221,6 +246,7 @@ __declspec(dllexport) bool AddonInit(HMODULE self, HMODULE){
 __declspec(dllexport) void AddonUninit(HMODULE self, HMODULE){
     reshade::unregister_addon(self);
     std::lock_guard lock(guard);
+    sceneDepth=SceneDepth{};
     if(channel){reset();UnmapViewOfFile(channel);channel=nullptr;}
     if(file){CloseHandle(file);file=nullptr;}
 }

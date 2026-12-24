@@ -10,17 +10,44 @@ from pathlib import Path
 from zipfile import ZipFile
 
 fixtures = Path(os.environ['LW_FIXTURES'])
+header = fixtures / 'ReShade.fxh'
+if sha256(header.read_bytes()).hexdigest() != '6dabfbbaf968c3871905d2ea17f96572ff7b1cec01310b5d0e5252b66b30174f':
+    raise ValueError('Bad fixture: ReShade.fxh')
+
+if sys.argv[1:] == ['depth']:
+    for case, extra in [('direct', ''), ('manual', ',RESHADE_DEPTH_INPUT_X_SCALE=1.03'), ('effect', ''),
+                        ('offset', ',RESHADE_DEPTH_INPUT_X_PIXEL_OFFSET=3'),
+                        ('backup', '\n[DEPTH]\nDepthCopyBeforeClears=1')]:
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            stage = Path(tmp)
+            for name in ['DepthTest.exe', 'SodiumLightControl.addon64']:
+                shutil.copyfile(name, stage / name)
+            shutil.copyfile(os.environ['LW_RESHADE_DLL'], stage / 'dxgi.dll')
+            shaders = stage / 'Shaders'
+            shaders.mkdir()
+            shutil.copyfile(header, shaders / 'ReShade.fxh')
+            (stage / 'ReShade.ini').write_text(
+                '[GENERAL]\nEffectSearchPaths=.\\Shaders\nPresetPath=.\\Test.ini\n'
+                'PreprocessorDefinitions=RESHADE_DEPTH_INPUT_IS_REVERSED=0' + extra +
+                '\n[OVERLAY]\nTutorialProgress=4\n', encoding='ascii')
+            override = '[DepthProbe.fx]\nPreprocessorDefinitions=RESHADE_DEPTH_INPUT_Y_SCALE=1.03\n'
+            (stage / 'Test.ini').write_text('Techniques=DepthProbe@DepthProbe.fx\n' + (override if case == 'effect' else ''))
+            (shaders / 'DepthProbe.fx').write_text('''#include "ReShade.fxh"
+float4 Probe(float4 p:SV_Position,float2 uv:TEXCOORD):SV_Target {
+    float d = ReShade::GetLinearizedDepth(uv);
+    return float4(d.xxx,1);
+}
+technique DepthProbe { pass { VertexShader=PostProcessVS; PixelShader=Probe; } }
+''')
+            subprocess.run([stage / 'DepthTest.exe', case], cwd=stage, timeout=60, check=True)
+    sys.exit(0)
+
 catalog = json.loads((Path(__file__).resolve().parents[2] / 'runtimes.json').read_text(encoding='utf-8'))
 light = catalog['hbyunjoe/FFXIV-Lightwarden']
 version = light['tag'].removeprefix('v')
 render = fixtures / f'Lightwarden-{version}.zip'
-header = fixtures / 'ReShade.fxh'
-for path, digest in [
-    (render, light['files'][render.name]['sha']),
-    (header, '6dabfbbaf968c3871905d2ea17f96572ff7b1cec01310b5d0e5252b66b30174f')
-]:
-    if sha256(path.read_bytes()).hexdigest() != digest:
-        raise ValueError(f'Bad fixture: {path.name}')
+if sha256(render.read_bytes()).hexdigest() != light['files'][render.name]['sha']:
+    raise ValueError(f'Bad fixture: {render.name}')
 
 with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
     stage = Path(tmp)

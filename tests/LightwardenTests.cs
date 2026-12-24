@@ -21,6 +21,26 @@ internal static class LightwardenTests
     }
 
     static void Controls(){
+        using(var map=MemoryMappedFile.CreateNew(null,416))
+        using(var view=map.CreateViewAccessor()){
+            view.Write(0,0x584C5753);
+            if(ReShadeDepth.Attach(map.CreateViewAccessor())!=null)throw new Exception("old controller accepted");
+            view.Write(360,1);
+            using(var depth=ReShadeDepth.Attach(map.CreateViewAccessor())!){
+                depth.Publish(4,42,1530,861,2560,1440);
+                if(view.ReadInt32(364)!=2||view.ReadInt64(368)!=4||view.ReadInt64(376)!=42||
+                   view.ReadInt64(384)==0||view.ReadInt32(392)!=1530||view.ReadInt32(396)!=861||
+                   view.ReadInt32(400)!=2560||view.ReadInt32(404)!=1440)throw new Exception("depth frame layout");
+                depth.Publish(4,42,2560,1440,2560,1440);
+                if(view.ReadInt32(364)!=0)throw new Exception("stale DLAA depth");
+                depth.Publish(4,42,1280,861,2560,1440);
+                if(view.ReadInt32(364)!=0)throw new Exception("bad aspect ratio");
+                depth.Publish(4,42,1280,720,2560,1440);
+                if(view.ReadInt32(364)!=4)throw new Exception("depth sequence reuse");
+            }
+            if(view.ReadInt32(364)!=0)throw new Exception("stale depth on unload");
+        }
+        Console.WriteLine("PASS ReShade depth handoff, resize, full scale, legacy controller and unload");
         var temp=Directory.CreateTempSubdirectory();
         try{
             string path=Path.Combine(temp.FullName,"LightLook.json");
@@ -117,6 +137,52 @@ internal static class LightwardenTests
             try{using var bad=new LightLink(control,game,1);throw new Exception("bad ABI");}catch(InvalidDataException){}
             Console.WriteLine("PASS LightLook presets, scene inputs, protocol, hand-off and disposal");
         }finally{temp.Delete(true);}
+    }
+
+    static void ControllerUpdate(){
+        var status=new LightwardenSetup.Status(14,true,true,"","",LightwardenSetup.Host.ReShade,new(),false){
+            OldController=true,OlderRenderer=true,Upgrade=new LightUpgrade(false)
+        };
+        if(!status.CanUpdateController||(status with {Newer=true}).CanUpdateController||
+            (status with {Block="冲突"}).CanUpdateController||(status with {OldController=false}).CanUpdateController||
+            (status with {Invalid=LightInventory.Control}).CanUpdateController)
+            throw new Exception("controller update eligibility");
+        var root=Directory.CreateTempSubdirectory();
+        try{
+            var game=root.CreateSubdirectory("game").FullName;
+            var setup=new LightwardenSetup(game,root.CreateSubdirectory("pluginConfigs/SodiumXIV").FullName);
+            var backup=Directory.CreateDirectory(Path.Combine(setup.Backups,"20261224-190000-0001")).FullName;
+            var target=Path.Combine(game,LightInventory.Control);
+            var source=Path.Combine(backup,"controller.new");
+            var ini=Path.Combine(game,"ReShade.ini");
+            File.WriteAllText(ini,"custom");
+            File.WriteAllText(target,"old");
+            File.WriteAllText(source,"new");
+            var before=LightInventory.Hash(target);
+            var after=LightInventory.Hash(source);
+            var inventory=setup.Inventory();
+            inventory.Track(LightInventory.Control,true,before);
+            inventory.Save();
+            void Apply()=>LightUpgrade.ApplyController(game,backup,before,after);
+            void Reject(){
+                try{Apply();throw new Exception("controller replaced despite drift");}
+                catch(IOException){}
+                if(setup.Inventory().Expected(LightInventory.Control)!=before)throw new Exception("early manifest update");
+            }
+            File.WriteAllText(target,"player edit");
+            Reject();
+            if(File.ReadAllText(target)!="player edit")throw new Exception("overwritten controller");
+            File.WriteAllText(target,"old");
+            File.WriteAllText(source,"tampered");
+            Reject();
+            File.WriteAllText(source,"new");
+            using(File.OpenRead(target))Reject();
+            Apply();
+            if(File.ReadAllText(target)!="new"||File.ReadAllText(Path.Combine(backup,"controller.old"))!="old"||
+               setup.Inventory().Expected(LightInventory.Control)!=after||!setup.Inventory().Owns(LightInventory.Control)||
+               File.ReadAllText(ini)!="custom")throw new Exception("controller update transaction");
+            Console.WriteLine("PASS automatic controller update, renderer independence, file drift, locking, backup and manifest");
+        }finally{root.Delete(true);}
     }
 
     static void UpgradeRollback(){
@@ -231,6 +297,7 @@ internal static class LightwardenTests
     }
 
     internal static void Run(){
+        ControllerUpdate();
         UpgradeRollback();
         HostUpgrade();
         Controls();

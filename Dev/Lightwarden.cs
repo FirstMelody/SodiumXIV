@@ -9,6 +9,8 @@ public sealed partial class Plugin
     private volatile LightwardenSetup.Status? lwStatus;
     private volatile string lwError="",lwProgress="",lwResult="";
     private volatile bool lwRunning,lwLoaded;
+    private bool controllerChecked;
+    private volatile string controllerUpdate="";
     private LightwardenSetup.Host? lwConfirm;
     private bool lwExpand;
     private volatile LightwardenSetup.Management? lwManagement;
@@ -53,6 +55,25 @@ public sealed partial class Plugin
             lwError="";
         }
         catch(Exception ex){lwStatus=null;lwError=ex.Message;}
+    }
+
+    private void ScheduleControllerUpdate(){
+        if(controllerChecked||lwRunning||shuttingDown!=0||lwResult=="等待退出"||
+           lwStatus is not {CanUpdateController:true}||KeepLight||LwBlock!=""||lwAction!=null||lwConfirm!=null)return;
+        controllerChecked=true;
+        var setup=lwSetup;
+        lwRunning=true;
+        _=Task.Run(()=>{
+            try{
+                if(setup.StageController(QueueReShadeSetup)){
+                    controllerUpdate="控制组件将在退出游戏后自动更新";
+                    Write(controllerUpdate);
+                }
+            }catch(Exception e){
+                controllerUpdate="控制组件自动更新失败";
+                Write(controllerUpdate+" · "+e.Message);
+            }finally{lwRunning=false;}
+        });
     }
 
     // Read-only status, sampled while viewing diagnostics. The upstream mapping
@@ -170,6 +191,7 @@ public sealed partial class Plugin
         if(m.Drift!="")ImGui.TextColored(Warn,m.Drift);
         if(lwRunning)return;
         if(lwResult=="等待退出"){ImGui.TextColored(Warn,"等待退出 · 请重启游戏");return;}
+        if(controllerUpdate!="")ImGui.TextDisabled(controllerUpdate);
         if(!KeepLight&&status is {Invalid.Length:>0} st)
             ImGui.TextColored(Warn,st.Invalid=="ReShade.fxh"?"ReShade.fxh 与默认不同":
                 "校验不符 · "+Path.GetFileName(st.Invalid));
@@ -303,17 +325,6 @@ public sealed partial class Plugin
                 }
             }
             if(LightInstalled && Primary("打开 Lightwarden",10))OpenLighting();
-            if(!lwRunning && status is {OldController:true,Upgrade:null} && lwResult!="等待退出" && LwBlock==""){
-                if(LightInstalled)ImGui.SameLine();
-                if(ImGui.Button("退出游戏后更新控制组件")){
-                    lwRunning=true;
-                    _=Task.Run(()=>{
-                        try{lwSetup.StageController(QueueReShadeSetup);lwResult="等待退出";lwError="";}
-                        catch(Exception e){lwError=e.Message;}
-                        finally{scanRequested=true;lwRunning=false;}
-                    });
-                }
-            }
         }
         else ImGui.TextWrapped($"卫月端 {lwVersion??"未检测到"} · {lwLive}");
         if(status?.Warning.Length>0)ImGui.TextWrapped(status.Warning);
