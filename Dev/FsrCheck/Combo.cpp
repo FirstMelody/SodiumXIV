@@ -3,9 +3,11 @@
 #include "UiTests.h"
 #include "PopupTests.h"
 #include "../DlssG/Retirement.h"
-#define XE_TEST
-#undef API
-#include "../Xe/Xe.cpp"
+// Linked from Xe.cpp. The two bridges pin different FSR SDK headers.
+struct Session;
+API void closeXe(Session* s);
+API int replaceSpatial(Session** s,const wchar_t* path,ID3D11Texture2D* depth,ID3D11Texture2D* velocity,
+    ID3D11Texture2D* back,UINT w,UINT h,int cut);
 static std::atomic<int> stage{},tick{};
 static DWORD gameThread;
 static std::atomic<UINT> gameEffects{},secondaryEffects{};
