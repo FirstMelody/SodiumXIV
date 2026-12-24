@@ -255,7 +255,7 @@ public sealed partial class Plugin : IDalamudPlugin
             if(runtimeAudit.IsCompleted&&(!fg.Rtx||sl.Checked&&(!fg.HasOptionalFg||fg.OptionalFg.Checked)))PreparePrompt(fg);
         }
         if(restartNotice)DrawRestartNotice();
-        if(offerRuntimes&&fg!=null)DrawRuntimePrompt(fg.Runtimes);
+        if(showPrompt&&fg!=null)DrawRuntimePrompt(fg.Runtimes);
         DrawSettingsWindow();
     }
     private void DrawSettingsWindow(){
@@ -272,7 +272,7 @@ public sealed partial class Plugin : IDalamudPlugin
     }
     private void PreparePrompt(FrameGeneration fg){
         promptChecked=true;
-        var plan=PlanFor(fg);
+        var plan=promptPlan=PlanFor(fg);
         offerDlss=!quality.DlssPromptSeen&&fg.Rtx&&!quality.SkipsDlss&&DllUpdater.NeedsUpgrade(original,DllUpdater.Compatible);
         wantDlss=false; // Replacing the game's DLL is an optional upgrade.
         wantFsr=plan.Fsr&&!fg.Runtimes.Fsr.Installed;
@@ -287,13 +287,84 @@ public sealed partial class Plugin : IDalamudPlugin
         wantStreamline=offerStreamline&&!sl.Compatible;
         // A dismissal on an older GPU must not suppress a new dependency.
         promptKey=wantFsr||wantSr||wantXeFg?$"{fg.AdapterName}|{wantFsr}|{wantSr}|{wantXeFg}{(plan.FsrSr?"|FSR":"")}":"";
-        offerLight=lwSetup.BuiltIn&&lwStatus!=null&&!KeepLight&&!LightInstalled&&quality.LightPromptVersion!=BuildVersion;
+        offerLight=OfferLight(quality,lwSetup.BuiltIn&&lwStatus is {VersionUpgrade:false}&&!KeepLight&&!LightInstalled);
         offerNr=fg.Rtx&&!quality.NrPromptSeen&&NrInstaller.Select(fg.AdapterName)!=NrInstaller.Variant.Unknown&&
             CheckNrFiles().State==NrInstaller.State.Missing&&!NrLoaded;
-        offerRuntimes=offerNr||offerLight||offerStreamline||offerDlss||offerFsrSr||(promptKey!=""&&quality.RuntimePromptKey!=promptKey);
-        if(offerLight||offerNr)CheckCatalog();
+        offerBase=promptKey!=""&&quality.RuntimePromptKey!=promptKey;
+        offerRuntimes=offerNr||offerLight||offerStreamline||offerDlss||offerFsrSr||offerBase;
         if(promptKey=="")quality.RuntimePromptKey="";
     }
+    // Components can also be installed from the library page meanwhile.
+    private bool StillOffered(FrameGeneration fg){
+        var all=fg.Runtimes;
+        offerDlss=offerDlss&&!changed&&DllUpdater.NeedsUpgrade(original,DllUpdater.Compatible);
+        offerNr=offerNr&&CheckNrFiles().State is (NrInstaller.State.Missing or NrInstaller.State.Checking);
+        offerLight=offerLight&&!KeepLight&&!LightInstalled;
+        offerStreamline=offerStreamline&&!fg.Installer(promptCuda).Ready(promptCuda);
+        offerFsrSr=offerFsrSr&&!all.FsrSr.Installed;
+        var plan=promptPlan;
+        offerBase=offerBase&&(plan.Fsr&&!all.Fsr.Installed||plan.XeFg&&!all.Intel.Installed||
+            (plan.XeSr||plan.FsrSr)&&!all.Upscaler(plan.FsrSr).Installed);
+        return offerRuntimes=offerNr||offerLight||offerStreamline||offerDlss||offerFsrSr||offerBase;
+    }
+    // New versions come from the local index. Opening the panel never goes online.
+    private string LightUpdate=>!KeepLight&&LwBlock==""&&lwError==""&&!lwRunning&&lwResult!="等待退出"&&
+        lwStatus is {VersionUpgrade:true}&&quality.LightUpdateSeen!=lwSetup.Version?lwSetup.Version:"";
+    private string NrUpdate(FrameGeneration gen){
+        if(!gen.AdapterReady||!gen.Rtx||nrInstalling||
+            CheckNrFiles().State is not (NrInstaller.State.Update or NrInstaller.State.NativeUpgrade))return "";
+        var pack=catalog.Nr;
+        var model=NrInstaller.Select(gen.AdapterName)==NrInstaller.Variant.Fp16?pack.Fp16:pack.Native;
+        var version=pack.Bridge.Version+" / "+model.Version;
+        return quality.NrUpdateSeen==version?"":version;
+    }
+    // Returns true after moving to the library page.
+    private bool DrawOffer(){
+        if(showPrompt||ClientState.IsGPosing||fg is not {} gen)return false;
+        bool install=offerRuntimes&&StillOffered(gen);
+        string light="",nr="";
+        if(!install){
+            if(page==2)return false;
+            light=LightUpdate;
+            nr=NrUpdate(gen);
+            if(light==""&&nr=="")return false;
+        }
+        ImGui.TextColored(Mint,install?"有组件可安装或更新":light==""?"DLSS NR 有新版":nr==""?"Lightwarden 有新版":"DLSS NR 和 Lightwarden 有新版");
+        ImGui.SameLine();
+        bool view=ImGui.SmallButton("查看##offer");
+        ImGui.SameLine();
+        bool ignore=ImGui.SmallButton("忽略##offer");
+        if(install){
+            if(view){
+                showPrompt=true;
+                if(offerLight||offerNr)CheckCatalog();
+            }else if(ignore)DismissOffer();
+            return false;
+        }
+        if(ignore){
+            if(light!="")quality.LightUpdateSeen=light;
+            if(nr!="")quality.NrUpdateSeen=nr;
+            quality.Save();
+        }
+        if(!view)return false;
+        page=2;
+        expandNr=nr!="";
+        lwExpand=light!="";
+        Refresh();
+        return true;
+    }
+    private void DismissOffer(){
+        offerRuntimes=showPrompt=false;
+        quality.RuntimePromptKey=promptKey;
+        if(offerNr){quality.NrPromptSeen=true;acceptNr=false;}
+        if(offerLight)quality.LightPromptVersion=BuildVersion;
+        if(offerDlss)quality.DlssPromptSeen=true;
+        if(offerFsrSr)quality.FsrPromptSeen=true;
+        if(offerStreamline)quality.StreamlinePromptSeen=promptFamily;
+        quality.Save();
+    }
+    // Once per user, not once per plugin version.
+    internal static bool OfferLight(Configuration c,bool missing)=>missing&&c.LightPromptVersion=="";
     // Once per user. A selected but missing FSR is a required runtime instead.
     internal static bool OfferFsr(Configuration c,bool suggested,bool installed)=>
         suggested&&!installed&&!c.FsrPromptSeen&&!c.FsrUpscaling;
@@ -377,7 +448,8 @@ public sealed partial class Plugin : IDalamudPlugin
         if(!open)restartNotice=false;
     }
 
-    private bool offerRuntimes,checkedLibraries,librariesScanned,promptChecked,offerDlss,offerLight,wantLight;
+    private RuntimeManager.Plan promptPlan;
+    private bool offerRuntimes,offerBase,showPrompt,checkedLibraries,librariesScanned,promptChecked,offerDlss,offerLight,wantLight;
     private int promptFamily;
     private bool wantDlss,wantFsr,wantSr,wantXeFg,offerFsrSr,wantFsrSr,offerStreamline,wantStreamline,promptCuda;
     private const string ThirdPartyWarning="第三方兼容包 · 需 R580+ 驱动";
@@ -385,7 +457,7 @@ public sealed partial class Plugin : IDalamudPlugin
         ImGui.SetNextWindowSize(new System.Numerics.Vector2(30*Em,0),ImGuiCond.Always);
         bool open=true;
         bool draw=ImGui.Begin("SodiumXIV · 安装运行库###SodiumXIV.RuntimePrompt",ref open,
-            ImGuiWindowFlags.AlwaysAutoResize|ImGuiWindowFlags.NoCollapse|ImGuiWindowFlags.NoFocusOnAppearing);
+            ImGuiWindowFlags.AlwaysAutoResize|ImGuiWindowFlags.NoCollapse);
         try{
             if(draw){
                 ImGui.TextWrapped($"当前显卡 · {fg!.AdapterName}");
@@ -446,16 +518,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 if(ImGui.Button("稍后再说"))open=false;
             }
         }finally{ImGui.End();}
-        if(!open){
-            offerRuntimes=false;
-            quality.RuntimePromptKey=promptKey;
-            if(offerNr){quality.NrPromptSeen=true;acceptNr=false;}
-            if(offerLight)quality.LightPromptVersion=BuildVersion;
-            if(offerDlss)quality.DlssPromptSeen=true;
-            if(offerFsrSr)quality.FsrPromptSeen=true;
-            if(offerStreamline)quality.StreamlinePromptSeen=promptFamily;
-            quality.Save();
-        }
+        if(!open)DismissOffer();
     }
 
     private int selectedVersion;
@@ -466,7 +529,7 @@ public sealed partial class Plugin : IDalamudPlugin
         if(changed)ImGui.TextColored(Warn,"DLSS 已更换，需重启游戏");
         var manager=fg?.Runtimes;
         if(!busy&&!cache.Busy&&catalogCheck==null&&manager?.Fsr.Busy!=true&&manager?.FsrSr.Busy!=true&&manager?.Intel.Busy!=true&&manager?.XeSr.Busy!=true){
-            if(!checkedLibraries&&!offerRuntimes){checkedLibraries=true;CheckLibraries(false);}
+            if(!checkedLibraries&&!showPrompt){checkedLibraries=true;CheckLibraries(false);}
             if(Primary("检查全部"))CheckLibraries();
         }else ImGui.TextColored(Subtle,"正在处理运行库…");
         if(fg is {AdapterReady:true,Rtx:true}){

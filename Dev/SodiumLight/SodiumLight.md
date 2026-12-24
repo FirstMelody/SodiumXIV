@@ -12,7 +12,7 @@ SodiumLight 是 SodiumXIV 内置的可选光照组件。它采用 ReShade 6.8.0 
 
 ## 内置控制
 
-每个插件版本首次检查依赖时，未安装的用户可选择 Lightwarden。默认不勾选。也可以在「运行库与状态」中补装。安装后显示独立的 Lightwarden 标签页。输入 /sodium lw 可直接打开对应页面。原版卫月插件运行时优先由原版接管。多开时暂停内置控制。
+未安装的用户首次打开面板时可选择 Lightwarden，忽略后不再提示。默认不勾选。也可以在「运行库与状态」中补装。安装后显示独立的 Lightwarden 标签页。输入 /sodium lw 可直接打开对应页面。原版卫月插件运行时优先由原版接管。多开时暂停内置控制。
 
 Light 包配合 SodiumLight 专用宿主时，使用基于 Lightwarden 1.208.9 的中文面板。首次接入时将原版设置和 .lwpreset 文件复制到 SodiumXIV 配置目录下的 Lightwarden 子目录。原版设置不再随内置控制更新。导入时关闭原版 HDR 和超分接管，避免与 SodiumXIV 重复控制。后期独立保存到游戏目录的 SodiumLightPreset.ini。关闭总开关或对比游戏原画时暂停专用宿主的全部后期绘制，保留预设勾选和参数。游戏版本自检失败的功能会受限。部分动态提示保留英文。
 

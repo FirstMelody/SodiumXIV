@@ -12,7 +12,7 @@ https://raw.githubusercontent.com/FirstMelody/DalamudPlugins/main/pluginmaster.j
 
 - 安装前请停用 `FramePerfectCN`、`Frame Perfect` 与 `XivDlssFix`。
 - 输入 `/sodium` 打开设置（兼容旧命令 `/fpcn`）。
-- 所需运行库（AMD / Intel / Streamline / DLSS NR / Lightwarden）可在首次提示或「运行库」页按需下载。RTX 显卡也可在「运行库」页备份并更新游戏目录的 `nvngx_dlss.dll`（需重启游戏）。
+- 所需运行库（AMD / Intel / Streamline / DLSS NR / Lightwarden）可在面板提示或「运行库」页按需下载。RTX 显卡也可在「运行库」页备份并更新游戏目录的 `nvngx_dlss.dll`（需重启游戏）。
 
 ## 快速上手
 

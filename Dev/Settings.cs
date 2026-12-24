@@ -166,6 +166,7 @@ public sealed partial class Plugin
             page=selected==0?PresetPage:selected-1;
             if(page is 2 or 3)Refresh();
         }
+        if(DrawOffer())selected=page+1;
         bool nrPage=page==0&&nr;
         var size=nrPage?new Vector2(0,-Em*4.6f):page==1&&fg!=null?new Vector2(0,-Em*3.05f):Vector2.Zero;
         // Borderless children otherwise discard horizontal window padding.

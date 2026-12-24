@@ -1833,6 +1833,11 @@ $fresh.FsrUpscaling=$true
 if($offerFsr.Invoke($null,@($fresh,$true,$false))){throw 'Offered a required FSR runtime as optional'}
 $fresh.FsrUpscaling=$false;$fresh.FsrPromptSeen=$true
 if($offerFsr.Invoke($null,@($fresh,$true,$false))){throw 'Repeated a dismissed FSR prompt'}
+$offerLight=$asm.GetType('FramePerfect.Plugin',$true).GetMethod('OfferLight',$static)
+$fresh=[Activator]::CreateInstance($settings.GetType())
+if(!$offerLight.Invoke($null,@($fresh,$true)) -or $offerLight.Invoke($null,@($fresh,$false))){throw 'Wrong lighting offer'}
+$fresh.LightPromptVersion='0.17.20.0'
+if($offerLight.Invoke($null,@($fresh,$true))){throw 'Repeated a dismissed lighting offer after an update'}
 $scaleName=$asm.GetType('FramePerfect.Plugin',$true).GetMethod('FullScaleName',$static)
 $scaleNames=foreach($engineIndex in 0,1,2){$scaleName.Invoke($null,@([int]$engineIndex))}
 if(($scaleNames -join ',') -ne 'DLAA,XeSS AA,FSR AA'){throw 'Wrong full-scale label'}
