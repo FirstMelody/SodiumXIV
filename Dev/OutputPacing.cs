@@ -149,13 +149,27 @@ internal sealed class ReflexPlacement
 // Recover gradually, without multiplying the measured rate by the FG multiplier.
 internal sealed class QueuePressure
 {
-    private int overloaded, stable, spare;
+    private int overloaded, stable, spare, lingering;
     private long probeMs,retryMs;
+    // The last ceiling below a raise, and how long to wait before raising
+    // again once that raise brought the losses back.
+    private float raisedFrom;
+    // Losses that ignore the ceiling have another cause. Stop at 85% of the
+    // rate where they started instead of walking down to the 24 FPS floor.
+    private float mildFloor;
+    private long hold,backoff,calm;
     private long pausedAt;
     internal volatile bool Resuming;
     internal float Cap {get;private set;}
     internal readonly GpuReserve Gpu=new();
-    internal void Reset(){Cap=0;pausedAt=probeMs=retryMs=0;Resuming=false;spare=stable=overloaded=0;Gpu.Reset();}
+    internal void Reset(){Cap=0;pausedAt=probeMs=retryMs=0;hold=backoff=calm=0;raisedFrom=mildFloor=0;Resuming=false;spare=stable=overloaded=lingering=0;Gpu.Reset();}
+    private void Penalize(){
+        backoff=backoff==0?8000:Math.Min(60000,backoff*2);
+        hold=backoff;
+        calm=0;
+        raisedFrom=0;
+        lingering=0;
+    }
     // Keep the learned ceilings, never the consecutive pressure/relief votes.
     // A drain, change of area or long absence needs a new baseline.
     internal bool ChangeFocus(bool background,long now,bool eligible,long areaReadyAt){
@@ -170,7 +184,7 @@ internal sealed class QueuePressure
         return true;
     }
     private void Hold(){
-        spare=stable=overloaded=0;
+        spare=stable=overloaded=lingering=0;
         probeMs=0;
         Gpu.Hold();
     }
@@ -211,12 +225,32 @@ internal sealed class QueuePressure
             if(++overloaded<2&&!(resumed&&busy*4L>=completed+busy))return;
             float target=Math.Clamp(completed*980f/ms,24,360);
             Cap=Cap==0?target:Math.Min(Cap,target);
-            overloaded=0;
+            overloaded=lingering=0;
+            mildFloor=0;
+            if(raisedFrom>0)Penalize();
             return;
         }
         overloaded=0;
         if(Cap==0)return;
+        hold=Math.Max(0,hold-ms);
+        // Each loss resets FG history. A ceiling slightly too high used to lose
+        // about 6% of the frames forever: too few to tighten, too many to rise.
+        if(!guarded&&busy>=2&&busy*40L>=completed+busy){
+            spare=stable=0;
+            calm=0;
+            if(++lingering<3)return;
+            lingering=0;
+            if(mildFloor==0)mildFloor=Math.Max(24,completed*850f/ms);
+            float target=Math.Max(raisedFrom,completed*980f/ms);
+            target=Math.Max(mildFloor,Math.Min(Cap*.98f,target));
+            if(target>=Cap)return;
+            Cap=target;
+            Penalize();
+            return;
+        }
         if(busy>0){spare=stable=0;return;}
+        lingering=0;
+        if(hold==0&&(calm+=ms)>=30000){backoff=0;raisedFrom=mildFloor=0;}
         float fps=completed*1000f/ms;
         if(gpu>=96&&serviceMs*Cap>=850&&fps>=Cap*.85f){spare=stable=0;return;}
         // A drained queue at the 24 FPS floor used to take ~96 seconds to
@@ -229,11 +263,14 @@ internal sealed class QueuePressure
             spare=stable=0;
             probeMs=3000;
             float step=Math.Min(12,Cap*(gpu<=65 ? .20f : .10f));
+            raisedFrom=Cap;
             Cap=Cap+step>=360?0:Cap+step;
             return;
         }
+        if(hold>0&&fps>=Cap*.85f){stable=0;return;}
         if(++stable>=4){
             spare=stable=0;
+            raisedFrom=Cap;
             Cap=fps<Cap*.85f||Cap>=345?0:Cap*1.04f;
         }
     }

@@ -327,6 +327,66 @@ for(int i=0;i<4;i++)pressure.Observe(true,29,0,1000);
 Check(pressure.Cap>30,"recover capacity");
 pressure.Observe(false,30,14,1000);
 Check(pressure.Cap==0,"other engine");
+{
+    // #13, 22:16-22:21: DLSSG x4 stayed at a 71.3 FPS ceiling for five minutes
+    // and lost 3-6 of 70 frames every second. 68.6 FPS was clean.
+    var queue=new QueuePressure();
+    float room=69.5f;
+    int gpu=97,lossy=0,longest=0,run=0;
+    float highest=0;
+    void Step(){
+        float fps=queue.Limit(75);
+        bool full=fps>room;
+        int busy=full?Math.Max(2,(int)MathF.Round((fps-room)*2.2f)):0;
+        queue.Observe(true,(long)MathF.Round(fps)-busy,busy,1000,false,gpu,full?8.9f:1.2f,busy);
+        if(full)lossy++;
+        run=full?run+1:0;
+        longest=Math.Max(longest,run);
+        highest=Math.Max(highest,queue.Cap);
+    }
+    for(int i=0;i<600;i++)Step();
+    Console.WriteLine($"Queue closed loop: {lossy} lossy windows of 600, longest {longest}, cap {queue.Cap:F1}");
+    Check(lossy<60&&longest<=6,"ceiling stuck above capacity");
+    Check(queue.Cap>room*.9f,"ceiling far below capacity");
+    // Lighter scene: a long hold must not outlast real headroom.
+    room=160;gpu=50;
+    int opened=0;
+    while(opened<20&&queue.Limit(75)<75){Step();opened++;}
+    Check(opened<20,"queue ceiling stuck after the scene got lighter");
+    // Heavier scene: follow it down without a severe window.
+    queue.Reset();
+    for(int i=0;i<2;i++)queue.Observe(true,60,14,1000);
+    float before=queue.Cap;
+    for(int i=0;i<3;i++)queue.Observe(true,54,4,1000,false,99,9,4);
+    Check(queue.Cap<before&&queue.Cap>50,"mild sustained losses tighten");
+    before=queue.Cap;
+    for(int i=0;i<20;i++){
+        queue.Observe(true,52,1,1000,false,99,9,1);
+        queue.Observe(true,52,0,1000,false,99,9,0);
+    }
+    Check(queue.Cap>=before,"isolated losses never tighten");
+    // Losses with another cause do not react to the ceiling.
+    queue.Reset();
+    for(int i=0;i<2;i++)queue.Observe(true,60,14,1000);
+    for(int i=0;i<300;i++)queue.Observe(true,(long)MathF.Round(queue.Cap)-3,3,1000,false,99,9,3);
+    Check(queue.Cap is >45 and <59,"unrelated losses cannot walk the ceiling down");
+    for(int i=0;i<200&&queue.Cap<65;i++)queue.Observe(true,(long)MathF.Round(queue.Cap),0,1000,false,70,1,0);
+    Check(queue.Cap>=65,"recover after unrelated losses stop");
+    queue.Reset();
+    for(int i=0;i<2;i++)queue.Observe(true,26,14,1000);
+    for(int i=0;i<50;i++)queue.Observe(true,22,2,1000,false,99,9,2);
+    Check(queue.Cap>=24,"ceiling floor");
+    // Passthrough losses are not evidence of output capacity.
+    queue.Reset();
+    for(int i=0;i<2;i++)queue.Observe(true,60,14,1000);
+    before=queue.Cap;
+    for(int i=0;i<10;i++)queue.Observe(true,56,4,1000,true,99,9,4);
+    Check(queue.Cap==before,"UI fallback does not tighten");
+    // Without an existing ceiling mild losses stay with the GPU reserve.
+    queue.Reset();
+    for(int i=0;i<10;i++)queue.Observe(true,66,4,1000,false,99,9,4);
+    Check(queue.Cap==0,"mild losses never start a ceiling");
+}
 // Reproduce the 1533x806 CUDA XeFG x2 run without queue rejects.
 var reserve=pressure.Gpu;
 reserve.Observe(true,32,1012,99,34.48f);
