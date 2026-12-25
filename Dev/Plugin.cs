@@ -162,6 +162,7 @@ public sealed partial class Plugin : IDalamudPlugin
 
     private void PollLibraries()
     {
+        ShowControllerNotice();
         if(scan is {IsCompleted:true} done){
             scan=null;
             if(done.IsCompletedSuccessfully){

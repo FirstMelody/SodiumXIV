@@ -1,5 +1,6 @@
 ﻿using System.IO.MemoryMappedFiles;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.ImGuiNotification;
 
 namespace FramePerfect;
 
@@ -11,6 +12,7 @@ public sealed partial class Plugin
     private volatile bool lwRunning,lwLoaded;
     private bool controllerChecked;
     private volatile string controllerUpdate="";
+    private volatile bool controllerNotice;
     private LightwardenSetup.Host? lwConfirm;
     private bool lwExpand;
     private volatile LightwardenSetup.Management? lwManagement;
@@ -57,6 +59,16 @@ public sealed partial class Plugin
         catch(Exception ex){lwStatus=null;lwError=ex.Message;}
     }
 
+    // Updating or reloading the plugin does not replace a loaded add-on.
+    private void ShowControllerNotice(){
+        if(!controllerNotice)return;
+        controllerNotice=false;
+        Notifications.AddNotification(new Notification{
+            Title="SodiumXIV",Content="光照控制组件待更新。完全退出并重新打开游戏后，新的 ReShade 深度校正才会生效。",
+            Type=NotificationType.Warning,InitialDuration=TimeSpan.FromSeconds(15)
+        });
+    }
+
     private void ScheduleControllerUpdate(){
         if(controllerChecked||lwRunning||shuttingDown!=0||lwResult=="等待退出"||
            lwStatus is not {CanUpdateController:true}||KeepLight||LwBlock!=""||lwAction!=null||lwConfirm!=null)return;
@@ -66,8 +78,9 @@ public sealed partial class Plugin
         _=Task.Run(()=>{
             try{
                 if(setup.StageController(QueueReShadeSetup)){
-                    controllerUpdate="控制组件将在退出游戏后自动更新";
+                    controllerUpdate="控制组件待更新 · 请退出并重新打开游戏";
                     Write(controllerUpdate);
+                    controllerNotice=true;
                 }
             }catch(Exception e){
                 controllerUpdate="控制组件自动更新失败";
@@ -191,7 +204,7 @@ public sealed partial class Plugin
         if(m.Drift!="")ImGui.TextColored(Warn,m.Drift);
         if(lwRunning)return;
         if(lwResult=="等待退出"){ImGui.TextColored(Warn,"等待退出 · 请重启游戏");return;}
-        if(controllerUpdate!="")ImGui.TextDisabled(controllerUpdate);
+        if(controllerUpdate!="")ImGui.TextColored(Warn,controllerUpdate);
         if(!KeepLight&&status is {Invalid.Length:>0} st)
             ImGui.TextColored(Warn,st.Invalid=="ReShade.fxh"?"ReShade.fxh 与默认不同":
                 "校验不符 · "+Path.GetFileName(st.Invalid));

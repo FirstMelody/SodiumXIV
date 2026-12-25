@@ -39,7 +39,7 @@ internal sealed class ReShadeDepth : IDisposable
 
     internal string Status=>view.ReadInt32(408) switch{
         1=>"已对齐",2=>"保留手动缩放或偏移",3=>"深度来源或尺寸不匹配",4=>"创建裁剪纹理失败",
-        5=>"无活动深度滤镜",_=>"等待缩放画面"
+        5=>"无活动深度滤镜",6=>"ReShade 未提供场景深度",_=>"等待缩放画面"
     };
 
     internal void Publish(nint window,nint source,uint w,uint h,uint outputW,uint outputH)

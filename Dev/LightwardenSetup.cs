@@ -54,8 +54,11 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
     const string ReleaseControl1728="B32AD247470E6A99B81EBEECF57E244C3A116ADB10F87A7F15ECAA36FED9E40E";
     const string DevControl1728="8624AF83671325FBDA9983C3CFB5DB53AEC11C4DA202E2C2406C6081D7A22855";
     const string ManualDepthControl="4615BD60D19FD3FDBC54344E2A908B900C53AA4C5EA97AA56051C01825B1EEC4";
+    const string ReleaseControl1730="4E0AB1BCE2CFD905CD1EEA8AD9209F881BFD6B8DEFEA4FF56E7792981BD78DCE";
+    const string DevControl1730="FFFEE737F7F426EF8A38C5F7003FA21FE11D7365AA86D0E402310A3B9D9B3976";
     static bool PreviousControl(string hash)=>hash is LegacyControl or GroupsControl or ReleaseControl167 or DevControl167
-        or ReleaseControl1728 or DevControl1728 or ManualDepthControl;
+        or ReleaseControl1728 or DevControl1728 or ManualDepthControl
+        or ReleaseControl1730 or DevControl1730;
     static readonly bool Bundled=typeof(LightwardenSetup).Assembly.GetManifestResourceInfo("SodiumLight.zip")!=null;
     static readonly string Payload=Bundled?"SodiumLight.zip":"SodiumLight.Controls.zip";
     internal bool BuiltIn {get;}=useControls&&typeof(LightwardenSetup).Assembly.GetManifestResourceInfo(Payload)!=null;

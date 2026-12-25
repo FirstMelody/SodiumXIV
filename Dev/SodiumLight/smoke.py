@@ -14,10 +14,26 @@ header = fixtures / 'ReShade.fxh'
 if sha256(header.read_bytes()).hexdigest() != '6dabfbbaf968c3871905d2ea17f96572ff7b1cec01310b5d0e5252b66b30174f':
     raise ValueError('Bad fixture: ReShade.fxh')
 
-if sys.argv[1:] == ['depth']:
-    for case, extra in [('direct', ''), ('manual', ',RESHADE_DEPTH_INPUT_X_SCALE=1.03'), ('effect', ''),
-                        ('offset', ',RESHADE_DEPTH_INPUT_X_PIXEL_OFFSET=3'),
-                        ('backup', '\n[DEPTH]\nDepthCopyBeforeClears=1')]:
+if sys.argv[1:2] == ['depth']:
+    # Packs pick their own name for the DEPTH texture.
+    custom = '''texture %s : DEPTH;
+sampler Input { Texture = %s; };
+void VS(uint id:SV_VertexID,out float4 p:SV_Position,out float2 uv:TEXCOORD) {
+    uv = float2(id == 2 ? 2 : 0, id == 1 ? 2 : 0);
+    p = float4(uv * float2(2,-2) + float2(-1,1),0,1);
+}
+float4 Probe(float4 p:SV_Position,float2 uv:TEXCOORD):SV_Target {
+    float d = tex2Dlod(Input, float4(uv,0,0)).x;
+    return float4((d/(1000-d*999)).xxx,1);
+}
+technique DepthProbe { pass { VertexShader=VS; PixelShader=Probe; } }
+'''
+    cases = [('direct', ''), ('immerse', ''), ('flair', ''), ('manual', ',RESHADE_DEPTH_INPUT_X_SCALE=1.03'), ('effect', ''),
+             ('offset', ',RESHADE_DEPTH_INPUT_X_PIXEL_OFFSET=3'),
+             ('backup', '\n[DEPTH]\nDepthCopyBeforeClears=1'), ('backup-immerse', '\n[DEPTH]\nDepthCopyBeforeClears=1')]
+    if os.environ.get('LW_IMMERSE'):
+        cases.append(('mxao', ''))
+    for case, extra in [c for c in cases if not sys.argv[2:] or c[0] in sys.argv[2:]]:
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
             stage = Path(tmp)
             for name in ['DepthTest.exe', 'SodiumLightControl.addon64']:
@@ -39,7 +55,22 @@ float4 Probe(float4 p:SV_Position,float2 uv:TEXCOORD):SV_Target {
 }
 technique DepthProbe { pass { VertexShader=PostProcessVS; PixelShader=Probe; } }
 ''')
-            subprocess.run([stage / 'DepthTest.exe', case], cwd=stage, timeout=60, check=True)
+            if case in ('immerse', 'backup-immerse', 'flair'):
+                name = 'TexDepthBuffer' if case == 'flair' else 'DepthInputTex'
+                (shaders / 'DepthProbe.fx').write_text(custom % (name, name))
+            if case == 'mxao':
+                pack = Path(os.environ['LW_IMMERSE'])
+                (shaders / 'DepthProbe.fx').unlink()
+                shutil.copytree(pack / 'Shaders' / 'MartysMods', shaders / 'MartysMods')
+                shutil.copyfile(pack / 'Shaders' / 'MartysMods_MXAO.fx', shaders / 'MartysMods_MXAO.fx')
+                shutil.copytree(pack / 'Textures', stage / 'Textures')
+                (stage / 'Test.ini').write_text('Techniques=MartysMods_MXAO@MartysMods_MXAO.fx\n')
+                config = stage / 'ReShade.ini'
+                config.write_text(config.read_text().replace('PresetPath=', 'TextureSearchPaths=.\\Textures\nPresetPath='))
+            code = subprocess.run([stage / 'DepthTest.exe', case], cwd=stage, timeout=60).returncode
+            if code:
+                print((stage / 'ReShade.log').read_text(encoding='utf-8', errors='replace')[-1500:])
+                raise RuntimeError(f'{case} failed with {code}')
     sys.exit(0)
 
 catalog = json.loads((Path(__file__).resolve().parents[2] / 'runtimes.json').read_text(encoding='utf-8'))
