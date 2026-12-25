@@ -554,7 +554,8 @@ internal sealed unsafe partial class FrameGeneration
     internal volatile string LayerStatus="";
     [ThreadStatic] private static FrameGeneration? staging;
     private readonly TailGuard tail=new();
-    private bool tailSeen;
+    private bool tailSeen,tailDrawn;
+    private long tailBegan,tailPrevious;
     private int tailLogs;
     internal string TailReport=>tail.Report;
 
@@ -649,7 +650,9 @@ internal sealed unsafe partial class FrameGeneration
                 beginLayers(engine,sessionSource,PlainFrames?1:SeparateHud?2:0)==0)return false;
             Interlocked.Increment(ref layerScopes);
             staging=this;
-            tailSeen=false;
+            tailSeen=tailDrawn=false;
+            tailPrevious=tailBegan;
+            tailBegan=System.Diagnostics.Stopwatch.GetTimestamp();
             return true;
         }catch(Exception ex){ComboFail(ex.Message);return false;}
         finally{Monitor.Exit(gate);}
@@ -657,6 +660,9 @@ internal sealed unsafe partial class FrameGeneration
     internal void EndOutputLayers(){
         try{
             int status=stageLayers(1);
+            if(status>0)tail.Observe(tailSeen,tailDrawn,
+                tailPrevious==0?0:System.Diagnostics.Stopwatch.GetElapsedTime(tailPrevious,tailBegan).TotalMilliseconds,
+                System.Diagnostics.Stopwatch.GetElapsedTime(tailBegan).TotalMilliseconds);
             bool hold=status>0&&tail.Hold(tailSeen,Environment.TickCount64);
             if(hold)stageLayers(3);
             else if(status>0&&tail.Ended>0&&tailLogs<20){
@@ -888,6 +894,7 @@ internal sealed unsafe partial class FrameGeneration
         hudRouter=default;
         hudWindow.Reset();
         tail.Reset();
+        tailBegan=0;
     }
     private void Retire(nint old){
         retirementStarted=Environment.TickCount64;
@@ -1307,6 +1314,7 @@ internal sealed unsafe partial class FrameGeneration
         }
     }
     private void QueueCombined(){
+        tailDrawn=true;
         if(Paused||(!Combined&&!SessionFlip)||session==0||disposed)return;
         try{
             if(FrameTraceVisible)DrawFrameTrace();

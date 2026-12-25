@@ -556,8 +556,10 @@ struct Engine {
                        GetModuleHandleW(L"REST.addon64")||GetModuleHandleW(L"REST.addon");
             // ReShade's IID_UnwrappedObject (com_utils.hpp). Its draw events
             // expose the real D3D11 context even when the game owns a proxy.
-            if(FAILED(immediate->QueryInterface(unwrapped,reinterpret_cast<void**>(gameContext.GetAddressOf()))))
+            if(FAILED(immediate->QueryInterface(unwrapped,reinterpret_cast<void**>(gameContext.GetAddressOf())))){
                 gameContext=immediate;
+                contextTag=layers::tagContext(immediate.Get());
+            }
         }
         STEP(5002,a->CreateDeferredContext(0,&deferred));
         ComPtr<IDXGIDevice> dxDevice;STEP(5003,a.As(&dxDevice));
@@ -901,6 +903,16 @@ struct Engine {
     void* runtime{};
     void* commands{};
     ComPtr<ID3D11DeviceContext> gameContext;
+    UINT64 contextTag{};
+    // AuroraShade is based on ReShade 6.3.3. Comparing its proxy with the real
+    // context rejected every HUD draw (#13). Learn the real one from its tag.
+    bool isGameContext(ID3D11DeviceContext* context){
+        if(context==gameContext.Get())return true;
+        if(!context||!contextTag||layers::contextId(context)!=contextTag)return false;
+        gameContext=context;
+        contextTag=0;
+        return true;
+    }
     bool overlayReplay{},restLoaded{};
     void* restCommands{}; // identity only, scoped to this pre-HUD capture
     DWORD renderThread{};
@@ -2143,12 +2155,12 @@ static bool onDraw(void* cmd,int indexed,UINT count,UINT instances,UINT first,IN
     // reshade::api::api_object::get_native() is the first virtual function.
     auto native=(*reinterpret_cast<UINT64(***)(void*)>(cmd))[0](cmd);
     auto c=reinterpret_cast<ID3D11DeviceContext*>(native);
-    if(resume&&(!c||c!=fxEngine->gameContext.Get()||layers::current.source)){
+    if(resume&&(!fxEngine->isGameContext(c)||layers::current.source)){
         fxEngine->clearRest();
         return false;
     }
     if(!c)return false;
-    if(waiting&&count&&instances&&c==fxEngine->gameContext.Get()){
+    if(waiting&&count&&instances&&fxEngine->isGameContext(c)){
         replaying=true;
         fxEngine->hidden.repeat(c,[&]{
             if(indexed)c->DrawIndexedInstanced(count,instances,first,offset,firstInst);
@@ -2159,7 +2171,7 @@ static bool onDraw(void* cmd,int indexed,UINT count,UINT instances,UINT first,IN
     if(!fxEngine->commands&&!resume){
         // No effect callback since startup. Never replay an unverified draw
         // from another device, the output swap chain or a deferred context.
-        if(!fxEngine->overlayReplay||!fxEngine->uiOpen||c!=fxEngine->gameContext.Get())return false;
+        if(!fxEngine->overlayReplay||!fxEngine->uiOpen||!fxEngine->isGameContext(c))return false;
         fxEngine->commands=cmd;
     }
     replaying=true;

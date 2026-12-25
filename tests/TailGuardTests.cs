@@ -28,6 +28,15 @@ internal static class TailGuardTests
         g.Reset();
         Check(!g.Hold(false,now+=10),"a new output has no previous frame");
 
+        var d=new TailGuard();
+        Check(d.Report.EndsWith("放行 0"),"no detail without missing markers");
+        d.Observe(true,true,12,1);
+        d.Observe(false,false,2.2,.5);  // right after the previous frame
+        d.Observe(false,true,12,1.5);
+        d.Observe(true,true,2.2,1);     // the next frame follows at once
+        d.Observe(true,true,2.2,1);
+        Check(d.Report.EndsWith("卫月未绘制 1 · 已绘制但标记丢失 1 · 紧跟上一帧 1 · 下一帧紧跟 1 · Present 平均 1.00 ms"),d.Report);
+
         var h=new HideWatch();
         Check(h.Observe(null,now)==null&&h.Short==0,"visible");
         Check(!h.Active&&h.Observe("cut",now+=10)==null&&h.Active&&h.Observe("",now+=10)==null,"hidden");

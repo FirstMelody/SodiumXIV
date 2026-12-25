@@ -206,7 +206,12 @@ namespace renodxTest {
 template<class Check> static int run(Engine& e,IDXGISwapChain* sc,ID3D11DeviceContext* ctx,ID3D11RenderTargetView* view,
         ID3D11Texture2D* z,ID3D11Texture2D* v,UINT w,UINT h,ID3D11Texture2D* read,Check&& check,bool offscreen,bool filter=false){
     ComPtr<ID3D11DeviceContext> native;ComPtr<ID3D11Device> device;
-    if(FAILED(ctx->QueryInterface(unwrapped,reinterpret_cast<void**>(native.GetAddressOf()))))return 80;
+    if(FAILED(ctx->QueryInterface(unwrapped,reinterpret_cast<void**>(native.GetAddressOf())))){
+        // ReShade 6.5 or older, as used by AuroraShade.
+        if(!filter)return 80;
+        native=ctx;
+        puts("This ReShade cannot unwrap its context");
+    }
     if(!layers::connect(sc))return 81;
     UINT error{};
     ctx->GetDevice(&device);

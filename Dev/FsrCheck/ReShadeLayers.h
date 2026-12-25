@@ -16,6 +16,19 @@ inline UINT64 bufferId(ID3D11Texture2D* image,bool create=false){
     id=next.fetch_add(1,std::memory_order_relaxed);
     return SUCCEEDED(image->SetPrivateData(bufferTag,sizeof(id),&id))?id:0;
 }
+// ReShade 6.5 and older cannot unwrap its device context. Private data set through
+// the proxy is stored on the real context, which is the one draw events expose.
+inline constexpr GUID contextGuid={0x1d0c7f52,0x6a4b,0x4f0e,{0x9b,0x53,0x27,0xe1,0x84,0xc6,0x3d,0x70}};
+inline UINT64 contextId(ID3D11DeviceContext* context){
+    UINT64 id=0;
+    UINT size=sizeof(id);
+    return SUCCEEDED(context->GetPrivateData(contextGuid,&size,&id))&&size==sizeof(id)?id:0;
+}
+inline UINT64 tagContext(ID3D11DeviceContext* context){
+    static std::atomic<UINT64> next{1};
+    const UINT64 id=next.fetch_add(1,std::memory_order_relaxed);
+    return SUCCEEDED(context->SetPrivateData(contextGuid,sizeof(id),&id))?id:0;
+}
 struct Frame {
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IDXGISwapChain> source;

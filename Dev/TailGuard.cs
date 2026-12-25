@@ -13,6 +13,24 @@ internal sealed class TailGuard
     internal int Held {get;private set;}
     internal int Longest {get;private set;}
     internal int Released {get;private set;}
+    // Where the marker got lost: Dalamud never drew, or drew without reaching it.
+    private int undrawn,shortBefore,shortAfter;
+    private double presentMs;
+    private bool afterMissing;
+    internal const double ShortMs=4;
+    internal void Observe(bool seen,bool drawn,double gapMs,double originalMs){
+        bool close=gapMs is >0 and <ShortMs;
+        if(afterMissing&&close)shortAfter++;
+        afterMissing=!seen;
+        if(seen)return;
+        if(!drawn)undrawn++;
+        if(close)shortBefore++;
+        presentMs+=originalMs;
+        observed++;
+    }
+    private int observed;
+    internal string Detail=>observed==0?"":
+        $" · 卫月未绘制 {undrawn} · 已绘制但标记丢失 {observed-undrawn} · 紧跟上一帧 {shortBefore} · 下一帧紧跟 {shortAfter} · Present 平均 {presentMs/observed:F2} ms";
     // The run of missing markers that ended with this frame, otherwise zero.
     internal int Ended {get;private set;}
 
@@ -33,7 +51,7 @@ internal sealed class TailGuard
     }
     // A new output has nothing on screen to keep.
     internal void Reset(){expected=false;run=0;}
-    internal string Report=>$"卫月画面标记 · 缺失 {Missing} 帧 · 保留上一帧 {Held} · 最长连续 {Longest} · 放行 {Released}";
+    internal string Report=>$"卫月画面标记 · 缺失 {Missing} 帧 · 保留上一帧 {Held} · 最长连续 {Longest} · 放行 {Released}{Detail}";
 }
 
 // Cutscene and hidden-UI flags also remove the windows. A hide shorter than
