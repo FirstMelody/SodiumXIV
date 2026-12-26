@@ -133,7 +133,12 @@ internal sealed class ReflexPlacement
 {
     private long retryAt;
     private int misses;
-    internal bool TryEarly(long now)=>now>=retryAt;
+    internal bool TryEarly(long now,bool workerOnly=false)
+    {
+        if(!workerOnly)return now>=retryAt;
+        Reset();
+        return false;
+    }
     internal void Reset(){retryAt=0;misses=0;}
     internal void Report(bool success,long now)
     {
@@ -149,7 +154,8 @@ internal sealed class ReflexPlacement
 // Recover gradually, without multiplying the measured rate by the FG multiplier.
 internal sealed class QueuePressure
 {
-    private int overloaded, stable, spare, lingering;
+    private int overloaded, stable, spare;
+    private uint lossWindows;
     private long probeMs,retryMs;
     // The last ceiling below a raise, and how long to wait before raising
     // again once that raise brought the losses back.
@@ -162,13 +168,16 @@ internal sealed class QueuePressure
     internal volatile bool Resuming;
     internal float Cap {get;private set;}
     internal readonly GpuReserve Gpu=new();
-    internal void Reset(){Cap=0;pausedAt=probeMs=retryMs=0;hold=backoff=calm=0;raisedFrom=mildFloor=0;Resuming=false;spare=stable=overloaded=lingering=0;Gpu.Reset();}
+    internal void Reset(){
+        Cap=0;pausedAt=probeMs=retryMs=0;hold=backoff=calm=0;raisedFrom=mildFloor=0;
+        Resuming=false;spare=stable=overloaded=0;lossWindows=0;Gpu.Reset();
+    }
     private void Penalize(){
         backoff=backoff==0?8000:Math.Min(60000,backoff*2);
         hold=backoff;
         calm=0;
         raisedFrom=0;
-        lingering=0;
+        lossWindows=0;
     }
     // Keep the learned ceilings, never the consecutive pressure/relief votes.
     // A drain, change of area or long absence needs a new baseline.
@@ -184,7 +193,8 @@ internal sealed class QueuePressure
         return true;
     }
     private void Hold(){
-        spare=stable=overloaded=lingering=0;
+        spare=stable=overloaded=0;
+        lossWindows=0;
         probeMs=0;
         Gpu.Hold();
     }
@@ -213,35 +223,45 @@ internal sealed class QueuePressure
         if(guarded){
             Gpu.Hold();
             spare=stable=0;
+            lossWindows=0;
             if(busy<3){overloaded=0;return;}
         }
         // At very low throughput hold the existing pacing floor while the
         // recovery policy checks for a sustained stall. Never cap to 6 FPS.
         if(completed<12 && busy<3){Reset();return;}
-        if(busy>=3 && busy*10L>=completed+busy){
+        bool severe=busy>=3 && busy*10L>=completed+busy;
+        if(severe){
             spare=stable=0;
             // Half the inputs can already be lost during the first second
             // back. Only fast-track a severe shortfall on that first window.
-            if(++overloaded<2&&!(resumed&&busy*4L>=completed+busy))return;
-            float target=Math.Clamp(completed*980f/ms,24,360);
-            Cap=Cap==0?target:Math.Min(Cap,target);
-            overloaded=lingering=0;
-            mildFloor=0;
-            if(raisedFrom>0)Penalize();
-            return;
-        }
-        overloaded=0;
+            if(++overloaded>=2||resumed&&busy*4L>=completed+busy){
+                float target=Math.Clamp(completed*980f/ms,24,360);
+                Cap=Cap==0?target:Math.Min(Cap,target);
+                overloaded=0;
+                lossWindows=0;
+                mildFloor=0;
+                if(raisedFrom>0)Penalize();
+                return;
+            }
+        }else overloaded=0;
         if(Cap==0)return;
         hold=Math.Max(0,hold-ms);
-        // Each loss resets FG history. A ceiling slightly too high used to lose
-        // about 6% of the frames forever: too few to tighten, too many to rise.
-        if(!guarded&&busy>=2&&busy*40L>=completed+busy){
+        // #16: a short throttle can leave a clean second between bursts.
+        // Three lossy windows in six warrant a step down, but that throttled
+        // completion rate is not a new estimate of sustained capacity.
+        bool loss=!guarded&&busy>=2&&busy*40L>=completed+busy;
+        lossWindows=((lossWindows<<1)|(loss?1u:0u))&63;
+        if(loss){
             spare=stable=0;
             calm=0;
-            if(++lingering<3)return;
-            lingering=0;
-            if(mildFloor==0)mildFloor=Math.Max(24,completed*850f/ms);
-            float target=Math.Max(raisedFrom,completed*980f/ms);
+            if(BitOperations.PopCount(lossWindows)<3)return;
+            bool continuous=(lossWindows&7)==7&&!severe;
+            // Give an intermittent drop time to take effect. Three successive
+            // deficits still use the sustained-loss path without this delay.
+            if(!continuous&&hold>0)return;
+            lossWindows=0;
+            if(mildFloor==0)mildFloor=Math.Max(24,continuous?completed*850f/ms:Cap*.85f);
+            float target=Math.Max(raisedFrom,continuous?completed*980f/ms:Cap*.96f);
             target=Math.Max(mildFloor,Math.Min(Cap*.98f,target));
             if(target>=Cap)return;
             Cap=target;
@@ -249,7 +269,6 @@ internal sealed class QueuePressure
             return;
         }
         if(busy>0){spare=stable=0;return;}
-        lingering=0;
         if(hold==0&&(calm+=ms)>=30000){backoff=0;raisedFrom=mildFloor=0;}
         float fps=completed*1000f/ms;
         if(gpu>=96&&serviceMs*Cap>=850&&fps>=Cap*.85f){spare=stable=0;return;}
@@ -261,6 +280,7 @@ internal sealed class QueuePressure
         spare=room?spare+1:0;
         if(spare>=2){
             spare=stable=0;
+            lossWindows=0;
             probeMs=3000;
             float step=Math.Min(12,Cap*(gpu<=65 ? .20f : .10f));
             raisedFrom=Cap;
@@ -270,6 +290,7 @@ internal sealed class QueuePressure
         if(hold>0&&fps>=Cap*.85f){stable=0;return;}
         if(++stable>=4){
             spare=stable=0;
+            lossWindows=0;
             raisedFrom=Cap;
             Cap=fps<Cap*.85f||Cap>=345?0:Cap*1.04f;
         }
@@ -355,9 +376,10 @@ internal sealed class FrameBudget
     internal bool SourceStarved=>slowSource>=2;
     private long start,until,probeAt,resumedAt,nextScale;
     private volatile float burst;
+    internal float MinBurstCap {get;private set;}
     internal volatile int Level;
     internal volatile bool Bypass;
-    private bool sampling;
+    private bool sampling,previousBurst;
     private bool nrLimited;
     internal bool ScaleRequested {get;private set;}
 
@@ -382,9 +404,9 @@ internal sealed class FrameBudget
     internal void Hold(){
         hot=cool=attempts=rejected=slowSource=criticalSource=0;
         start=0;
-        sampling=false;
+        sampling=previousBurst=false;
         ScaleRequested=false;
-        burst=0;
+        burst=MinBurstCap=0;
     }
     internal void Reset(){
         Hold();
@@ -393,11 +415,12 @@ internal sealed class FrameBudget
         Level=backoff=0;
         probeAt=resumedAt=0;
     }
-    internal void Record(long now,bool busy){
+    internal void Record(long now,bool busy,float queueCap=0){
         if(!sampling)return;
         long elapsed=now-start;
         if(start==0||elapsed>400){
             attempts=rejected=0;
+            previousBurst=false;
             start=now;
             return;
         }
@@ -406,10 +429,18 @@ internal sealed class FrameBudget
         if(elapsed<200)return;
         // A single late frame is already handled by the bridge's history reset.
         // Two or more real rejections can warrant brief producer backpressure.
-        if(rejected>=2&&rejected*6>=attempts&&attempts-rejected>=4){
-            burst=Math.Max(24,900f*(attempts-rejected)/elapsed);
-            Volatile.Write(ref until,now+600);
+        bool congested=rejected>=2&&rejected*6>=attempts&&attempts-rejected>=4;
+        if(congested){
+            // The first 200 ms of a transient stall used to turn an established
+            // 81 FPS ceiling into 27 FPS for 600 ms. Give the queue one sample
+            // to drain before using the full reduction for sustained pressure.
+            bool first=queueCap>0&&!previousBurst;
+            float target=Math.Max(24,900f*(attempts-rejected)/elapsed);
+            burst=first?Math.Max(queueCap*.9f,target):target;
+            if(MinBurstCap==0||burst<MinBurstCap)MinBurstCap=burst;
+            Volatile.Write(ref until,now+(first?250:600));
         }
+        previousBurst=congested;
         start=now;
         attempts=rejected=0;
     }
@@ -422,6 +453,7 @@ internal sealed class FrameBudget
     internal void Observe(long now,long ms,bool eligible,long inputs,long real,long outputs,
         int busy,int missed,int gpu,double reuseMs,bool canBypass=true,bool adaptiveAboveFloor=false,
         double? producerWaitMs=null){
+        MinBurstCap=0;
         if(Bypass)return;
         if(!eligible||ms is <800 or >1600||inputs<=0||real<=0||outputs<=real){
             Hold();

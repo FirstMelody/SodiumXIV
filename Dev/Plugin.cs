@@ -403,6 +403,11 @@ public sealed partial class Plugin : IDalamudPlugin
             if(state.ColorReport is {Length:>0} color)Detail(color);
         }
         if(fg is {} gen){
+            bool workerOnly=gen.ReflexWorkerOnly;
+            if((gen.WantsStreamline&&!gen.ExternalPacing||workerOnly)&&Switch("Reflex 固定到输出线程（仅本次）",ref workerOnly)){
+                gen.ReflexWorkerOnly=workerOnly;
+                log.Info(workerOnly?"Reflex 测试 · 固定输出线程":"Reflex 测试 · 恢复自动调度");
+            }
             bool keep=gen.PendingSettings?.Flip??quality.PreferFlip;
             if(Switch("常驻 Flip",ref keep)){
                 outputDraft=null;

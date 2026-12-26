@@ -97,6 +97,42 @@ static void Check(bool ok,string reason)
     Console.WriteLine("PASS XeSS spatial presets, dynamic bounds, CAS, restore, ownership and scene dimensions");
 }
 {
+    // #16: selection succeeds, but optimal, min and max are all 2560x1440.
+    var scale=new LockedDlssScale();
+    (uint W,uint H) full=(2560,1440),manual=(1918,1079),other=(3840,2160);
+    foreach(var (mode,ngx) in new (byte,int)[]{(3,2),(4,1),(5,0),(6,3)}){
+        scale.Reset();
+        void Full()=>scale.Observe(mode,ngx,full,full,full,full);
+        Full();
+        Check(!scale.Request(mode,full),"ignore transient full size");
+        Full();
+        Check(!scale.Request(mode,other)&&!scale.Request(0,full)&&scale.Request(mode,full),"require matching locked mode and output");
+        Check(!scale.UsesRatio(mode,full)&&!scale.Activate(mode,other),"wait for matching retired output");
+        Check(scale.Activate(mode,full)&&scale.UsesRatio(mode,full),"use the locked percentage");
+        Check(!scale.UsesRatio(0,full)&&!scale.UsesRatio(100,full)&&!scale.UsesRatio(mode,other),"ignore unlocked, custom and resized frames");
+        scale.Observe(mode,ngx,full,manual,full,full);
+        Check(scale.UsesRatio(mode,full),"keep the working percentage after selection changes");
+        Full();Full();
+        Check(!scale.Request(mode,full)&&!scale.Activate(mode,full),"no rebuild loop if the percentage is ineffective");
+    }
+    scale.Reset();
+    foreach(var (mode,ngx) in new (byte,int)[]{(0,2),(1,5),(2,4),(3,5),(100,2)}){
+        for(int i=0;i<3;i++)scale.Observe(mode,ngx,full,full,full,full);
+        Check(!scale.Request(mode,full),"exclude game mode, DLAA, mismatches and custom");
+    }
+    for(int i=0;i<3;i++)scale.Observe(3,2,full,full,manual,full);
+    Check(!scale.Request(3,full),"keep a valid dynamic range");
+    for(int i=0;i<3;i++)scale.Observe(3,2,full,full,full,full);
+    Check(scale.Request(3,full),"confirmed stuck selection");
+    scale.Observe(3,2,full,manual,full,full);
+    Check(!scale.Activate(3,full),"cancel stale correction while waiting for retirement");
+    for(int i=0;i<2;i++)scale.Observe(3,2,full,full,full,full);
+    Check(!scale.Activate(3,full)&&!scale.Request(3,full),"do not revive a cancelled correction or loop");
+    scale.Reset();
+    Check(!scale.UsesRatio(3,full)&&!scale.Activate(3,full),"new settings forget the correction");
+    Console.WriteLine("PASS #16 locked DLSS preset, confirmed full range, retirement and one-shot recovery");
+}
+{
     // The player's 59.816% custom scale resolves to GraphicsConfig 4 (Balanced).
     // The original selection precedes our state observation by 322/108 ms.
     var policy=new PoseDlss();
@@ -472,6 +508,14 @@ placement.Report(false,354);
 Check(placement.TryEarly(355),"intermittent misses do not disable early Reflex");
 placement.Reset();
 Check(placement.TryEarly(200),"resume");
+for(int i=0;i<3;i++)placement.Report(false,400);
+Check(!placement.TryEarly(401,true)&&!placement.TryEarly(700,true),"worker override ignores retry deadline");
+Check(placement.TryEarly(701),"automatic Reflex resumes after worker override");
+placement.Report(false,702);
+placement.Report(false,703);
+Check(!placement.TryEarly(704,true),"worker override blocks frame start");
+placement.Report(false,705);
+Check(placement.TryEarly(706),"worker override clears previous miss streak");
 Console.WriteLine("PASS queue pressure, recovery and Reflex hysteresis");
 
 var offscreen=new SceneTarget();

@@ -134,7 +134,7 @@ public sealed partial class Plugin
         var report=new StringBuilder()
             .AppendLine($"SodiumXIV {BuildVersion} · {DateTimeOffset.Now:O}")
             .AppendLine($"{Environment.OSVersion} · {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} · Dalamud {typeof(Dalamud.Plugin.IDalamudPluginInterface).Assembly.GetName().Version}")
-            .AppendLine($"本进程加载过 {LoadedVersions} · Streamline 宿主待重启更新 {fg?.HostOutdated} · DLSS 比例被覆盖 {dlss?.ScaleForced} · 输出降级 {(fg?.FallbackNote is {Length:>0} note?note:"无")}")
+            .AppendLine($"本进程加载过 {LoadedVersions} · Streamline 宿主待重启更新 {fg?.HostOutdated} · DLSS 缩放档位返回全分辨率 {dlss?.ScaleForced} · 输出降级 {(fg?.FallbackNote is {Length:>0} note?note:"无")}")
             .AppendLine($"DLSS Hook {dlss?.HooksOk} · Present Hook {pacing?.HookOk} · {pacing?.WaitStatus}")
             .AppendLine($"ReShade 深度自动校正 · {dlss?.Depth?.Status??"未连接外部控制组件"} {controllerUpdate}".TrimEnd())
             .AppendLine($"原始帧样本 {n} · 平均 {mean:F2} ms · P95 {p95:F2} ms · P99 {p99:F2} ms")

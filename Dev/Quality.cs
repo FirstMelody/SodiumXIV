@@ -237,7 +237,7 @@ public sealed partial class Plugin
                 mode=6;
             }
             if(mode!=0){
-                if(dlss.ScaleForced&&!QualityEdited)ImGui.TextColored(Warn,"比例未生效，请检查 NVIDIA App 覆盖");
+                if(dlss.ScaleForced&&!QualityEdited)ImGui.TextColored(Warn,"档位仍返回 100%，可手动调整比例");
                 Row("动态分辨率");
                 Switch("锁定比例",ref fixedScale);
             }

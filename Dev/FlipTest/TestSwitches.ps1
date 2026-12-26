@@ -1322,6 +1322,31 @@ foreach($case in @(@(3,2,$full,$true),@(5,0,$full,$true),@(3,5,$full,$false),@(1
     if($forced.Invoke($null,@([byte]$case[0],[int]$case[1],$case[2],$full)) -ne $case[3]){throw "Wrong driver ratio override $case"}
 }
 'PASS: #5 #16 forced DLSS ratio, game-selected DLAA and scaled modes'
+$scaleConfig=[Activator]::CreateInstance($asm.GetType('FramePerfect.Configuration',$true))
+$controllerType=$asm.GetType('FramePerfect.DlssController',$true)
+$scaleProbe=[Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject($controllerType)
+$controllerType.GetField('config',$flags).SetValue($scaleProbe,$scaleConfig)
+$lockedMode=$controllerType.GetProperty('LockedMode',$flags)
+$ratioFor=$asm.GetType('FramePerfect.PresetScale',$true).GetMethod('RatioFor',$static)
+$scaleConfig.Enabled=$scaleConfig.LockResolution=$true
+$scaleConfig.ForceXeSS=$scaleConfig.FsrUpscaling=$false
+foreach($case in @(@(3,(2/3)),@(4,0.58),@(5,0.5),@(6,(1/3)))){
+    $scaleConfig.Mode=$case[0]
+    if($lockedMode.GetValue($scaleProbe) -ne $case[0] -or
+        [Math]::Abs($ratioFor.Invoke($null,@($scaleConfig.Mode))-$case[1]) -gt 0.00001){throw "Wrong locked ratio $case"}
+}
+foreach($value in 0,1,100){
+    $scaleConfig.Mode=$value
+    if($lockedMode.GetValue($scaleProbe) -ne 0){throw "Unexpected ratio correction for mode $value"}
+}
+$scaleConfig.Mode=3
+foreach($prop in 'Enabled','LockResolution','ForceXeSS','FsrUpscaling'){
+    $before=$scaleConfig.$prop
+    $scaleConfig.$prop=!$before
+    if($lockedMode.GetValue($scaleProbe) -ne 0){throw "Unexpected ratio correction with $prop changed"}
+    $scaleConfig.$prop=$before
+}
+'PASS: #16 locked preset percentages, DLAA, dynamic resolution and other upscalers'
 $pluginType=$asm.GetType('FramePerfect.Plugin',$true)
 $addVersion=$pluginType.GetMethod('AddVersion',$static)
 if($addVersion.Invoke($null,@($null,'0.17.24')) -ne '0.17.24' -or $addVersion.Invoke($null,@('0.17.24','0.17.24')) -ne '0.17.24' -or

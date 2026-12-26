@@ -189,8 +189,14 @@ internal sealed unsafe partial class FrameGeneration
     internal int Relief=>Combined&&InWorld?frameBudget.Level:0;
     internal bool RequestScaleStep {get;private set;}
     internal bool ExternalPacing;
+    internal volatile bool ReflexWorkerOnly;
     internal PresentHistory? SourceTiming;
-    private int latencyCalls,earlyCount,frameCount;
+    private int latencyCalls,earlyCount,frameCount,workerOnlyCount;
+    private long maxReflexStartTicks;
+    private void ResetReflexSample(){
+        earlyCount=frameCount=workerOnlyCount=0;
+        maxReflexStartTicks=0;
+    }
     // A missed spatial pass blocks generation only if no verified game
     // input was available. Plain Flip does not depend on the upscaler.
     internal bool MissingXeScene=>UseXe&&!Rtx&&currentChannel==1&&seenSpatial&&xeCode==3;
@@ -216,14 +222,19 @@ internal sealed unsafe partial class FrameGeneration
             uint us=0;
             long start=System.Diagnostics.Stopwatch.GetTimestamp();
             bool nv=WantsStreamline && reflexReleased;
-            if(!nv)earlyCount=frameCount=0;
-            bool attempt=nv && !ExternalPacing && latencyPolicy.TryEarly(Environment.TickCount64);
+            bool workerOnly=ReflexWorkerOnly;
+            bool attempt=nv && !ExternalPacing && latencyPolicy.TryEarly(Environment.TickCount64,workerOnly);
             bool active=attempt || ((WantsXeLL||request)&&reflexReleased);
             int result=latencyStart(engine,active?1:0,request?1:0,&us);
-            if(nv){frameCount++;if(result==3)earlyCount++;}
+            long ticks=System.Diagnostics.Stopwatch.GetTimestamp()-start;
+            if(nv){
+                frameCount++;
+                if(workerOnly)workerOnlyCount++;
+                if(result==3)earlyCount++;
+                if(attempt)maxReflexStartTicks=Math.Max(maxReflexStartTicks,ticks);
+            }else ResetReflexSample();
             if(attempt)latencyPolicy.Report(result==3,Environment.TickCount64);
             else if(!nv)latencyPolicy.Reset();
-            long ticks=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(result!=LatencyResult){
                 LatencyResult=result;
                 LatencyStats="";latencyCalls=0;latencyTicks=0;nextLatencyStats=0;
@@ -491,6 +502,7 @@ internal sealed unsafe partial class FrameGeneration
     private int gateSkips,busySkips;
     private bool captureBusy;
     private void ResetScheduleStats(){
+        ResetReflexSample();
         multiplierRecovery.Hold();
         if(DlssActive&&engine!=0&&nvPresentMix!=null)nvPresentMix(engine);
         ScheduleStats="";
@@ -1179,8 +1191,12 @@ internal sealed unsafe partial class FrameGeneration
                 int busy=busySkips;
                 int offered=submittedInputs+missed;
                 float service=UpdateScheduleStats(missed,locked,out double? presentMs,out double workerMs,out double? producerWaitMs,out ulong nvAttempts);
-                if(frameCount!=0)ScheduleStats+=$" · Reflex 帧首 {earlyCount}/{frameCount}";
-                earlyCount=frameCount=0;
+                if(frameCount!=0){
+                    ScheduleStats+=$" · Reflex 帧首 {earlyCount}/{frameCount}";
+                    if(maxReflexStartTicks>0)ScheduleStats+=$" · 帧首调用最长 {1000.0*maxReflexStartTicks/System.Diagnostics.Stopwatch.Frequency:F2} ms";
+                    if(workerOnlyCount>0)ScheduleStats+=$" · 固定输出线程 {workerOnlyCount}/{frameCount}";
+                }
+                ResetReflexSample();
                 bool protect=balanceFsrQueue&&lastDisplay!=0&&InWorld&&!Paused&&submissions>completed;
                 bool adaptive=(DlssActive&&requestedMultiplier==0)||(IntelActive&&xeMfgSession&&requestedXe==0);
                 var sample=(protect||adaptive)?GpuMonitor?.Read(AdapterLuid):null;
@@ -1248,6 +1264,7 @@ internal sealed unsafe partial class FrameGeneration
                 ScheduleStats+=$" · 输入重置 {inputResets} · 渲染 {renderW}×{renderH} · MV {sourceMx:F2}/{sourceMy:F2} → {usedMx:F2}/{usedMy:F2}";
                 inputResets=0;
                 if(pressure.Cap>0)ScheduleStats+=$" · 队列限速 {pressure.Cap:F1}";
+                if(frameBudget.MinBurstCap>0)ScheduleStats+=$" · 短时保护最低上限 {frameBudget.MinBurstCap:F1} FPS";
                 if(Relief>0)ScheduleStats+=$" · 过载保护 {Relief}";
                 if(trialRequested || DlssActive || missed>0)log($"联合输出 · {ComboStatus} · 阶段 {info[3]} · {SrName} 累计 {XeFrames} · {ScheduleStats.Replace('\n',' ')} · 原帧完成 {completed}/{offered}");
                 if(CheckEmptyGeneration(eligible,guarded,now-combinedSample,completed,nvAttempts,info[1]-lastGenerated))return;
@@ -1367,7 +1384,7 @@ internal sealed unsafe partial class FrameGeneration
             }
             if((rc>0||rc==0&&captureBusy)&&balanceFsrQueue&&!PlainFrames){
                 long now=Environment.TickCount64;
-                if(now>=Volatile.Read(ref AreaReadyAt))frameBudget.Record(now,rc==0);
+                if(now>=Volatile.Read(ref AreaReadyAt))frameBudget.Record(now,rc==0,pressure.Cap);
                 else frameBudget.Hold();
             }
             captureBusy=false;

@@ -251,9 +251,15 @@ internal sealed unsafe class DlssController : IDisposable
 
     // ------------------------------------------------------------------ hooks
 
-    // #5, #16: NGX accepts a scaled mode but answers with the display size when
-    // the driver or NVIDIA App overrides the ratio. The game choosing DLAA by
-    // itself also renders full size, but reports DLAA as the NGX mode.
+    // Full size alone does not identify a driver override. Game-selected
+    // DLAA also renders full size, but reports a different NGX mode.
+    private readonly LockedDlssScale lockedScale=new();
+    private byte LockedMode{
+        get{
+            var mode=(byte)config.Mode;
+            return config.Enabled&&config.LockResolution&&!config.SkipsDlss&&mode is >=3 and <=6?mode:(byte)0;
+        }
+    }
     internal volatile bool ScaleForced;
     internal static bool ForcedFullSize(byte mode,int ngx,(uint W,uint H) render,(uint W,uint H) display)=>
         mode is >=3 and <=6&&ngx==PoseDlss.Ngx(mode)&&render.W!=0&&render.H!=0&&render==display;
@@ -298,17 +304,19 @@ internal sealed unsafe class DlssController : IDisposable
                 this.originalModeByte ??= cfg[CfgDlssMode];
                 requestedMode=this.EffectiveModeCode();
                 cfg[CfgDlssMode] = requestedMode;
+                // Use an already confirmed ratio in GPose only when the game
+                // will query that same mode. Leave the lobby's DLAA alone.
+                swappedDynamic=dynamicBefore==0&&PoseDlss.NeedsMode(dynamicBefore,requestedMode,Plugin.ClientState.IsGPosing);
                 var custom = this.config.Mode == DlssMode.Custom;
-                *(byte*)(dlss + DlssUseRezoScale) = (byte)(custom ? 1 : 0);
-                if (custom)
+                bool useRatio=!custom&&displaySize!=null&&(dynamicBefore==1||swappedDynamic)&&requestedMode==LockedMode&&
+                    lockedScale.UsesRatio(requestedMode,(displaySize[0],displaySize[1]));
+                *(byte*)(dlss + DlssUseRezoScale) = (byte)(custom||useRatio ? 1 : 0);
+                if (custom||useRatio)
                 {
                     savedScale = *(float*)(cfg + CfgRezoScale);
-                    *(float*)(cfg + CfgRezoScale) = this.CustomScale;
+                    *(float*)(cfg + CfgRezoScale) = custom?CustomScale:PresetScale.RatioFor((DlssMode)requestedMode);
                     swappedScale = true;
                 }
-                // Resolve the live GPose flag before the framework tick. A failed
-                // state query must still let the game's selection run.
-                swappedDynamic=dynamicBefore==0&&PoseDlss.NeedsMode(dynamicBefore,requestedMode,Plugin.ClientState.IsGPosing);
             }
         }
         catch (Exception e)
@@ -339,6 +347,9 @@ internal sealed unsafe class DlssController : IDisposable
             rebuild?.Selected(result!=0,dlss,w,h,display[0],display[1],ngx);
             ScaleForced=active&&result!=0&&config.Mode!=DlssMode.Custom&&
                 ForcedFullSize(requestedMode,ngx,(w,h),(display[0],display[1]));
+            lockedScale.Observe(ScaleForced&&dynamicBefore==1&&displaySize!=null?LockedMode:(byte)0,ngx,
+                (display[0],display[1]),(w,h),(*(uint*)(dlss+DlssMin),*(uint*)(dlss+DlssMin+4)),
+                (*(uint*)(dlss+DlssMax),*(uint*)(dlss+DlssMax+4)));
             poseDlss.Selected(dynamicBefore,requestedMode,ngx,active&&result!=0&&w!=0&&h!=0,
                 Environment.TickCount64,(display[0],display[1]),w==display[0]&&h==display[1]);
             // The game asks every other frame. Format only when something changed.
@@ -620,6 +631,11 @@ internal sealed unsafe class DlssController : IDisposable
         bool needsSelection=HooksOk&&cfg!=null&&cfg[CfgUpscaleType]==2;
         bool leftDlss=cfg!=null&&cfg[CfgUpscaleType]!=2;
         if(leftDlss)verifyApplyAt=null;
+        if(ScaleForced&&needsSelection&&targetRefreshVerified&&cfg[CfgDynActive]==1&&!gpose&&LockedMode!=0&&
+           output is {InWorld:true,Paused:false,Rebuild:null}&&Environment.TickCount64>=Volatile.Read(ref output.AreaReadyAt)&&
+           ready!=null&&ready->RequestResolutionChange==0&&FrameGeneration.GameForeground()&&
+           lockedScale.Request(LockedMode,(ready->Width,ready->Height)))
+            ApplyNow("DLSS 档位返回全分辨率，按锁定比例刷新");
         if (pendingApply && Environment.TickCount64-lastApplyRequest>1000)
         {
             // Retire on the window thread without blocking its message pump. Both
@@ -694,6 +710,9 @@ internal sealed unsafe class DlssController : IDisposable
         pendingApply=false;
         if(needsSelection||cfg[CfgUpscaleType]==2){
             bool notified=RefreshTargets((nint)cfg,(nint)rtm,targetRefreshVerified);
+            if(notified&&needsSelection&&cfg[CfgDynActive]==1&&
+               lockedScale.Activate(LockedMode,(*(uint*)(device+DevWidth),*(uint*)(device+DevHeight))))
+                log.Info($"DLSS 锁定比例 · {config.Mode} · 改用 {PresetScale.RatioFor(config.Mode):P1}");
             log.Info($"DLSS 局部刷新 · {reason} · {(notified?"已通知渲染目标管理器":"等待游戏自行刷新")}");
         }else if(cfg[CfgUpscaleType]==1){
             device[DevRequestResolutionChange] = 1;
@@ -753,6 +772,8 @@ internal sealed unsafe class DlssController : IDisposable
         this.LogConfig("changed");
         if (!rebuild)
             return;
+        lockedScale.Reset();
+        ScaleForced=false;
         this.lastSelect = null;
         this.lastRange = null;
         selectFailed = false;

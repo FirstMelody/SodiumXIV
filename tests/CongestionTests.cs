@@ -119,6 +119,60 @@ internal static class CongestionTests
         if(budget.Bypass||budget.Level!=2)throw new Exception("official proxy must not pause and reuse");
         Console.WriteLine("PASS: GPU budget, queue bursts, GPose deficit, guarded windows and probe backoff");
     }
+    private static void CheckIssue16(){
+        // #16, DLSSG x2. The report contains one-second counters. These
+        // synthetic 203 ms windows reproduce its 48.77 and 26.60 FPS caps.
+        const float cap=81.34f;
+        var budget=new FrameBudget();
+        long t=10000;
+        void Begin(){
+            budget.Observe(t,1000,true,81,81,162,0,0,91,8.1);
+            budget.Record(t,false,cap);
+        }
+        void Burst(int accepted,int busy){
+            int total=accepted+busy;
+            for(int i=1;i<=total;i++)budget.Record(t+203*i/total,i>accepted,cap);
+            t+=203;
+        }
+        Begin();
+        Burst(11,6);
+        if(budget.Limit(t,cap) is <73 or >74||budget.Limit(t,60)!=60||budget.Limit(t+251,cap)!=cap||
+           budget.MinBurstCap!=budget.Limit(t,cap))
+            throw new Exception("one burst collapsed the learned ceiling");
+        Burst(10,5);
+        if(budget.Limit(t,cap) is <44 or >45||budget.Limit(t+599,cap)>=cap||budget.Limit(t+600,cap)!=cap)
+            throw new Exception("sustained pressure lost full protection");
+        budget.Hold();
+        if(budget.MinBurstCap!=0)throw new Exception("stale short-limit report");
+        Begin();
+        Burst(6,9);
+        if(budget.Limit(t,cap)<73)throw new Exception("stale pressure after pause");
+        Burst(15,0);
+        Burst(10,6);
+        if(budget.Limit(t,cap)<73)throw new Exception("clean sample must separate bursts");
+
+        // Recorded completions / queue rejects, 20:27:25–30. At the
+        // first change stop using the trace as a prediction of throughput.
+        var q=new QueuePressure();
+        for(int i=0;i<2;i++)q.Observe(true,83,11,1000);
+        float initial=q.Cap;
+        foreach(var (real,busy) in new[]{(53,7),(70,6),(68,0),(81,1)})
+            q.Observe(true,real,busy,1000);
+        if(q.Cap!=initial)throw new Exception("isolated pressure votes");
+        q.Observe(true,78,3,1000);
+        if(q.Cap>=initial||q.Cap<initial*.95f)throw new Exception("intermittent pressure requires a small step");
+        float reduced=q.Cap;
+        for(int i=0;i<6;i++)q.Observe(true,70,i%2==0?6:0,1000);
+        if(q.Cap!=reduced)throw new Exception("intermittent pressure compounded too quickly");
+        for(int i=0;i<60;i++)q.Observe(true,70,i%2==0?6:0,1000);
+        if(q.Cap<initial*.85f)throw new Exception("intermittent pressure bypassed floor");
+        q.Reset();
+        for(int i=0;i<2;i++)q.Observe(true,83,11,1000);
+        for(int i=0;i<24;i++)q.Observe(true,78,i%3==2?0:3,1000,i%3==2);
+        if(q.Cap!=initial)throw new Exception("UI fallback retained pressure votes");
+        Console.WriteLine("PASS #16 short backpressure, sustained load, intermittent rejects and pause");
+    }
+
     private static void CheckCudaRetirement(){
         var policy=new OutputCongestion();
         long now=90000;
@@ -156,6 +210,7 @@ internal static class CongestionTests
     internal static void Run(){
         CheckCudaRetirement();
         CheckFrameBudget();
+        CheckIssue16();
         ReplayFsr();
         CheckOriginalThroughput();
         CheckFocusAndUi();

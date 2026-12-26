@@ -90,6 +90,10 @@ internal readonly record struct PresetScale(DlssMode Mode,int XeMode,float Ratio
     internal static readonly PresetScale Half=new(DlssMode.Performance,5,.5f);
     internal static readonly PresetScale Fast=new(DlssMode.Custom,6,1/2.3f);
     internal static readonly PresetScale Ultra=new(DlssMode.UltraPerformance,7,1f/3);
+    internal static float RatioFor(DlssMode mode)=>mode switch{
+        DlssMode.Dlaa=>Native.Ratio,DlssMode.Quality=>Quality.Ratio,DlssMode.Balanced=>Balanced.Ratio,
+        DlssMode.Performance=>Half.Ratio,DlssMode.UltraPerformance=>Ultra.Ratio,_=>0
+    };
 }
 
 // Null leaves the corresponding module untouched, including on older profiles.
@@ -133,10 +137,7 @@ public sealed record GraphicsPreset
         Output=OutputSettings.Panel(c,mode)
     };
     internal XeScale Spatial=>XeScale.From(XeMode,XePercent,XeLocked,XeSharpness);
-    internal float RenderRatio(bool rtx)=>!rtx?Spatial.Ratio:Mode switch{
-        DlssMode.Dlaa=>1,DlssMode.Quality=>PresetScale.Quality.Ratio,DlssMode.Balanced=>PresetScale.Balanced.Ratio,
-        DlssMode.Performance=>.5f,DlssMode.UltraPerformance=>PresetScale.Ultra.Ratio,DlssMode.Custom=>Percent/100,_=>0
-    };
+    internal float RenderRatio(bool rtx)=>!rtx?Spatial.Ratio:Mode==DlssMode.Custom?Percent/100:PresetScale.RatioFor(Mode);
 
     internal GraphicsPreset BuiltIn(int index,PresetDevice device){
         var scale=device.Scale(index);
