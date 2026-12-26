@@ -40,13 +40,13 @@ public sealed partial class Plugin
             uint dlss=v.ReadUInt32(740),hdr=v.ReadUInt32(756),fsr=v.ReadUInt32(764);
             Thread.MemoryBarrier();
             if(seq!=v.ReadUInt32(640))return "";
-            if((dlss&1)!=0||(fsr&(1u<<16))!=0)return "检测到 Lightwarden 超分接管。请选游戏默认并重启，避免重复调整超分。";
-            if((hdr&2)!=0)return "Lightwarden 正在使用 10 位输出。可在补帧页核对输入色彩空间。";
+            if((dlss&1)!=0||(fsr&(1u<<16))!=0)return "Lightwarden 已接管超分，请选「游戏默认」并重启游戏";
+            if((hdr&2)!=0)return "Lightwarden 使用 10 位输出，可在补帧页核对";
         }catch(IOException){}catch(UnauthorizedAccessException){}catch(ArgumentException){}
         return "";
     }
     private long lwNext;
-    private string LwReport()=>$"Lightwarden · 内置总开关 {LightEnabled} · 面板 {fullPanel!=null} · 兼容控制 {lightLink!=null} · {lwStatus} · 渲染组件 {(lwStatus?.LocalVersion is {Length:>0} local?local:"版本未知")} · 支持 {lwSetup.Version} · {lightMessage} · 卫月端 {lwVersion??"未检测到"} · {LwBlock} {lwStatus?.Invalid} {lwStatus?.AddonHint} {lwStatus?.Warning} {lwError} {lwLive} {lwConflict} {lwResult} · ReShade 帧中特效底图刷新 {fg?.MidframeCopies??0} {lightBudget}";
+    private string LwReport()=>$"Lightwarden · 内置总开关 {LightEnabled} · 面板 {fullPanel!=null} · 兼容控制 {lightLink!=null} · {lwStatus} · 渲染组件 {(lwStatus?.LocalVersion is {Length:>0} local?local:"版本未知")} · 支持 {lwSetup.Version} · {lightMessage} {lightDetails} · 卫月端 {lwVersion??"未检测到"} · {LwBlock} {lwStatus?.Invalid} {lwStatus?.AddonHint} {lwStatus?.Warning} {lwError} {lwLive} {lwConflict} {lwResult} · ReShade 帧中特效底图刷新 {fg?.MidframeCopies??0} {lightBudget}";
 
     private void ScanLightwarden(){
         try{
@@ -64,7 +64,7 @@ public sealed partial class Plugin
         if(!controllerNotice)return;
         controllerNotice=false;
         Notifications.AddNotification(new Notification{
-            Title="SodiumXIV",Content="光照控制组件待更新。完全退出并重新打开游戏后，新的 ReShade 深度校正才会生效。",
+            Title="SodiumXIV",Content=controllerUpdate,
             Type=NotificationType.Warning,InitialDuration=TimeSpan.FromSeconds(15)
         });
     }
@@ -78,7 +78,7 @@ public sealed partial class Plugin
         _=Task.Run(()=>{
             try{
                 if(setup.StageController(QueueReShadeSetup)){
-                    controllerUpdate="控制组件待更新 · 请退出并重新打开游戏";
+                    controllerUpdate="光照控制组件待更新，请重启游戏";
                     Write(controllerUpdate);
                     controllerNotice=true;
                 }
@@ -123,7 +123,7 @@ public sealed partial class Plugin
                 4=>"尚未找到游戏窗口的特效宿主",
                 5 or 6=>"UI 绘制目标或上下文不匹配",
                 7=>"特效在补帧输出链运行，请检查重复加载的特效宿主",
-                8=>"伽马或滤色器阻止 UI 前特效，请将游戏伽马设为 50 并关闭滤色器",
+                8=>"请将游戏伽马设为 50 并关闭滤色器",
                 _=>"尚未检测到 UI 前特效，请在 /lightwarden 中开启"
             };
         }catch(Exception){return "已加载，状态暂不可用";}
@@ -383,7 +383,7 @@ public sealed partial class Plugin
         if(ImGui.Button("打开配置备份")){
             try{
                 if(Directory.Exists(lwSetup.Backups))System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(lwSetup.Backups){UseShellExecute=true});
-                else lwProgress="还没有需要备份的配置。";
+                else lwProgress="暂无可备份的配置";
             }catch(Exception ex){lwProgress=ex.Message;}
         }
     }

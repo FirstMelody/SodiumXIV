@@ -108,11 +108,6 @@ public sealed partial class Plugin
             else fg.LimitOriginalFrame(quality);
             if(Interlocked.Exchange(ref checkCapturePlugins,0)!=0){
                 var plugins=pi.InstalledPlugins;
-                bool chill=plugins.Any(p=>p.IsLoaded && p.InternalName.Equals("ChillFrame",StringComparison.OrdinalIgnoreCase));
-                if(chill!=fg.ExternalPacing){
-                    fg.ExternalPacing=chill;
-                    Write(chill?"ChillFrame 已加载，Streamline 固定在输出线程等待":"ChillFrame 已卸载，恢复帧首调度");
-                }
                 var acrylic=plugins.FirstOrDefault(p=>p.IsLoaded && p.InternalName.Equals("AcrylicXIV",StringComparison.OrdinalIgnoreCase));
                 fg.AcrylicLoaded=acrylic!=null;
                 if(acrylic!=null||acrylicNameplates!=null)
@@ -237,7 +232,7 @@ public sealed partial class Plugin
                 mode=6;
             }
             if(mode!=0){
-                if(dlss.ScaleForced&&!QualityEdited)ImGui.TextColored(Warn,"档位仍返回 100%，可手动调整比例");
+                if(dlss.ScaleForced&&!QualityEdited)ImGui.TextColored(Warn,"当前档位未缩放，可手动调整比例");
                 Row("动态分辨率");
                 Switch("锁定比例",ref fixedScale);
             }

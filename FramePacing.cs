@@ -30,7 +30,7 @@ internal sealed partial class FramePacing : IDisposable
 
     private volatile bool reflexLive;
     private ReflexMode? applied, attempted;
-    private long nextProbe, nextReport, simFrameId, lastPresentTicks;
+    private long nextProbe, nextReport, simFrameId;
     private ulong lastPresentFrameId;
     private int mainThreadId, presentThreadId, sleepErrors;
     private readonly List<Reflex.FrameReport> reports = new(64);
@@ -232,6 +232,11 @@ internal sealed partial class FramePacing : IDisposable
     private void PresentCore(nint swapChain)
     {
         var t0 = Stopwatch.GetTimestamp();
+        var input=Generation;
+        var tracing=input is {Combined:true,Paused:false,PlainFrames:false};
+        long gc=tracing?GC.GetTotalPauseDuration().Ticks:0;
+        long wait=tracing?input!.Limiter.TotalWaited:0;
+        int lookups=tracing?ViewportLookup.TotalHits:0;
         var r = this.reflexLive ? this.reflex : null;
         ulong fid = 0;
         if (r != null)
@@ -273,9 +278,10 @@ internal sealed partial class FramePacing : IDisposable
             r.Marker(fid, Reflex.PresentEnd);
 
 
-        presentThreadId=Environment.CurrentManagedThreadId;
-        long previous=Interlocked.Exchange(ref lastPresentTicks,t0);
-        if(previous!=0)History.Add((t0-previous)*(1000f/Stopwatch.Frequency));
+        int thread=Environment.CurrentManagedThreadId;
+        presentThreadId=thread;
+        if(History.Record(new(t0,originalStart,t1,tracing?thread:0,gc,wait,lookups)) is {} line)
+            log.Enqueue(line);
     }
 
     public void Dispose()

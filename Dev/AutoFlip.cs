@@ -142,7 +142,7 @@ internal sealed unsafe partial class FrameGeneration
             if(!BeginFlipCheck(false)){
                 flipBlocked=autoFlipDone=true;
                 LastRequest=OutputMode.Flip;
-                FlipNote("自动开启已暂停，请检查上次启动或配置目录权限，在详细诊断中重试 Flip。");
+                FlipNote("自动 Flip 已暂停，可在详细诊断中重试");
                 return;
             }
             bool generate=TakeAutoRequest(waitForXe,XeActive,true);

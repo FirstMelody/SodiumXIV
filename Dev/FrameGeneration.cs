@@ -122,6 +122,15 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
         if(NativeLibrary.TryGetExport(module,"standaloneOpen",out var open))standaloneOpen=(delegate* unmanaged<nint*,nint*,void*,char*,int>)open;
         release=(delegate* unmanaged<nint,void>)NativeLibrary.GetExport(module,"release");
     }
+    private uint ErrorDetail=>engine!=0&&detail!=null?detail(engine):0;
+    private string FrameError(string stage,int code){
+        if(ColorError(code) is {Length:>0} reason){
+            LogColorError(code);
+            return reason;
+        }
+        log($"{stage} · {NativeError.Describe(code)} · 0x{ErrorDetail:X8}");
+        return stage+"失败，请导出诊断包";
+    }
     private void Fail(string text){if(session!=0){ComboFail(text);return;} Enabled=false;Rate="";Note("已停用 · "+text);}
     private void Stop()
     {
@@ -164,7 +173,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
                     fixed(nint* handle=&standalone)rc=standaloneOpenColor(handle,p,z,path,device->SwapChain->DXGISwapChain,&color,encoding);
                     RecordColor(color,rc,encoding);
                     if(rc==0)rc=1;
-                    else if(rc<0){Fail(ColorError(rc) is {Length:>0} reason?$"{reason} · {ColorReport}":$"原窗口初始化失败 0x{rc:X8}");return;}
+                    else if(rc<0){Fail(FrameError("原窗口初始化",rc));return;}
                 }else if(first&&standaloneOpen!=null){
                     fixed(nint* handle=&standalone)rc=standaloneOpen(handle,p,z,path);
                     if(rc==0)rc=1;
@@ -212,11 +221,10 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(!first&&!Combined)captureTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(rc==-3122)Interlocked.Exchange(ref budgetFault,1);
             else if(DlssActive&&(rc is -3104 or -3105 or -3118 or -3123))Fail(RecordSupportFailure(rc));
-            else if(rc<0&&ColorError(rc) is {Length:>0} issue){
-                if(session!=0&&rc!=OutputSizeMismatch)flipBlocked=true;
-                Fail($"{issue} · {ColorReport} · 0x{detail(engine):X8}");
+            else if(rc<0){
+                if(session!=0&&rc!=OutputSizeMismatch&&ColorError(rc).Length!=0)flipBlocked=true;
+                Fail(FrameError("接收画面",rc));
             }
-            else if(rc<0)Fail($"输入 {rc} / 0x{detail(engine):X8}");
             else if(first)Note("后台初始化中");
             else if(!Combined&&rc==0&&total==0&&Status=="后台初始化中")Note($"已取得深度和运动矢量 · {w}×{h}");
         }catch(Exception e){Fail(e.Message);}
@@ -265,7 +273,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             presentTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(!Enabled)return; // UI can disable FG inside the extra DXGI Present.
             if(rc==-3123){Fail("FSR FG 兼容模式提交超时，已恢复游戏原始帧");return;}
-            if(rc<0){Fail(ColorError(rc) is {Length:>0} reason?reason:$"呈现 {rc} / 0x{detail(engine):X8}");return;}
+            if(rc<0){Fail(FrameError("画面输出",rc));return;}
             if(rc==0 && ++misses>=5){Limiter.ResetSample();Rate="";Status="暂停 · 等待前台超分输入";sample=0;return;}
             if(rc!=0)misses=0;
             if(rc!=0&&SeparateHud)hudRouter.Complete(hudProbe,gotHud);

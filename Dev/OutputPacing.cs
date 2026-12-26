@@ -127,29 +127,6 @@ internal struct CameraContinuity
     }
 }
 
-// A missed early token still falls back on the output worker for that frame.
-// After repeated misses, stay there instead of oscillating on every other frame.
-internal sealed class ReflexPlacement
-{
-    private long retryAt;
-    private int misses;
-    internal bool TryEarly(long now,bool workerOnly=false)
-    {
-        if(!workerOnly)return now>=retryAt;
-        Reset();
-        return false;
-    }
-    internal void Reset(){retryAt=0;misses=0;}
-    internal void Report(bool success,long now)
-    {
-        if(success){Reset();return;}
-        if(++misses>=3){
-            retryAt=now+250;
-            misses=0;
-        }
-    }
-}
-
 // Constrain unified output when the output queue repeatedly rejects input.
 // Recover gradually, without multiplying the measured rate by the FG multiplier.
 internal sealed class QueuePressure

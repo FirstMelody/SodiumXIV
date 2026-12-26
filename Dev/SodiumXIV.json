@@ -1,7 +1,7 @@
 {
   "Author": "FirstMelody",
   "Name": "SodiumXIV",
-  "Punchline": "DLSS 与 XeSS 超分、FSR FG、XeFG、DLSS FG 与 CUDA XeFG 插帧、无边框 Flip。",
+  "Punchline": "DLSS、XeSS、FSR 超分，多引擎补帧、无边框 Flip 与 Lightwarden 光照。",
   "Description": "输入 /sodium 设置超分、补帧与无边框 Flip。支持前后台独立限帧、服务器信息栏帧率与 GPU 占用、性能浮窗及 DLSS 更新与恢复。第三方运行库需单独下载。",
   "ApplicableVersion": "any",
   "LoadRequiredState": 0,

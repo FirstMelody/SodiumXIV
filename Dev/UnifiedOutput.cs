@@ -42,7 +42,7 @@ internal sealed unsafe partial class FrameGeneration
         33=>"缺少必要的 API 挂钩",
         34=>"功能组件加载失败",
         36=>"功能依赖缺失",
-        _=>$"Streamline 返回 0x{code:X}"
+        _=>"请导出诊断包"
     };
 
     private static string SupportMessage(int rc,uint code,bool cuda){
@@ -53,9 +53,9 @@ internal sealed unsafe partial class FrameGeneration
     }
 
     private string RecordSupportFailure(int rc){
-        uint code=detail(engine);
-        DlssError=SupportMessage(rc,code,DlssXefg);
-        return $"{DlssError}（{rc} / 0x{code:X8}）";
+        uint code=ErrorDetail;
+        log($"Streamline 支持检查 · {rc} · 0x{code:X8}");
+        return DlssError=SupportMessage(rc,code,DlssXefg);
     }
 
     private bool RecoverXeLL(long now){
@@ -105,8 +105,8 @@ internal sealed unsafe partial class FrameGeneration
                     CancelMemoryResume();
                     ForgetStreamline();
                     DlssError=data[1]==0x27&&data[0] is 2 or 4
-                        ?"显存不足，Streamline 未能安全释放，请重启游戏"
-                        :$"Streamline 释放失败（阶段 {data[0]}，0x{data[1]:X}），已取消重新启用，请重启游戏";
+                        ?"显存不足，请重启游戏"
+                        :"Streamline 释放失败，请重启游戏";
                     ComboNote(DlssError);
                 }
                 log($"Streamline 释放 · 阶段 {data[0]}/5 · 结果 0x{data[1]:X} · {elapsed} ms");
@@ -138,7 +138,8 @@ internal sealed unsafe partial class FrameGeneration
                 nvTiming(0,data);
                 if(data[1]==0x27&&data[0] is 2 or 4&&!WaitingForVram){
                     WaitingForVram=true;
-                    ComboNote($"显存不足，正在重试释放 Streamline（阶段 {data[0]}）");
+                    log($"Streamline 显存不足 · 释放阶段 {data[0]}");
+                    ComboNote("显存不足，正在重试释放");
                 }
             }
             if(WaitingForVram&&elapsed<255000)return true;
@@ -147,7 +148,7 @@ internal sealed unsafe partial class FrameGeneration
                 pendingTrial=false;
                 retirementWarned=true;
                 FinishFlipCheck(true);
-                DlssError="Streamline 旧线程未退出，已取消恢复并保留游戏原生输出，请重启游戏";
+                DlssError="Streamline 响应超时，请重启游戏";
                 ComboNote(DlssError);
                 return true;
             }
@@ -158,7 +159,7 @@ internal sealed unsafe partial class FrameGeneration
                     nvTiming(0,data);
                     log($"Streamline 释放等待 · 阶段 {data[0]}/5 · 结果 0x{data[1]:X}");
                 }
-                ComboNote("正在等待 Streamline 释放，保留最新的切换请求");
+                ComboNote("正在等待 Streamline 退出");
             }
             return true;
         }
@@ -169,8 +170,9 @@ internal sealed unsafe partial class FrameGeneration
             pendingMode=null;
             if(!retirementWarned){
                 retirementWarned=true;
-                FlipStatus=Status="旧输出尚未释放，已取消切换并保留游戏原生输出";
-                ComboNote(FlipStatus+$" · 等待结果 {result}");
+                FlipStatus=Status="旧输出未释放，已取消切换";
+                log($"输出退出等待 · 结果 {result}");
+                ComboNote(FlipStatus);
             }
         }
         return true;
@@ -182,29 +184,21 @@ internal sealed unsafe partial class FrameGeneration
     internal int LatencyResult {get;private set;}
     internal string LatencyStats {get;private set;}="";
     private long latencyTicks,nextLatencyStats;
-    private readonly ReflexPlacement latencyPolicy=new();
     private readonly QueuePressure pressure=new();
     private readonly FrameBudget frameBudget=new();
     internal bool OriginalOnly=>Combined&&frameBudget.Bypass;
     internal int Relief=>Combined&&InWorld?frameBudget.Level:0;
     internal bool RequestScaleStep {get;private set;}
-    internal bool ExternalPacing;
-    internal volatile bool ReflexWorkerOnly;
     internal PresentHistory? SourceTiming;
-    private int latencyCalls,earlyCount,frameCount,workerOnlyCount;
-    private long maxReflexStartTicks;
-    private void ResetReflexSample(){
-        earlyCount=frameCount=workerOnlyCount=0;
-        maxReflexStartTicks=0;
-    }
+    private int latencyCalls;
     // A missed spatial pass blocks generation only if no verified game
     // input was available. Plain Flip does not depend on the upscaler.
     internal bool MissingXeScene=>UseXe&&!Rtx&&currentChannel==1&&seenSpatial&&xeCode==3;
     internal bool WaitingForXeScene=>!Paused&&!PlainFrames&&(Combined&&!showing||Enabled&&Rate.Length==0)&&
         MissingXeScene&&!SpatialGameInput;
     internal const string XeSceneWaitLabel="等待超分场景输入";
-    internal string LatencyLabel=>WantsStreamline?(LatencyResult==3?"Reflex · 帧首":"Reflex · 输出线程"):LatencyResult switch{
-        3=>"Streamline Reflex 开",1=>"XeLL 开",2=>"Anti-Lag 2 开",-1=>"XeLL 异常",-2=>"Anti-Lag 2 不可用",
+    internal string LatencyLabel=>WantsStreamline?"Reflex · 补帧接管":LatencyResult switch{
+        1=>"XeLL 开",2=>"Anti-Lag 2 开",-1=>"XeLL 异常",-2=>"Anti-Lag 2 不可用",
         0 when WantsXeLL&&WaitingForXeScene=>"XeLL 等待场景输入",
         0 when Radeon&&Combined&&WaitingForXeScene=>"Anti-Lag 2 等待场景输入",
         _=>WantsXeLL?"XeLL 等待中":"低延迟待机"
@@ -212,33 +206,24 @@ internal sealed unsafe partial class FrameGeneration
     internal static bool WantsAntiLag(bool enabled,bool radeon,bool combined,bool intel,bool world,bool paused)=>
         enabled&&radeon&&combined&&!intel&&world&&!paused;
     internal void BeginLatency(bool amd,bool reflexReleased){
-        bool request=WantsAntiLag(amd,Radeon,Combined,IntelActive,!PlainFrames,Paused);
-        if(session==0||(!IntelActive&&!Radeon&&!DlssActive)){
+        // Streamline acquires its frame token and sleeps on the output worker.
+        // Never call into an older bridge's early Reflex path, even on reload.
+        if(session==0||DlssActive||(!IntelActive&&!Radeon)){
             LatencyResult=0;LatencyStats="";latencyCalls=0;latencyTicks=0;nextLatencyStats=0;return;
         }
         if(!Monitor.TryEnter(gate))return;
         try{
-            if(disposed||session==0||engine==0||latencyStart==null)return;
+            if(disposed||session==0||engine==0||DlssActive||latencyStart==null)return;
+            bool request=WantsAntiLag(amd,Radeon,Combined,IntelActive,!PlainFrames,Paused);
+            bool active=(WantsXeLL||request)&&reflexReleased;
             uint us=0;
             long start=System.Diagnostics.Stopwatch.GetTimestamp();
-            bool nv=WantsStreamline && reflexReleased;
-            bool workerOnly=ReflexWorkerOnly;
-            bool attempt=nv && !ExternalPacing && latencyPolicy.TryEarly(Environment.TickCount64,workerOnly);
-            bool active=attempt || ((WantsXeLL||request)&&reflexReleased);
             int result=latencyStart(engine,active?1:0,request?1:0,&us);
             long ticks=System.Diagnostics.Stopwatch.GetTimestamp()-start;
-            if(nv){
-                frameCount++;
-                if(workerOnly)workerOnlyCount++;
-                if(result==3)earlyCount++;
-                if(attempt)maxReflexStartTicks=Math.Max(maxReflexStartTicks,ticks);
-            }else ResetReflexSample();
-            if(attempt)latencyPolicy.Report(result==3,Environment.TickCount64);
-            else if(!nv)latencyPolicy.Reset();
             if(result!=LatencyResult){
                 LatencyResult=result;
                 LatencyStats="";latencyCalls=0;latencyTicks=0;nextLatencyStats=0;
-                if(!nv)log("低延迟 · "+LatencyLabel);
+                log("低延迟 · "+LatencyLabel);
             }
             if(result<=0)return;
             latencyTicks+=ticks;latencyCalls++;
@@ -295,6 +280,7 @@ internal sealed unsafe partial class FrameGeneration
     // changes must never unload a process-bound Streamline host.
     private bool WantsCompat(OutputMode mode)=>CompatibleGpu(AdapterName)||IsAdaGaming(AdapterName)||
         (ModernGpu(AdapterName)&&mode==OutputMode.CudaFlip);
+    internal bool NeedsRuntimeRestart(OutputMode mode)=>DlssActive&&OutputSettings.IsStreamline(mode)&&sessionCompat!=WantsCompat(mode);
     private int cudaFlow=1,sessionFlow=1;
     // An official DLSSG proxy that presented plain frames must retire before
     // reactivation. Keep the bound device, never resume the old proxy queue.
@@ -373,15 +359,15 @@ internal sealed unsafe partial class FrameGeneration
         }
         var installer=Installer(xefg);
         var folder=installer.DirectoryFor(compatible);
-        bool switching=DlssActive&&sessionCompat!=compatible;
+        bool switching=NeedsRuntimeRestart(mode);
         dlssCheck=Task.Run(()=>{
             if(installer.Installing)throw new IOException("运行库正在安装，请稍后重试");
             if(compatible&&!Directory.Exists(Path.Combine(folder,"sm86")))
                 throw new IOException("请在「运行库」中安装第三方兼容包");
             if(xefg&&!compatible)throw new IOException("CUDA XeFG 需要受支持的 GeForce RTX 20/30/40/50 显卡");
             if(!compatible&&Directory.Exists(Path.Combine(folder,"sm86")))
-                throw new IOException("请将 NVIDIA 官方运行库放入 DLSSG/official，不能混用 SM86 文件");
-            if(switching)throw new IOException("官方与第三方运行库不能热切换。请完全重启游戏");
+                throw new IOException("运行库文件混用，请重新安装官方版");
+            if(switching)throw new IOException("切换补帧运行库需重启游戏");
             if(NvidiaDriver.CompatibilityError(compatible,NvidiaDriver.Query,log) is string driverError)
                 throw new IOException(driverError);
             foreach(var (name,hash) in DlssFiles)VerifyDlssFile(folder,name,hash);
@@ -502,7 +488,6 @@ internal sealed unsafe partial class FrameGeneration
     private int gateSkips,busySkips;
     private bool captureBusy;
     private void ResetScheduleStats(){
-        ResetReflexSample();
         multiplierRecovery.Hold();
         if(DlssActive&&engine!=0&&nvPresentMix!=null)nvPresentMix(engine);
         ScheduleStats="";
@@ -548,7 +533,7 @@ internal sealed unsafe partial class FrameGeneration
                     ready=$" · 输入等待 {Mean(waits[0])} ms · 复制等待 {Mean(waits[1])} ms";
                     if(nvReflexTiming!=null){
                         nvReflexTiming(engine,waits);
-                        ready+=$" · Reflex 睡眠 {Mean(waits[0])} ms · 帧首等待 {Mean(waits[1])} ms";
+                        ready+=$" · Reflex 输出线程等待 {Mean(waits[0])} ms";
                     }
                 }
                 ScheduleStats=$"{ScheduleLabel} · 入队至输入可复用 {latency} · Present {data[1]*scale:F2} ms · 等待 {data[2]*scale:F2} ms · SDK 围栏 {data[3]}/{data[0]}{ready}\n跳过 {missed} 帧 · 队列忙 {busySkips} · 锁竞争 {locked} · 缺少输入 {missing}";
@@ -778,7 +763,7 @@ internal sealed unsafe partial class FrameGeneration
         if(plain ? !Combined : !SessionFlip||mode!=currentBackend)return false;
         frameBudget.Reset();
         reportPlain=plain;
-        pressure.Reset();latencyPolicy.Reset();
+        pressure.Reset();
         cameraReady=false;continuity=default;resetInput=true;
         TrackDeficit(0,0,0);
         Combined=!plain;
@@ -880,7 +865,6 @@ internal sealed unsafe partial class FrameGeneration
             cancelledBeforeChain=DlssActive&&engine!=0&&nvStartup!=null&&nvStartup(engine,null)!=0;
             retiringStreamline=DlssActive;retiringIntel=IntelActive||DlssActive;
         }
-        latencyPolicy.Reset();
         pressure.Reset();
         DlssActive=false;
         IntelActive=false;Combined=false;combinedDeadline=0;showing=Paused=false;
@@ -920,7 +904,7 @@ internal sealed unsafe partial class FrameGeneration
         if(session==0)IntelActive=DlssActive=false;
         Combined=false;
         if(Flip){Flip=false;FlipStatus=reason;}
-        ComboNote(reason+"，已请求恢复游戏输出");
+        ComboNote(reason);
     }
     // Keep the output worker and the user's engine/multiplier. The existing
     // plain-frame path composites the full image and invalidates FG history.
@@ -928,7 +912,6 @@ internal sealed unsafe partial class FrameGeneration
         resetInput=true;cameraReady=captureBusy=false;continuity=default;
         ResetUiSession();
         pressure.Reset();
-        latencyPolicy.Reset();
         Limiter.ResetSample();
         TrackDeficit(0,0,0);
         slowSamples=0;
@@ -942,7 +925,6 @@ internal sealed unsafe partial class FrameGeneration
         frameBudget.Hold();
         TrackDeficit(0,0,0);
         resetInput=true;cameraReady=false;continuity=default;
-        latencyPolicy.Reset();
         bool keep=pressure.ChangeFocus(background,now,
             Combined&&!PlainFrames&&!Recovering&&!trialRequested&&!pendingMode.HasValue,
             Volatile.Read(ref AreaReadyAt));
@@ -1040,11 +1022,12 @@ internal sealed unsafe partial class FrameGeneration
                 if(hr<0){
                     if(TryScRgbFallback(hr,color))return;
                     if(ColorError(hr).Length!=0){StopColorOutput(hr);return;}
+                    log($"输出启动失败 · 0x{hr:X8}");
                     ComboFail(hr switch{
                         unchecked((int)0x80070005)=>"请切回游戏窗口",
-                        unchecked((int)0x887A0004)=>"当前交换链不支持联合输出，请检查显示模式",
-                        unchecked((int)0x80070057)=>"输出参数无效，请检查游戏分辨率与窗口客户区是否一致",
-                        _=>$"启动失败 0x{hr:X8}"
+                        unchecked((int)0x887A0004)=>"当前显示模式不支持，请改用无边框窗口",
+                        unchecked((int)0x80070057)=>"请检查游戏分辨率与窗口大小是否一致",
+                        _=>"输出启动失败，请导出诊断包"
                     },hr==unchecked((int)0x80070005));
                     return;
                 }
@@ -1098,8 +1081,8 @@ internal sealed unsafe partial class FrameGeneration
             if(rc==-1001&&RestartStalledOutput(now))return;
             if(rc<0){
                 if(IntelActive&&xeMfgSession&&rc<=-2000&&rc>=-2199){
-                    XeFallback=$"XeMFG 启动或运行失败（{rc}），回退 ×2";
-                    log(XeFallback);
+                    XeFallback="XeMFG 运行失败，已回退 ×2";
+                    log($"{XeFallback} · {rc}");
                     bool trial=trialRequested;
                     CloseCombined();
                     pendingMode=OutputMode.IntelFlip;
@@ -1107,19 +1090,19 @@ internal sealed unsafe partial class FrameGeneration
                     return;
                 }
                 var reason=rc switch{
-                    -3101=>"其他组件已加载 Streamline，无法创建第二个输出会话",
+                    -3101=>"其他组件已占用 Streamline",
                     -3102=>"Streamline 运行库加载失败",
-                    -3103=>$"Streamline 初始化失败 0x{detail(engine):X}，重启游戏前请使用其他引擎",
+                    -3103=>"Streamline 初始化失败，请换引擎或重启游戏",
                     -3104 or -3105 or -3118 or -3123=>RecordSupportFailure(rc),
-                    -3106=>$"Streamline 设备绑定失败 0x{detail(engine):X}，重启游戏前请使用其他引擎",
-                    -3121=>$"DLSSG GPU 围栏等待超时（{detail(engine)} ms）",
-                    -3120=>"Streamline 资源未安全释放，请切换其他引擎或重启游戏",
+                    -3106=>"Streamline 设备不可用，请换引擎或重启游戏",
+                    -3121=>"DLSSG 等待显卡超时",
+                    -3120=>"Streamline 释放失败，请换引擎或重启游戏",
                     -3119=>"旧 Streamline 会话尚未退出，请稍后重试",
                     -3107=>"DLSS FG 交换链创建失败",
                     -3108=>"DLSS FG 相机或纹理提交失败",
                     -3109=>"DLSS FG 启用失败",
                     -3110=>"DLSS FG 帧标记失败",
-                    -3111=>$"DLSS FG 运行异常 · 状态 0x{detail(engine):X}",
+                    -3111=>"DLSS FG 运行异常，请导出诊断包",
                     -3112=>"SM86 后端加载失败",
                     -3113=>"SM86 后端安装失败",
                     -3114=>"SM86 内核包校验失败",
@@ -1129,9 +1112,10 @@ internal sealed unsafe partial class FrameGeneration
                     -1001=>"输出超时",
                     -1002=>"输出窗口失效或尺寸变化",
                     -1004=>"鼠标命中检查失败",
-                    _=>$"错误 {NativeError.Describe(rc)} / 0x{detail(engine):X8}"
+                    _=>NativeError.Stage(rc) is {Length:>0} stage?stage+"失败":"输出异常，请导出诊断包"
                 };
-                ComboFail($"{reason} · 阶段 {info[3]}",rc==-1002);CloseCombined();return;
+                log($"联合输出错误 · {NativeError.Describe(rc)} · 阶段 {info[3]} · 0x{ErrorDetail:X8}");
+                ComboFail(reason,rc==-1002);CloseCombined();return;
             }
             // A working proxy may still be presenting only original frames.
             // Confirm a new generated frame after startup or a hot switch.
@@ -1191,12 +1175,6 @@ internal sealed unsafe partial class FrameGeneration
                 int busy=busySkips;
                 int offered=submittedInputs+missed;
                 float service=UpdateScheduleStats(missed,locked,out double? presentMs,out double workerMs,out double? producerWaitMs,out ulong nvAttempts);
-                if(frameCount!=0){
-                    ScheduleStats+=$" · Reflex 帧首 {earlyCount}/{frameCount}";
-                    if(maxReflexStartTicks>0)ScheduleStats+=$" · 帧首调用最长 {1000.0*maxReflexStartTicks/System.Diagnostics.Stopwatch.Frequency:F2} ms";
-                    if(workerOnlyCount>0)ScheduleStats+=$" · 固定输出线程 {workerOnlyCount}/{frameCount}";
-                }
-                ResetReflexSample();
                 bool protect=balanceFsrQueue&&lastDisplay!=0&&InWorld&&!Paused&&submissions>completed;
                 bool adaptive=(DlssActive&&requestedMultiplier==0)||(IntelActive&&xeMfgSession&&requestedXe==0);
                 var sample=(protect||adaptive)?GpuMonitor?.Read(AdapterLuid):null;
@@ -1365,7 +1343,7 @@ internal sealed unsafe partial class FrameGeneration
             else if(rc==ColorChanged)pendingColorChange=true;
             else if(rc==-1001)return; // Owner poll handles bounded stall recovery.
             else if(DlssActive&&(rc is -3104 or -3105 or -3118 or -3123))ComboFail(RecordSupportFailure(rc));
-            else if(rc<0)ComboFail($"取帧失败 {NativeError.Describe(rc)}",NativeError.Stage(rc).Length!=0);
+            else if(rc<0)ComboFail(FrameError("取帧",rc),NativeError.Stage(rc).Length!=0);
             else if(rc==0){
                 // A deliberate hold is not lost throughput.
                 if(held&&!captureBusy)return;

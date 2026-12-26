@@ -74,7 +74,7 @@ public sealed partial class Plugin
                 if(!await NrInstaller.Install(http,root,game,variant,consent,s=>nrProgress=s,
                     file=>DllUpdater.VerifySignature(file),ct,repair,pack)){nrProgress="";return;}
                 nrProgress=repair?"修复完成（旧文件已备份）":"DLSS NR 已安装，请在超分页开启";
-            }catch(OperationCanceledException){nrProgress="NR 下载已取消或超时，可重新安装。";}
+            }catch(OperationCanceledException){nrProgress="NR 下载已取消或超时";}
             catch(Exception e){nrProgress="NR 安装失败 · "+e.Message;}
             finally{refreshNr=true;nrInstalling=false;}
         });
@@ -107,8 +107,7 @@ public sealed partial class Plugin
         bool repair=check.State is NrInstaller.State.Repair or NrInstaller.State.NativeUpgrade or NrInstaller.State.Update;
         if(check.State==NrInstaller.State.NativeUpgrade&&upgrade&&ImGui.SmallButton("本次继续使用 310.8.0##keepNr")){keepLegacyNr=true;return;}
         if(repair){
-            ImGui.TextWrapped("仅替换缺失或异常文件，保留配置");
-            ImGui.Checkbox(upgrade?"备份并升级 NR 组件##repairNr":"备份后替换异常文件##repairNr",ref confirmNrRepair);
+            ImGui.Checkbox(upgrade?"备份并升级 NR 组件（保留配置）##repairNr":"备份并修复异常文件（保留配置）##repairNr",ref confirmNrRepair);
         }
         if(variant==NrInstaller.Variant.Fp16)DrawNrWarning();
         ImGui.BeginDisabled((variant==NrInstaller.Variant.Fp16&&!acceptNr)||(repair&&!confirmNrRepair));

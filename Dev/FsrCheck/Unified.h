@@ -169,11 +169,11 @@ API void nvReadyTiming(Engine* e,UINT64* out){
     out[0]=e->nvProducerWait.exchange(0,std::memory_order_relaxed);
     out[1]=e->nvCopyWait.exchange(0,std::memory_order_relaxed);
 }
-// Reflex sleep per frame, wherever it ran, and producer waits for the worker.
+// Keep the legacy two-word export for clients that also read producer waits.
 API void nvReflexTiming(Engine* e,UINT64* out){
     if(!e||!out)return;
     out[0]=e->nvReflexSleep.exchange(0,std::memory_order_relaxed);
-    out[1]=e->nvEarlyWait.exchange(0,std::memory_order_relaxed);
+    out[1]=0;
 }
 API void nvTiming(Engine* e,UINT64* out){
     if(!out)return;

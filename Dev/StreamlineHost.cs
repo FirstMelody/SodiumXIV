@@ -58,11 +58,9 @@ internal sealed unsafe partial class FrameGeneration
         if(DlssActive||hostBusy==null||nvTiming==null||module==0)return null;
         ulong* state=stackalloc ulong[2];
         nvTiming(0,state);
-        if(state[1]==0x27&&state[0] is 2 or 4)
-            return "显存不足，Streamline 未能安全释放，请重启游戏";
-        if(state[1]!=0)
-            return $"Streamline 上次释放失败（阶段 {state[0]}，0x{state[1]:X}），请重启游戏";
-        return null;
+        if(state[1]==0)return null;
+        log($"Streamline 上次释放失败 · 阶段 {state[0]} · 0x{state[1]:X}");
+        return state[1]==0x27&&state[0] is 2 or 4?"显存不足，请重启游戏":"Streamline 释放失败，请重启游戏";
     }
 
     private bool HostReady(){
@@ -76,7 +74,7 @@ internal sealed unsafe partial class FrameGeneration
             ComboNote("正在等待上一版 Streamline 会话退出");
         }
         if(now-hostWaitingSince<HostWaitLimitMs)return false;
-        throw new IOException("Streamline 旧会话未退出，已取消启动，请重启游戏");
+        throw new IOException("Streamline 响应超时，请重启游戏");
     }
 
     private void HandOffWorker(){

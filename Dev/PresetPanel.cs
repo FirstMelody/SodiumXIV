@@ -83,7 +83,7 @@ public sealed partial class Plugin
             return "正在读取游戏输出分辨率…";
         if(gen.Changing||gen.PendingSettings!=null)return "正在等待输出切换完成。";
         if(trial.Owned||!resolutionOnly&&gen.ExclusiveOutput&&p.Output.Flip)return "请先退出独占全屏。";
-        if(applyQuality||QualityEdited||outputDraft!=null)return "超分或补帧页有未应用的改动，请先应用或撤销。";
+        if(applyQuality||QualityEdited||outputDraft!=null)return "请先应用或撤销超分、补帧页的改动";
         if(gen.Rtx&&dlss?.HooksOk!=true)return "当前客户端无法调整 DLSS 参数。";
         if(!resolutionOnly&&EffectBlock(p.Nr!=null,p.Light!=null) is {Length:>0} block)return block;
         bool usesNr=resolutionOnly?nrRouted:p.Nr?.Enabled??nrRouted;
@@ -146,7 +146,7 @@ public sealed partial class Plugin
         LoadQualityDraft(next);
         applyNrDlss=false;
         applyQuality=true;
-        PresetStatus(p.RestoreResolutionOnly?"已恢复切换前的超分设置。":"已应用超分，补帧和限帧保持不变。");
+        PresetStatus(p.RestoreResolutionOnly?"已恢复超分设置":"已应用超分");
     }
 
     private void PresetCommand(string name){
@@ -255,7 +255,6 @@ public sealed partial class Plugin
             else if(gen.Rtx&&DllUpdater.NeedsUpgrade(original,DllUpdater.Compatible))
                 ImGui.TextWrapped("游戏 DLSS 较旧，建议在运行库页更新");
         }
-        if(o.Generation&&o.Cuda)ImGui.TextWrapped(ThirdPartyWarning);
         ImGui.Spacing();
         string block=PresetBlock(gen,p,out bool library);
         ImGui.BeginDisabled(block!=""||matches);
@@ -266,7 +265,6 @@ public sealed partial class Plugin
             ImGui.BeginDisabled(matches||PresetBlock(gen,p,out _,true)!="");
             if(ImGui.Button("仅应用超分"))ApplyResolutionOnly(gen,p);
             ImGui.EndDisabled();
-            if(ImGui.IsItemHovered())ImGui.SetTooltip("只改超分，不动补帧和限帧");
         }
         if(quality.PreviousPreset is {} previous){
             ImGui.SameLine();

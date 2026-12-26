@@ -124,8 +124,8 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
     Host DetectHost(LightwardenHost live,out string conflict){
         conflict="";
         if(live.Multiple)conflict="存在多个特效宿主，请退出游戏后只保留一个";
-        else if(live.Limited)conflict="当前 ReShade 可能缺少完整附加组件支持，请改用 Full Add-On Support 版并重启";
-        else if(live.Forwarding&&live.External=="")conflict="SodiumLight 已让位但未找到活动宿主，请检查游戏目录中的代理和 SodiumLightApi.dll，然后重启游戏";
+        else if(live.Limited)conflict="请改用 ReShade Full Add-On Support 版并重启游戏";
+        else if(live.Forwarding&&live.External=="")conflict="未找到特效宿主，请检查游戏目录的代理和 SodiumLightApi.dll 后重启";
         if(live.External!=""||live.Forwarding||live.Multiple)return Host.ReShade;
         var proxy=Path.Combine(game,"dxgi.dll");
         if(File.Exists(proxy)&&System.Diagnostics.FileVersionInfo.GetVersionInfo(proxy).ProductName=="SodiumLight"){
@@ -133,7 +133,7 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
             if(other!=null)conflict=$"发现 {other} 与 SodiumLight 并存，请先检查重复加载";
             else if((live.Route==-2||!File.Exists(Path.Combine(game,"SodiumLightApi.dll")))&&!CanRestoreHostFile("SodiumLightApi.dll")||
                 (BuiltIn&&System.Diagnostics.FileVersionInfo.GetVersionInfo(proxy).FilePrivatePart<3))
-                conflict="SodiumLight 为旧版或接口库缺失，请退出游戏后更新专用宿主";
+                conflict="SodiumLight 过旧或缺失，请退出游戏后更新";
             return Host.SodiumLight;
         }
         if(!Bundled)return Host.ReShade;
@@ -259,7 +259,7 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
         if(collision!="")block=collision;
         else if(mode==Host.SodiumLight&&((!configured&&!CanRestoreHostFile("SodiumLight.ini"))||
             (!File.Exists(Path.Combine(game,"SodiumLightPreset.ini"))&&!CanRestoreHostFile("SodiumLightPreset.ini"))))
-            block="专用宿主的预设或深度配置不完整，请退出游戏后恢复 SodiumLight 配置";
+            block="SodiumLight 配置不完整，请退出游戏后恢复";
         else if(mode==Host.ReShade&&ini.Length==0)block=live.External!=""?"外部宿主已加载，未找到游戏目录的 ReShade.ini，请检查其配置路径":"请先安装并启动支持完整附加组件的 ReShade";
         else if(ini.Length>0){
             try{

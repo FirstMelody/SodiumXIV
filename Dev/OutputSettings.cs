@@ -145,7 +145,7 @@ internal sealed unsafe partial class FrameGeneration
         lock(gate){
             InWorld=active;
             frameBudget.Reset();
-            pressure.Reset();latencyPolicy.Reset();
+            pressure.Reset();
             TrackDeficit(0,0,0);
             slowSamples=0;
             if(!Enabled&&!Combined)return;

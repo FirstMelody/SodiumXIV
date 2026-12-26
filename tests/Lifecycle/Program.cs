@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
+using System.Runtime.InteropServices;
 
 // Use the Release DLL and the host's shared service interfaces, without a game
 // or any live hook targets. Retain service registrations until explicitly removed.
@@ -405,6 +406,113 @@ class Program
         Switch("off","Native");
         Switch("filters off","Flip");
     }
+    private const BindingFlags Instance=BindingFlags.NonPublic|BindingFlags.Instance;
+    private const BindingFlags Static=BindingFlags.NonPublic|BindingFlags.Static;
+
+    // The service proxy is loaded from the shared host, not the plugin's
+    // collectible ALC. Check the real target and its result across reloads.
+    static void TestViewport(object plugin,Assembly host){
+        var field=plugin.GetType().GetField("viewportLookup",Instance)!;
+        var start=plugin.GetType().GetMethod("StartViewportLookup",Instance)!;
+        start.Invoke(plugin,[false]);
+        if(field.GetValue(plugin)!=null)throw new Exception("Single viewport scheduled a patch");
+        start.Invoke(plugin,[true]);
+        var task=(Task)field.GetValue(plugin)!;
+        start.Invoke(plugin,[true]);
+        if(field.GetValue(plugin)!=task)throw new Exception("Duplicate viewport task");
+        task.GetAwaiter().GetResult();
+        var patch=task.GetType().GetProperty("Result")!.GetValue(task);
+        if(host.ManifestModule.ModuleVersionId!=new Guid("cae70e8e-1db7-486b-9ab4-6155a0958097")){
+            if(patch!=null)throw new Exception("Unknown viewport implementation patched");
+            return;
+        }
+        if(patch==null)throw new Exception("Viewport lookup was not installed");
+        var type=patch.GetType();
+        var install=type.GetMethod("Install",Static)!;
+        if(install.Invoke(null,[typeof(Program).Assembly])!=null||install.Invoke(null,[host])!=null)
+            throw new Exception("Unknown or already patched host accepted");
+        var check=host.GetType("Dalamud.Interface.ImGuiBackend.Helpers.ReShadePeeler")!
+            .GetMethod("BelongsInReShadeDll",Static)!;
+        if(!Equals(type.GetField("target",Instance)!.GetValue(patch),check))
+            throw new Exception("Unexpected host patch target");
+        int Hits()=>(int)type.GetProperty("Hits",Instance)!.GetValue(patch)!;
+        void Classify(string file,string symbol,int expected){
+            var lib=NativeLibrary.Load(Path.Combine(Environment.SystemDirectory,file));
+            try{
+                int before=Hits();
+                if(check.Invoke(null,[NativeLibrary.GetExport(lib,symbol)]) is not false||Hits()-before!=expected)
+                    throw new Exception("Unexpected viewport classification: "+file);
+            }finally{NativeLibrary.Free(lib);}
+        }
+        Classify("dxgi.dll","CreateDXGIFactory1",1);
+        Classify("kernel32.dll","GetCurrentProcessId",0);
+        viewportTested=true;
+    }
+    static void TestLibraryStatus(Assembly asm){
+        var folder=Directory.CreateTempSubdirectory("SodiumLibrary-");
+        try{
+            var type=asm.GetType("FramePerfect.StreamlineInstaller",true)!;
+            var probe=Activator.CreateInstance(type,Instance|BindingFlags.Public,null,[folder.FullName],null)!;
+            void Expect(string status){
+                type.GetMethod("Check",Instance)!.Invoke(probe,[false]);
+                if(!SpinWait.SpinUntil(()=>type.GetField("Busy",Instance)!.GetValue(probe) is false,5000)||
+                   type.GetField("Installed",Instance)!.GetValue(probe) is true||
+                   !Equals(type.GetField("Status",Instance)!.GetValue(probe),status))
+                    throw new Exception("Expected Streamline check status "+status);
+            }
+            Expect("未安装");
+            var dir=folder.CreateSubdirectory("DLSSG");
+            File.WriteAllText(Path.Combine(dir.FullName,"nvngx_dlssg.dll"),"incomplete");
+            Expect("需要修复");
+        }finally{folder.Delete(true);}
+    }
+    static bool viewportTested;
+    static int latencyRequest;
+    [UnmanagedCallersOnly]
+    static int StartLatency(nint engine,int active,int amd,nint us){
+        latencyRequest=10*active+amd;
+        return active==0?0:amd==1?2:1;
+    }
+    static void TestLatencyRoute(Assembly asm){
+        var type=asm.GetType("FramePerfect.FrameGeneration",true)!;
+        using var gen=(IDisposable)Activator.CreateInstance(type,Instance|BindingFlags.Public,null,[root,(Action<string>)(_=>{})],null)!;
+        void Set(string field,object value)=>type.GetField(field,Instance)!.SetValue(gen,value);
+        void Begin(int expected,bool released=true){
+            latencyRequest=-1;
+            type.GetMethod("BeginLatency",Instance)!.Invoke(gen,[true,released]);
+            if(latencyRequest!=expected)throw new Exception($"Frame-start route {latencyRequest}, expected {expected}");
+        }
+        try{
+            Set("session",(nint)1);
+            Set("engine",(nint)1);
+            Set("latencyStart",typeof(Program).GetMethod(nameof(StartLatency),Static)!.MethodHandle.GetFunctionPointer());
+            Set("Combined",true);Set("InWorld",true);Set("DlssActive",true);
+            var mode=asm.GetType("FramePerfect.OutputMode",true)!;
+            bool Restart(string name)=>type.GetMethod("NeedsRuntimeRestart",Instance)!.Invoke(gen,[Enum.Parse(mode,name)]) is true;
+            Set("AdapterName","NVIDIA GeForce RTX 5090");
+            if(Restart("DlssFlip")||!Restart("CudaFlip")||Restart("FsrFlip"))throw new Exception("Official runtime switch prompt");
+            Set("sessionCompat",true);
+            if(!Restart("DlssFlip")||Restart("CudaFlip"))throw new Exception("Compatibility runtime switch prompt");
+            Set("AdapterName","NVIDIA GeForce RTX 4090");
+            if(Restart("DlssFlip")||Restart("CudaFlip"))throw new Exception("Same runtime switch prompt");
+            foreach(bool cuda in new[]{false,true}){
+                Set("DlssXefg",cuda);
+                if(type.GetProperty("ReserveLatency",Instance)!.GetValue(gen) is not true)throw new Exception("Lost Streamline ownership");
+                Begin(-1);Begin(-1,false);
+                Set("Paused",true);Begin(-1);
+                Set("Paused",false);Begin(-1);
+            }
+            Set("DlssActive",false);Set("DlssXefg",false);
+            Set("IntelActive",true);Begin(10);Begin(0,false);
+            Set("IntelActive",false);
+            type.GetProperty("Radeon",Instance)!.SetValue(gen,true);
+            Begin(11);Set("Paused",true);Begin(0);
+        }finally{
+            Set("session",nint.Zero);Set("engine",nint.Zero);Set("latencyStart",nint.Zero);
+            Set("Combined",false);
+        }
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     static WeakReference Load(){
         var alc=new AssemblyLoadContext("SodiumXIV",true);
@@ -418,6 +526,9 @@ class Program
             var type=plugin.GetType();
             const BindingFlags fields=BindingFlags.Instance|BindingFlags.NonPublic;
             type.GetProperty("PluginInterface",BindingFlags.Static|BindingFlags.NonPublic)!.SetValue(null,args[0]);
+            TestViewport(plugin,ctor.GetParameters()[0].ParameterType.Assembly);
+            TestLatencyRoute(asm);
+            TestLibraryStatus(asm);
             TestStartup(plugin);
             TestPresetSwitch(plugin);
             TestPersonalEffects(plugin);
@@ -555,6 +666,8 @@ class Program
             Console.WriteLine("PASS startup scale, delayed hook readiness, RTX 50 XeFG routing and manual opt-out");
             Console.WriteLine("PASS personal NR/LW save, overwrite, delayed apply, undo and GPose window transitions");
             Console.WriteLine("PASS DTR native, Flip, FG, standalone, pause, expiry, GPU, command, visibility, relog and cleanup");
+            if(viewportTested)Console.WriteLine("PASS DXGI viewport lookup, unknown host, duplicate install and foreign-module fallback");
+            Console.WriteLine("PASS worker-only Streamline, XeLL and Anti-Lag 2 routing, runtime checks and restart notices");
             Console.WriteLine("PASS 12 plugin unloads with normal disposal, failed startup and command conflict");
         }finally{temp.Delete(true);}
     }

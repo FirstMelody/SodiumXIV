@@ -17,7 +17,7 @@ public sealed partial class Plugin
     }
     private void DrawOutputRate(FrameGeneration output,float em){
         if(output.WaitingForXeScene){ImGui.TextColored(Warn,FrameGeneration.XeSceneWaitLabel);return;}
-        if(output.ComboHud.Length==0){ImGui.TextColored(Mint,"联合输出采样中");return;}
+        if(output.ComboHud.Length==0){ImGui.TextColored(Mint,"输出采样中");return;}
         float y=ImGui.GetCursorPosY(),height;
         using(outputRateFont?.Push()){
             height=ImGui.GetTextLineHeight();

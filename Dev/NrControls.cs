@@ -253,12 +253,11 @@ public sealed partial class Plugin
         var sample=nrSample;
         if(ImGui.SmallButton("刷新采样")){ReadNrSample();sample=nrSample;}
         ImGui.SameLine();
-        ImGui.TextColored(Subtle,sample.Work==""?"尚无工作尺寸记录":
+        ImGui.TextColored(Subtle,sample.Work==""?"暂无尺寸记录":
             $"{sample.Time}  记录 {sample.Work}"+(sample.Enabled==false?" · 已关闭":sample.Cost is float ms?$" · {ms:F2} 毫秒":""));
         if(sample.Order is int actual)
             ImGui.TextColored(order!=null&&actual!=order.Saved?Warn:Subtle,
                 $"{sample.OrderTime}  运行库配置 · {NrResolution.Name(actual)}"+(sample.Enabled==false?" · 已关闭":""));
-        else ImGui.TextColored(Subtle,"尚无执行顺序记录");
         ImGui.TextUnformatted("工作分辨率");
         if(sample.Input!="")ImGui.TextColored(Subtle,$"DLSS 输入 {sample.Input}  ·  输出 {sample.Output}");
         string selected=follow.Edit!=0?"跟随输入":$"{ratio.Edit*100:0.#}%";
@@ -277,7 +276,7 @@ public sealed partial class Plugin
             foreach(var x in nrSettings)if(x.Kind!=3)x.Edit=x.Key switch{
                 "NRResolutionScale"=>.75f,"NRPasses"=>1,"NRFollowInputRes" or "NRGpuTimers" or "NRDiagnostics" or "NREditTrace"=>0,_=>x.Edit};
         }
-        if(ImGui.IsItemHovered())ImGui.SetTooltip("75% 单遍推理，关闭调试计时");
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("同时关闭调试计时");
         bool changed=ratio.Dirty||follow.Dirty||order?.Dirty==true;
         if(changed||!(ratio.Live&&follow.Live&&order?.Live!=false))
             ImGui.TextColored(changed?Warn:Subtle,
@@ -356,7 +355,7 @@ public sealed partial class Plugin
             else ImGui.TextUnformatted(x.Saved.ToString("G"));
             ImGui.SameLine(right);
             ImGui.TextColored(!x.Valid||x.Kind>=4?Warn:x.Live?Mint:Subtle,!x.Valid?"无效":x.Effect);
-            if(ImGui.IsItemHovered())ImGui.SetTooltip(x.Kind==3?"由运行库管理":x.Model?"重载插件生效":x.Live?"即时生效":"重启游戏生效");
+            if((x.Kind==3||x.Model)&&ImGui.IsItemHovered())ImGui.SetTooltip(x.Kind==3?"由运行库管理":"重载插件生效");
         }finally{ImGui.PopID();}
     }
 
@@ -385,7 +384,7 @@ public sealed partial class Plugin
                 if(standalone==null)foreach(var x in nrSettings.Where(x=>x.Dirty))
                     if(!fg!.NrApply(nrReadProvider,nrHost,x))throw new IOException(x.Label.Name+" 写入失败，请重新读取");
                 if(NrDlssDirty){applyQuality=applyNrDlss=true;qualityInfo="";}
-                nrMessage=weights?"权重已提交，重新加载 SodiumXIV 后生效":restart?"已保存，标有「重启」的设置需重启游戏":"已应用修改";
+                nrMessage=weights?"权重已保存，重载插件生效":restart?"已保存，部分设置需重启游戏":"已应用修改";
             }catch(Exception e){nrMessage=e.Message;}
         }
         ImGui.SameLine();
@@ -399,7 +398,7 @@ public sealed partial class Plugin
                 mvScale=quality.MvScale==MotionVectorScale.RenderSize?1:0;
                 scale=quality.CustomScalePercent;fixedScale=quality.LockResolution;
             }
-            nrMessage="已撤销未应用的修改";
+            nrMessage="已撤销";
         }
         ImGui.SameLine();
         if(standalone!=null){

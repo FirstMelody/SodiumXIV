@@ -238,18 +238,13 @@ public sealed partial class Plugin
         }
         if(gen.SawRgb10||draft.Rgb10!=0){
             Row("10 位输入");
-            Segments("rgb10",["自动","SDR","HDR10"],ref draft.Rgb10,hints:[
-                "自动识别色彩空间",
-                "强制 10 位 SDR",
-                "强制 HDR10 (PQ)"]);
+            Segments("rgb10",["自动","SDR","HDR10"],ref draft.Rgb10);
         }
         if(cleanWindow.NeedsUpdate)ImGui.TextColored(Warn,CleanWindowCompat.Warning);
         bool compatibility=!draft.Flip;
         if(Switch("FSR FG 兼容模式",ref compatibility))
             draft=draft.WithFsrCompatibility(compatibility);
-        if(ImGui.IsItemHovered())ImGui.SetTooltip("在游戏原窗口内补帧（适合滤镜/录屏），仅支持 FSR FG ×2");
-        if(compatibility)
-            ImGui.TextWrapped("原窗口 · 仅 FSR FG ×2");
+        if(ImGui.IsItemHovered())ImGui.SetTooltip("在游戏原窗口补帧，适合滤镜或录屏");
         Switch("补帧",ref draft.Generation);
         if(gen.WaitingForVram)ImGui.TextColored(Warn,"显存不足 · 正在重试释放 Streamline");
         else if(gen.BudgetBlocked)ImGui.TextColored(Warn,"显存保护中 · 暂停补帧");
@@ -263,8 +258,7 @@ public sealed partial class Plugin
                 else{
                     int selected=draft.EngineIndex;
                     if(!gen.Rtx&&selected==2)selected=0;
-                    Segments("engine",gen.Rtx?["FSR FG","XeFG","DLSSG"]:["FSR FG","XeFG"],ref selected,hints:[
-                        "","独占全屏时改用 FSR FG ×2","独占全屏时改用 FSR FG ×2"]);
+                    Segments("engine",gen.Rtx?["FSR FG","XeFG","DLSSG"]:["FSR FG","XeFG"],ref selected);
                     draft.SelectEngine(selected,gen.Rtx);
                 }
                 if(draft.Intel&&gen.Radeon){
@@ -285,12 +279,7 @@ public sealed partial class Plugin
                         if(draft.Cuda&&!FrameGeneration.ModernGpu(gen.AdapterName)&&!FrameGeneration.CompatibleGpu(gen.AdapterName))
                             ImGui.TextWrapped("当前设备不支持 CUDA XeFG。");
                         else if(!installer.Ready(draft.Cuda))DrawStreamline(installer,draft.Cuda);
-                        if(FrameGeneration.IsAdaGaming(gen.AdapterName)){
-                            if(installer.Ready(draft.Cuda))ImGui.TextWrapped(ThirdPartyWarning);
-                        }else if(gen.HasOptionalFg&&draft.Cuda){
-                            if(installer.Ready(draft.Cuda))ImGui.TextWrapped(ThirdPartyWarning);
-                            ImGui.TextWrapped("切换运行库需重启游戏");
-                        }
+                        if(gen.NeedsRuntimeRestart(draft.Mode))ImGui.TextColored(Warn,"切换补帧运行库需重启游戏");
                     }
                     if(draft.Cuda){
                         Row("光流精度");
@@ -307,10 +296,7 @@ public sealed partial class Plugin
             Section("补帧参数");
             Row("帧调度");
             int cadence=(int)draft.Cadence;
-            if(Segments("cadence",["低延迟","均衡","流畅优先"],ref cadence,hints:[
-                "优先低延迟",
-                "兼顾延迟与平稳",
-                "优先平稳，延迟略高"]))
+            if(Segments("cadence",["低延迟","均衡","流畅优先"],ref cadence,hints:["","","输入延迟略高"]))
                 draft.Cadence=(FrameCadence)cadence;
             Row("帧率策略");
             int strategy=draft.Adaptive?1:draft.FollowRefresh?2:0;
@@ -342,7 +328,7 @@ public sealed partial class Plugin
                 Row("UI 处理");
                 int method=draft.FsrUi;
                 if(Segments("fsrui",["自动","AMD 双输入","独立合成","完整插值"],ref method,hints:[
-                    "自动选择",
+                    "",
                     "由 AMD 识别界面",
                     "仅插值场景，再叠加 UI",
                     "直接插值整帧（UI 可能扭曲）"])){
@@ -353,7 +339,7 @@ public sealed partial class Plugin
                 Row("UI 识别");
                 int detect=draft.UiDetect;
                 if(Segments("uidetect",["自动","兼容模式","原方式"],ref detect,hints:[
-                    "自动选择",
+                    "",
                     "使用 ReShade 事件",
                     "仅对比画面差异"]))
                     draft.UiDetect=detect;
@@ -362,22 +348,21 @@ public sealed partial class Plugin
                 bool smooth=draft.SmoothNameplates!=false;
                 if(Switch("铭牌平滑",ref smooth))draft.SmoothNameplates=smooth;
             }
-            if(draft.Flip){
-                Switch("补帧降速时停用",ref draft.StopSlow);
-                if(ImGui.IsItemHovered())ImGui.SetTooltip("补帧后更卡时自动停用");
-            }
+            if(draft.Flip)Switch("补帧降速时停用",ref draft.StopSlow);
         }
         Section("帧率限制");
         Switch("限制前台原始帧率",ref draft.Limit);
-        ImGui.SameLine();
-        ImGui.AlignTextToFramePadding();
         float cap=gen.Limiter.Background?0:gen.Limiter.Current;
-        var hint=cap>0?$"当前上限 {cap:0.#} FPS":"仅前台生效";
+        var hint=cap>0?$"当前上限 {cap:0.#} FPS":null;
         int multiplier=draft.Flip&&draft.Streamline?(draft.Multiplier==0?4:draft.Multiplier):
             draft.Flip&&draft.Intel&&gen.Radeon&&gen.XeMfg.Installed?(draft.XeMultiplier==0?4:draft.XeMultiplier):2;
         if((draft.Adaptive||draft.FollowRefresh)&&draft.Limit&&draft.Generation&&multiplier*draft.Original<draft.Target)
             hint=$"手动限制后最高 {multiplier*draft.Original} FPS";
-        ImGui.TextColored(Subtle,hint);
+        if(hint!=null){
+            ImGui.SameLine();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(Subtle,hint);
+        }
         if(draft.Limit){
             FpsSlider("手动上限",ref draft.Original,30,360);
         }
@@ -405,7 +390,8 @@ public sealed partial class Plugin
         gen.SelectedMode==OutputMode.Native&&gen.DlssError.Length!=0;
 
     private static void DrawOutputError(string error){
-        ImGui.TextColored(Warn,ImGui.CalcTextSize(error).X<=Space?error:"补帧启动失败，悬停查看详情");
+        if(ImGui.CalcTextSize(error).X<=Space){ImGui.TextColored(Warn,error);return;}
+        ImGui.TextColored(Warn,"补帧启动失败，悬停查看详情");
         if(ImGui.IsItemHovered())ImGui.SetTooltip(error);
     }
 
@@ -469,7 +455,7 @@ public sealed partial class Plugin
             gen.WaitingForMemory?"显存充足后重试补帧":
             gen.SettingsMode(quality)!=gen.SelectedMode?"等待前台窗口":gen.WaitingForWorld?"进入游戏后补帧":
             gen.WaitingForXeScene?FrameGeneration.XeSceneWaitLabel:gen.Preparing?"正在准备":gen.RemainingSeconds>0?$"试用剩余 {gen.RemainingSeconds} 秒":
-            gen.Combined?gen.ComboHud.Length>0?gen.ComboHud:"联合输出采样中":
+            gen.Combined?gen.ComboHud.Length>0?gen.ComboHud:"输出采样中":
             gen.Enabled?gen.Rate.Length>0?gen.Rate:"等待补帧输入":
             gen.Flip?"仅输出原始帧":"游戏原生输出";
         ImGui.TextColored(outputDraft.HasValue?Warn:Mint,status);

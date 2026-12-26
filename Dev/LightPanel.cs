@@ -9,7 +9,7 @@ public sealed partial class Plugin
 {
     private LightLook? lightLook;
     private LightLink? lightLink;
-    private string lightPath="",lightMessage="",lightSaveError="";
+    private string lightPath="",lightMessage="",lightDetails="",lightSaveError="";
     private string lightClipboardMessage="";
     private Dictionary<string,float>? lightClipboardUndo;
     private bool lightChanged=true,lightVerified,lightUnloaded;
@@ -55,6 +55,7 @@ public sealed partial class Plugin
         ReleaseLightingPanel();
         lightLink?.Dispose();
         lightLink=null;
+        lightDetails="";
         lightMessage=message;
     }
 
@@ -94,7 +95,7 @@ public sealed partial class Plugin
             if(lightProbe is {IsCompleted:true} check){
                 lightProbe=null;
                 var (single,valid,window)=check.GetAwaiter().GetResult();
-                if(!single){StopLightLink("多开时已暂停内置光照，避免写入其他游戏窗口");return;}
+                if(!single){StopLightLink("多开时已暂停内置光照");return;}
                 if(!valid){StopLightLink("渲染组件校验值已变化，内置控制已暂停");return;}
                 if(window==0){StopLightLink("等待游戏窗口");return;}
                 lightVerified=true;
@@ -145,9 +146,13 @@ public sealed partial class Plugin
             lightChanged=false;
             if(now>=lightStatusAt){
                 lightStatusAt=now+1000;
-                var post=(lightLink.Post&255) switch{1=>"UI 前",2=>"帧尾",3=>"REST 冲突",7=>"输出链冲突",_=>"等待 UI 识别"};
-                lightMessage=$"内置控制 · 后期参数 {lightLink.Matched}/{LightLook.Effects} · {(lightLink.SceneAlive?"场景已连接":"等待场景反馈")} · {post}";
-                if(lightLink.Matched==0)lightMessage+=" · 等待特效，请检查效果路径及预设";
+                var stage=lightLink.Post&255;
+                int matched=lightLink.Matched;
+                bool alive=lightLink.SceneAlive;
+                var post=stage switch{1=>"UI 前",2=>"帧尾",3=>"REST 冲突",7=>"输出链冲突",_=>"等待 UI 识别"};
+                lightDetails=$"后期参数 {matched}/{LightLook.Effects} · 场景连接 {alive} · {post}";
+                lightMessage=matched==0?"未检测到特效，请检查路径和预设":
+                    stage is 3 or 7?post:!alive?"等待场景连接":"内置光照运行中";
             }
         }catch(Exception e){
             StopLightLink(e is FileNotFoundException?"等待渲染组件建立通信":e.Message);

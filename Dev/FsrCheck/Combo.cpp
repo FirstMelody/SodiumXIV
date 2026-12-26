@@ -262,17 +262,28 @@ int main(int argc,char** argv){
             if(progressStatus(h,info,t+599)!=1||progressStatus(h,info,t+601)!=-1001)return 179;
         }
         puts("PASS: game thread hitch is not an output stall, real stalls still time out");
-        if(EarlyWait::budgetUs(0,1100,0)||EarlyWait::budgetUs(299,1100,0)||EarlyWait::budgetUs(4000,0,0)||
-           EarlyWait::budgetUs(4000,9000,100)||EarlyWait::budgetUs(4000,1100,-1)||
-           EarlyWait::budgetUs(4000,1100,100)!=1300||EarlyWait::budgetUs(4000,1100,5000)!=EarlyWait::marginUs)return 180;
-        for(UINT sleep=0;sleep<20000;sleep+=97)for(UINT lead=0;lead<20000;lead+=89)
-            if(EarlyWait::budgetUs(sleep,lead,50)>EarlyWait::limitUs)return 181;
-        unsigned mean=0;
-        for(int i=0;i<64;++i)mean=EarlyWait::average(mean,8000);
-        if(mean!=8000)return 186;
-        for(int i=0;i<64;++i)mean=EarlyWait::average(mean,0);
-        if(mean>=EarlyWait::usefulSleepUs)return 187;
-        puts("PASS: early Reflex wait is bounded and off while Reflex is idle");
+#ifdef SODIUM_DLSSG
+        {
+            sodium::HostApi host{};
+            host.active=[]{return 1;};
+            host.pending=[]{return 0;};
+            host.begin=[]{return 0;};
+            UnifiedSession stream;
+            auto& e=*stream.e;
+            e.useNv=e.unified=true;
+            e.initialized=true;
+            e.nv=&host;
+            UINT us=0;
+            for(int requested:{0,1}){
+                if(latencyStart(&e,requested,0,&us)!=0||e.nvReflexSleep.load()!=0)return 180;
+            }
+            if(e.beginNv()!=0)return 181;
+            UINT64 timings[]{0,1};
+            nvReflexTiming(&e,timings);
+            if((timings[0]&0xfffff)!=1||timings[1])return 186;
+            puts("PASS: only the Streamline output worker starts Reflex");
+        }
+#endif
         UnifiedSession idle;
         idle.e->initialized=true;
         if(progressStatus(idle,info,start+30000)!=0)return 74;

@@ -25,6 +25,6 @@ internal static class NvidiaDriver
         string api=$"{version/1000}.{version%1000/10}";
         log($"第三方补帧 · CUDA 驱动接口 {api}");
         if(version>=13000)return null;
-        return $"当前 CUDA 驱动接口为 {api}。第三方补帧需要 NVIDIA R580 或更新驱动（CUDA 13.0+）。请更新显卡驱动并重启电脑，无需安装 CUDA Toolkit。也可改用 FSR FG。";
+        return "请将显卡驱动升级至 R580+ 并重启电脑，或改用 FSR FG";
     }
 }

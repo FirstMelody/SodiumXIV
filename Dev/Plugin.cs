@@ -46,7 +46,7 @@ public sealed partial class Plugin : IDalamudPlugin
             try {
                 var source=path??await cache.Download(version);
                 message="正在验证签名并备份游戏文件…";
-                var result=runtime.Swap(source,version,path==null);
+                var result=runtime.Swap(source,version,path==null,Write);
                 message=result.Message;
                 if(result.Replaced){
                     AppDomain.CurrentDomain.SetData(RestartKey,version);
@@ -62,6 +62,8 @@ public sealed partial class Plugin : IDalamudPlugin
             Write(message);
         });
     }
+    private readonly object viewportGate=new();
+    private Task<ViewportLookup?>? viewportLookup;
     private bool visible,mainCommand,legacyCommand;
     private int shuttingDown;
     private long nextScan;
@@ -222,10 +224,25 @@ public sealed partial class Plugin : IDalamudPlugin
         UpdateDtr(Environment.TickCount64);
         UpdateLightLook();
     }
+    private void StartViewportLookup(bool enabled)
+    {
+        if(!enabled)return;
+        lock(viewportGate){
+            if(viewportLookup!=null||Volatile.Read(ref shuttingDown)!=0)return;
+            // Harmony initialization is expensive. Never do it on a frame.
+            viewportLookup=Task.Run(()=>{
+                if(Volatile.Read(ref shuttingDown)!=0)return null;
+                try{return ViewportLookup.Install(typeof(IDalamudPluginInterface).Assembly);}
+                catch(Exception ex){Write("卫月浮窗 · 保留原识别方式 · "+ex.GetBaseException().Message);return null;}
+            });
+        }
+    }
+
     private void Draw()
     {
         fg?.Drawn();
         fg?.QueueOutput();
+        if(viewportLookup==null)StartViewportLookup((ImGui.GetIO().ConfigFlags&ImGuiConfigFlags.ViewportsEnable)!=0);
         PollCatalog();
         PollLibraries();
         bool hidden=HidePluginUi();
@@ -403,11 +420,6 @@ public sealed partial class Plugin : IDalamudPlugin
             if(state.ColorReport is {Length:>0} color)Detail(color);
         }
         if(fg is {} gen){
-            bool workerOnly=gen.ReflexWorkerOnly;
-            if((gen.WantsStreamline&&!gen.ExternalPacing||workerOnly)&&Switch("Reflex 固定到输出线程（仅本次）",ref workerOnly)){
-                gen.ReflexWorkerOnly=workerOnly;
-                log.Info(workerOnly?"Reflex 测试 · 固定输出线程":"Reflex 测试 · 恢复自动调度");
-            }
             bool keep=gen.PendingSettings?.Flip??quality.PreferFlip;
             if(Switch("常驻 Flip",ref keep)){
                 outputDraft=null;
@@ -680,7 +692,6 @@ public sealed partial class Plugin : IDalamudPlugin
         if(message.Length>0)ImGui.TextWrapped(message);
         if(error.Length>0)ImGui.TextWrapped(error);
         if(log.Failure is {} failure)ImGui.TextWrapped("日志写入失败 · "+failure);
-        ImGui.TextColored(changed?Warn:Subtle,changed?"文件已更换，需重启游戏":"修改后需重启游戏");
 
     }
     private void DrawRuntimeStatus()
@@ -750,6 +761,9 @@ public sealed partial class Plugin : IDalamudPlugin
         reportCancel.Dispose();
         cleanup.Run(DisposeLightLook);
         cleanup.Run(DisposeQuality);
+        Task<ViewportLookup?>? lookup;
+        lock(viewportGate)lookup=viewportLookup;
+        cleanup.Run(()=>lookup?.GetAwaiter().GetResult()?.Dispose());
         cleanup.Release(outputRateFont);
         cleanup.Release(gpuLoad);
         cleanup.Release(presentation);

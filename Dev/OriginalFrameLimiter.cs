@@ -12,7 +12,8 @@ internal sealed class OriginalFrameLimiter : IDisposable
     private long previousPeriod;
     private volatile float ratio;
     internal float SubmissionRatio=>ratio;
-    private long waited;
+    private long waited,totalWaited;
+    internal long TotalWaited=>Interlocked.Read(ref totalWaited);
     private int spareWindows;
     private volatile int probe;
     private long nextProbe;
@@ -121,7 +122,10 @@ internal sealed class OriginalFrameLimiter : IDisposable
                 remaining=next-Stopwatch.GetTimestamp();
             }
             long end=Stopwatch.GetTimestamp();
-            if(!Background)Interlocked.Add(ref waited,end-now);
+            if(!Background){
+                Interlocked.Add(ref waited,end-now);
+                Interlocked.Add(ref totalWaited,end-now);
+            }
             now=end;
         }
         // Preserve average cadence for small timer errors. Never catch up after a long frame.

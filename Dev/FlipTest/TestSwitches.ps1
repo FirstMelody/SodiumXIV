@@ -43,6 +43,8 @@ foreach($cuda in $true,$false){
     if($support.Invoke($null,@(-3118,[uint32]0,$cuda)) -notmatch '重启游戏'){throw 'Missing Streamline restart guidance'}
     $hint=$support.Invoke($null,@(-3104,[uint32]4,$cuda))
     if(!$hint.StartsWith($label) -or $hint -notmatch '硬件加速 GPU 计划.*HAGS.*重启电脑'){throw "Missing HAGS instructions: $hint"}
+    $unknown=$support.Invoke($null,@(-3104,[uint32]153,$cuda))
+    if($unknown -match '0x' -or $unknown -notmatch '诊断包'){throw "Unknown SDK error leaked into the UI: $unknown"}
     $hint=$support.Invoke($null,@(-3104,[uint32]7,$cuda))
     if($hint -match 'HAGS' -or $hint -notmatch '显卡不受支持'){throw "Wrong GPU error: $hint"}
 }
@@ -1790,10 +1792,13 @@ foreach($cancelled in $false,$true){
     }finally{$done.Dispose();$probe.Dispose()}
 }
 'PASS: Intel XeFG switch during cancelled SDK startup and delayed Streamline retirement'
-# Harmony is reserved for the AcrylicXIV nameplate patch.
+# Restrict Harmony to the two reviewed targets. CleanWindow must remain notice-only.
 $members=[Reflection.BindingFlags]'NonPublic,Public,Instance,Static,DeclaredOnly'
 $harmonyUsers=@($asm.GetTypes()|Where-Object{$_.GetFields($members).FieldType.Namespace -contains 'HarmonyLib'}|ForEach-Object FullName)
-if(($harmonyUsers -join ',') -ne 'FramePerfect.AcrylicNameplates' -or $type.GetMethod('SetCaptureConflict',$flags)){
+if((($harmonyUsers | Sort-Object) -join ',') -ne 'FramePerfect.AcrylicNameplates,FramePerfect.ViewportLookup'){
+    throw "Unexpected Harmony dependency: $harmonyUsers"
+}
+if($type.GetMethod('SetCaptureConflict',$flags)){
     throw 'CleanWindow detour dependency or output guard still present'
 }
 $noticeType=$asm.GetType('FramePerfect.CleanWindowCompat',$true)

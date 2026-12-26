@@ -7,8 +7,10 @@ static void Check(bool ok,string reason)
 }
 {
     string? Probe(int version)=>NvidiaDriver.CompatibilityError(true,()=>version,_=>{});
-    var old=Probe(12070);
-    Check(old!=null&&old.Contains("12.7")&&old.Contains("R580")&&old.Contains("FSR FG"),"RTX 3050 old driver");
+    string detail="";
+    var old=NvidiaDriver.CompatibilityError(true,()=>12070,s=>detail=s);
+    Check(detail.Contains("12.7")&&old!=null&&old.Contains("R580")&&old.Contains("FSR FG")&&!old.Contains("12.7"),
+        "RTX 3050 driver action with API version in diagnostics");
     Check(Probe(12090)!=null&&Probe(13000)==null&&Probe(13010)==null&&Probe(14000)==null,"CUDA driver floor");
     Check(Probe(0)==null&&Probe(-1)==null&&Probe(1)==null,"unknown CUDA version leaves SDK checks intact");
     Check(NvidiaDriver.CompatibilityError(false,()=>throw new Exception("unexpected CUDA query"),_=>{})==null,"official runtime");
@@ -497,26 +499,7 @@ Check(reserve.Cap>0,"avoid early release without GPU counters");
 for(int i=0;i<7;i++)reserve.Observe(true,29,1000,-1,3);
 Check(reserve.Cap==0,"eventual recovery without GPU counters");
 
-var placement=new ReflexPlacement();
-for(int i=0;i<3;i++)placement.Report(false,100);
-Check(!placement.TryEarly(349)&&placement.TryEarly(350),"Reflex hold");
-placement.Report(true,350);
-placement.Report(false,351);
-placement.Report(false,352);
-placement.Report(true,353);
-placement.Report(false,354);
-Check(placement.TryEarly(355),"intermittent misses do not disable early Reflex");
-placement.Reset();
-Check(placement.TryEarly(200),"resume");
-for(int i=0;i<3;i++)placement.Report(false,400);
-Check(!placement.TryEarly(401,true)&&!placement.TryEarly(700,true),"worker override ignores retry deadline");
-Check(placement.TryEarly(701),"automatic Reflex resumes after worker override");
-placement.Report(false,702);
-placement.Report(false,703);
-Check(!placement.TryEarly(704,true),"worker override blocks frame start");
-placement.Report(false,705);
-Check(placement.TryEarly(706),"worker override clears previous miss streak");
-Console.WriteLine("PASS queue pressure, recovery and Reflex hysteresis");
+Console.WriteLine("PASS queue pressure and recovery");
 
 var offscreen=new SceneTarget();
 Check(!offscreen.Match(1,false,true,false,false),"scene color");
@@ -614,6 +597,24 @@ for(int i=0;i<9;i++){
 }
 Check(routing.Enter(2)&&!routing.Update(2,false)&&!routing.Enter(2),"disable after early wait");
 Console.WriteLine("PASS early wait pairing, missing ticks, thread changes and opt-out");
+{
+    var trace=new PresentHistory();
+    static long Tick(int ms)=>ms*System.Diagnostics.Stopwatch.Frequency/1000;
+    PresentTrace Frame(int start,int original,int end,int thread=5,int gc=0,int wait=0,int hits=0)=>
+        new(Tick(start),Tick(original),Tick(end),thread,gc*10000L,Tick(wait),hits);
+    Check(trace.Record(Frame(10,11,12,5,0,0,3))==null,"first frame");
+    Check(trace.Record(Frame(26,28,88,5,3,9,4))?.Contains("卫月浮窗帧") is true,"normal viewport sample");
+    var line=trace.Record(Frame(96,97,99,5,7,12,5));
+    Check(line!=null&&line.Contains($"间隔 {70:F2} ms")&&line.Contains($"前处理 {2:F2}")&&
+          line.Contains($"原呈现段 {60:F2}")&&line.Contains($"帧间 {8:F2}")&&
+          line.Contains($"GC {4:F2}")&&line.Contains($"限帧等待 {3:F2}")&&line.Contains("快速识别 1"),"previous Present and overlapping counters");
+    Check(trace.Record(Frame(166,168,169,5,7,12,5))==null&&trace.Sequence==3,"throttle logs only");
+    Check(trace.Record(Frame(1166,1167,1168))==null&&trace.Read(new float[12],out _,out _)==0,"discontinuity");
+    Check(trace.Record(Frame(1236,1237,1238,7))==null&&trace.Record(Frame(1306,1307,1308,0))==null&&
+          trace.Record(Frame(1376,1377,1378))==null,"thread and active output transitions");
+    Check(trace.Record(Frame(1446,1447,1448))!=null,"resumed spike");
+    Console.WriteLine("PASS long Present intervals, phase attribution, overlap counters, throttling and discontinuities");
+}
 var history=new PresentHistory();
 var scratch=new float[512];
 var fixture=new List<float>();
@@ -648,7 +649,8 @@ var life=new CallbackLifetime();
 static void Sample(PresentHistory h,CallbackLifetime callbacks,float[] buffer){
     for(int i=0;i<100000;i++){
         using var lease=callbacks.Enter();
-        h.Add(8);
+        long stamp=(i+1)*System.Diagnostics.Stopwatch.Frequency/125;
+        h.Record(new(stamp,stamp+1,stamp+2,1,GC.GetTotalPauseDuration().Ticks,0,0));
         if(i%30==0)h.Read(buffer,out _,out _);
     }
 }

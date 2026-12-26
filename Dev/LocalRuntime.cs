@@ -14,7 +14,7 @@ internal sealed class LocalRuntime(string game, string directory)
         using var s=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read | FileShare.Delete);
         return Convert.ToHexString(SHA256.HashData(s));
     }
-    internal (string Message,bool Replaced) Swap(string source,string expected,bool upgradeOnly=false)
+    internal (string Message,bool Replaced) Swap(string source,string expected,bool upgradeOnly=false,Action<string>? log=null)
     {
         Directory.CreateDirectory(directory);
         using var gate = new FileStream(Path.Combine(directory,"swap.lock"), FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
@@ -49,8 +49,9 @@ internal sealed class LocalRuntime(string game, string directory)
                 catch { File.Move(prior,Target); throw; }
             }
             if(Hash(Target)!=next) throw new IOException("安装后校验失败，备份位于 "+save);
-            try { File.Delete(prior); } catch(Exception e) when (e is IOException or UnauthorizedAccessException) { return ("已安装 "+expected+"，重启游戏生效。旧文件仍被占用："+prior,true); }
-            return ("已安装 "+expected+"，完全退出并重启游戏后生效",true);
+            try { File.Delete(prior); }
+            catch(Exception e) when (e is IOException or UnauthorizedAccessException) { log?.Invoke("旧 DLSS 文件未清理 · "+Path.GetFileName(prior)); }
+            return ("已安装 "+expected,true);
         }
         finally
         {

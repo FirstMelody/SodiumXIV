@@ -76,17 +76,17 @@ internal sealed unsafe partial class FrameGeneration
         log(ColorReport);
     }
     private static string ColorError(int code)=>code switch{
-        -4101=>"后缓冲格式或采样不支持，请使用单采样 RGBA8、RGB10A2 或 RGBA16F",
-        ColorChanged=>"游戏后缓冲或显示器色彩模式已变化，请重新启用输出",
-        -4103=>"显示器或补帧运行库无法启用目标色彩空间，请检查 Windows HDR 设置",
-        -4104=>"XeFG 和兼容版 DLSSG 暂不支持 FP16 scRGB，请改用 HDR10 或 FSR FG",
-        -4105=>"输出交换链的真实格式或尺寸不匹配，请检查其他画面插件",
-        -4106=>"无法判断 10 位后缓冲的显示模式，请检查当前显示器后重试",
+        -4101=>"请使用单采样 RGBA8、RGB10A2 或 RGBA16F",
+        ColorChanged=>"画面格式已变化，请重新启用输出",
+        -4103=>"色彩模式不可用，请检查 Windows HDR 设置",
+        -4104=>"不支持 scRGB，请改用 HDR10 或 FSR FG",
+        -4105=>"画面格式或尺寸不符，请检查其他画面插件",
+        -4106=>"无法识别 10 位色彩，请在补帧页手动选择",
         -4108=>"输出尺寸超出 Direct3D 纹理范围或原窗口尺寸小于 640×360",
-        OutputSizeMismatch=>"游戏输出分辨率与窗口客户区或深度纹理尺寸不匹配，请检查窗口设置",
-        -4110=>"当前显卡不支持补帧所需的 Direct3D 功能或输出纹理格式",
-        -4111=>"ReShade 组件（如 RenoDX HDR10）接管了后缓冲，当前方式取不到画面，请在 ReShade 中启用 SodiumXIV 并改用常驻 Flip",
-        LegacyBridgeMismatch=>"当前补帧桥仅支持 8 位 RGBA8，请更新 SodiumXIV 及其原生桥并重启游戏",
+        OutputSizeMismatch=>"画面尺寸不匹配，请检查窗口设置",
+        -4110=>"显卡不支持当前补帧模式",
+        -4111=>"请在 ReShade 中启用 SodiumXIV 附加组件并开启常驻 Flip",
+        LegacyBridgeMismatch=>"请更新 SodiumXIV 并重启游戏",
         _=>""
     };
     // The native colour gate runs before launching the presentation worker.
@@ -98,9 +98,10 @@ internal sealed unsafe partial class FrameGeneration
         CloseCombined();
         pendingMode=OutputMode.FsrFlip;
         pendingTrial=false;
-        ComboNote("当前引擎不支持 FP16 scRGB，本次改用 FSR FG + Flip，保留已保存的引擎设置");
+        ComboNote("当前引擎不支持 scRGB，暂用 FSR FG");
         return true;
     }
+    private void LogColorError(int code)=>log($"色彩输出错误 · {code} · {ColorReport} · 0x{ErrorDetail:X8}");
     private void StopColorOutput(int code){
         if(code==OutputSizeMismatch){
             // During a resize the HWND and the swap chain can update in
@@ -120,10 +121,8 @@ internal sealed unsafe partial class FrameGeneration
         // Never re-open the same unsupported surface once per auto-recovery
         // window. An explicit request re-arms Flip without changing preferences.
         flipBlocked=true;
-        string reason=ColorError(code);
-        if(ColorReport.Length!=0)reason+=" · "+ColorReport;
-        if(engine!=0)reason+=$" · 0x{detail(engine):X8}";
-        ComboFail(reason);
+        LogColorError(code);
+        ComboFail(ColorError(code));
         CloseCombined();
     }
     private void RebuildColorOutput(long now){

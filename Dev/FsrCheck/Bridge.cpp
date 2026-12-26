@@ -1,5 +1,4 @@
 #include "AdaptiveMultiplier.h"
-#include "EarlyWait.h"
 #include "OutputSize.h"
 #include <windows.h>
 #include "../FlipTest/Borderless.h"
@@ -147,33 +146,16 @@ struct Engine {
     // Each packed total has its own sample count so a poll mid-frame
     // cannot divide a wait by the number of presents from another interval.
     std::atomic<UINT64> nvProducerWait{},nvCopyWait{};
-    std::atomic<UINT64> nvReflexSleep{},nvEarlyWait{};
-    std::atomic<UINT> nvSleepUs{},nvLeadUs{};
+    std::atomic<UINT64> nvReflexSleep{};
     static UINT64 packed(long long us){return (UINT64(us)<<20)+1;}
     int beginNv(){
         const auto start=steady_clock::now();
         int rc=nv->begin();
         if(!rc){
             const auto us=duration_cast<microseconds>(steady_clock::now()-start).count();
-            nvSleepUs=EarlyWait::average(nvSleepUs,us);
             nvReflexSleep.fetch_add(packed(us),std::memory_order_relaxed);
         }
         return rc;
-    }
-    // Producer only, bounded to 2 ms. Yield instead of using a timer whose
-    // resolution could turn a short wait into a whole system tick.
-    bool awaitPresented(){
-        auto done=[&]{return !busy&&(!rendering||nvPresented);};
-        if(done())return true;
-        const auto start=steady_clock::now();
-        const UINT budget=EarlyWait::budgetUs(nvSleepUs,nvLeadUs,duration_cast<microseconds>(start-queuedAt).count());
-        if(!budget)return false;
-        const auto deadline=start+microseconds(budget);
-        bool ready=false;
-        while(!(ready=done())&&!stopping&&!fault&&steady_clock::now()<deadline)
-            if(!SwitchToThread())YieldProcessor();
-        nvEarlyWait.fetch_add(packed(duration_cast<microseconds>(steady_clock::now()-start).count()),std::memory_order_relaxed);
-        return ready;
     }
     int timedReady(ID3D12Fence* source,UINT64 value,std::atomic<UINT64>& total){
         const auto start=steady_clock::now();
@@ -196,7 +178,6 @@ struct Engine {
     std::atomic<unsigned> nvPolicy{2},nvActual{2},nvLimit{};
     unsigned acceptedMax=2;
     bool multiplierRejected{};
-    steady_clock::time_point earlyAt{};
     bool useNv{};
 #else
 #ifdef FPCN_COMBO_TEST
@@ -220,7 +201,7 @@ struct Engine {
         int gpu=sample && GetTickCount64()-(sample>>8)<1700 ? int(sample&255)-2 : -1;
         return adaptive.choose(policy,cap,dt,busyInputs.exchange(0),gpu,previousPresents);
     }
-    // Sleep belongs to the producer. Only shutdown waits for an outstanding
+    // XeLL and Anti-Lag run on the producer. Only shutdown waits for a pending
     // call. The worker never holds this mutex while rendering or presenting.
     std::mutex latencyLifetime;
     al2::Context anti{};
@@ -233,16 +214,9 @@ struct Engine {
     int startLatency(bool active,bool requestAmd){
         std::unique_lock lock(latencyLifetime,std::try_to_lock);
         if(!lock||!initialized||stopping||fault||!unified)return 0;
-#ifdef SODIUM_DLSSG
-        if(useNv){
-            // Once Present consumes the token, only fence retirement remains.
-            // The producer cannot publish another frame until this call returns.
-            if(!active||!awaitPresented()||fault||!nv->active()||nv->pending())return 0;
-            if(int r=beginNv()){fault=r==sodium::outOfVram?-3122:-3110;return 0;}
-            earlyAt=steady_clock::now();
-            return 3;
-        }
-#endif
+        // Only the output worker may own a Streamline token, including
+        // when called by a managed client that still requests early Reflex.
+        if(useNv)return 0;
         if(useIntel){
             if(!active){openMarker=0;sampleComplete=false;return 0;}
             if(intel.markerError)return -1;
@@ -1390,7 +1364,7 @@ struct Engine {
         float x,y,sx,sy,delta;
         bool cut,hud,plain,dual;
     };
-    std::atomic<bool> rendering{},nvWarming{},nvPresented{};
+    std::atomic<bool> rendering{},nvWarming{};
     Snapshot takeFrame(){
         Snapshot data{frame,rw,rh,jx,jy,mx,my,dt,reset,isolated,queuedPlain,queuedDual};
         if(retainHistory()){
@@ -1406,7 +1380,6 @@ struct Engine {
             workMarker=queuedMarker;workBegin=workMarker?queuedBegin:steady_clock::time_point{};
         }
         workAt=queuedAt;
-        nvPresented=false;
         rendering=true;
         busy=false;
         return data;
@@ -1740,10 +1713,6 @@ struct Engine {
 #ifdef SODIUM_DLSSG
         const auto waitStart=steady_clock::now();
         if(useNv&&!plainOutput){
-            // No more host calls until the next takeFrame. Keep rendering set
-            // for teardown and tests, and leave every texture fence intact.
-            nvLeadUs=EarlyWait::average(nvLeadUs,duration_cast<microseconds>(steady_clock::now()-workAt).count());
-            nvPresented=true;
             // Wait for the SDK to finish reading this slot,
             // not for the last interpolated flip. The allocator still uses
             // displayFence, as do transitions and final teardown.
@@ -1901,7 +1870,8 @@ struct Engine {
             }
             plainOutput=plain;
             if(!plain){
-                if(nv->pending()&&steady_clock::now()-earlyAt>milliseconds(250)){
+                // A token left here cannot belong to a future game frame.
+                if(nv->pending()){
                     if(int r=nv->stop())return failure(r,-3120);
                     if(int r=nv->enable())return failure(r,-3109);
                     reset=true;
@@ -1913,7 +1883,7 @@ struct Engine {
                     if(int r=nv->update(2))return failure(r,-3109);
                 }
                 nvActual=nv->multiplier();
-                if(!nv->pending())if(int r=beginNv())return failure(r,-3110);
+                if(int r=beginNv())return failure(r,-3110);
             }
             int rc=presentUnified(frame,false,dt,reset,&data);
             nvWarming=false;

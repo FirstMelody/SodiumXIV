@@ -78,14 +78,17 @@ internal sealed class StreamlineInstaller(string dir)
                 CudaInstalled=Compatible&&missing.Length==0;
                 var required=missing.Where(a=>cuda||!Kernel(a)).ToArray();
                 if(required.Length!=0){
-                    if(!install){Status=$"缺失或校验失败 · {required[0].Name}";return;}
+                    if(!install){
+                        Status=assets.Any(a=>File.Exists(Path.Combine(folder,a.Name)))?"需要修复":"未安装";
+                        return;
+                    }
                     await Repair(folder,required);
                     foreach(var asset in required)
                         if(!Valid(Path.Combine(folder,asset.Name),asset.Hash))throw new IOException("安装校验失败 · "+asset.Name);
                     Installed=true;
                     CudaInstalled=Compatible&&(cuda||!missing.Any(Kernel));
                 }
-                Status=install?"已校验 · 请完全重启游戏":"已校验";
+                Status=install?"已校验 · 请重启游戏":"已校验";
             }catch(Exception ex){
                 if(!cuda)Installed=false;
                 CudaInstalled=false;
