@@ -37,13 +37,27 @@ internal sealed partial class DllUpdater
     }
 
     internal const string Compatible="310.9.16";
+    private static readonly Version CompatibleVersion=Version.Parse(Compatible);
     private const string CompatibleHash="D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E";
     internal static bool NeedsUpgrade(string current,string target)=>
         Version.TryParse(current,out var installed)&&Version.TryParse(target,out var next)&&next>installed;
 
+    internal static (string Status,string? Update) VersionInfo(string installed,string latest,bool offline)
+    {
+        if(!Version.TryParse(installed,out var current))return ("未检测到",null);
+        Version.TryParse(latest,out var available);
+        var target=available>CompatibleVersion?available:CompatibleVersion;
+        var update=target>current?target.ToString():null;
+        if(offline)return ("离线清单",update);
+        if(available==null)return ("待检查",update);
+        if(update!=null)return ("有更新",update);
+        return (current>available?"本地版本较新":"已是最新",null);
+    }
+
     public void Fetch()
     {
         if (Interlocked.Exchange(ref busy, 1) != 0) return;
+        State="";
         _ = Task.Run(async () =>
         {
             try
@@ -58,7 +72,6 @@ internal sealed partial class DllUpdater
 
     private async Task CheckCore(CancellationToken ct)
     {
-        this.State = "正在查询 NVIDIA 官方版本…";
         var (release,offline)=await GitHubMetadata.Get(Http,Root,Repo,ct);
         var asset=release.Files[DllName];
         LatestSha=asset.Sha;
@@ -66,8 +79,6 @@ internal sealed partial class DllUpdater
         LatestUrl=$"https://raw.githubusercontent.com/{Repo}/{release.Tag}/{RepoPath}";
         LatestVersion=release.Tag.TrimStart('v');
         Offline=offline;
-        if(offline){State="离线版本清单 · "+LatestVersion;return;}
-        State = File.Exists(PathFor(LatestVersion)) ? $"最新版本 {LatestVersion} 已缓存" : $"可下载 {LatestVersion}（{LatestSize / 1048576.0:0.0} MB）";
     }
 
     internal async Task<string> Download(string version)

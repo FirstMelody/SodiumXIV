@@ -67,6 +67,21 @@ foreach($v in '310.6.0','310.9.16','311.0.0','','unknown'){
     if($upgrade.Invoke($null,@($v,'310.9.16')) -ne ($v -eq '310.6.0')){throw "Unexpected DLSS upgrade decision for $v"}
 }
 'PASS: DLSS upgrade only for known older versions'
+$versionInfo=$asm.GetType('FramePerfect.DllUpdater',$true).GetMethod('VersionInfo',$static)
+foreach($case in @(
+    @('310.9.16','310.9.16',$false,'已是最新',$null),
+    @('310.6.0','310.9.16',$false,'有更新','310.9.16'),
+    @('310.9.16','310.10.0',$false,'有更新','310.10.0'),
+    @('311.0.0','310.9.16',$false,'本地版本较新',$null),
+    @('310.9.16','310.9.16',$true,'离线清单',$null),
+    @('310.6.0','310.9.16',$true,'离线清单','310.9.16'),
+    @('310.6.0','',$false,'待检查','310.9.16'),
+    @('','310.9.16',$false,'未检测到',$null)
+)){
+    $info=$versionInfo.Invoke($null,$case[0..2])
+    if($info.Item1 -ne $case[3] -or $info.Item2 -ne $case[4]){throw "Wrong DLSS status or update target for $case"}
+}
+'PASS: DLSS installed version, update target, offline and missing files'
 $blob=$asm.GetType('FramePerfect.RuntimeManager+Bundle',$true).GetMethod('Blob',$static)
 $fixture=Join-Path $PSScriptRoot '../obj/RuntimeFixture'
 New-Item -ItemType Directory -Force "$fixture/FSR","$fixture/XeSS"|Out-Null

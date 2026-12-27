@@ -73,7 +73,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private static readonly string[] DisplayOptions=["ScreenMode","FullScreenWidth","FullScreenHeight","Refreshrate","ScreenWidth","ScreenHeight"];
     private string chainInfo = "";
     private long nextChainRead;
-    private string[] versions = [];
+    private string[] downloaded = [];
 
 
     public Plugin(IDalamudPluginInterface pi, Dalamud.Plugin.Services.ICommandManager commands, Dalamud.Plugin.Services.IGameConfig config, Dalamud.Plugin.Services.IFramework framework)
@@ -172,9 +172,7 @@ public sealed partial class Plugin : IDalamudPlugin
                 original=data.Installed;
                 librariesScanned=true;
                 saved=data.Backup;
-                var previous=versions.ElementAtOrDefault(selectedVersion);
-                versions=data.Versions;
-                selectedVersion=Math.Max(0,Array.IndexOf(versions,previous));
+                downloaded=data.Versions;
                 if(!changed&&!busy&&data.Modules is {} loaded&&modules!=loaded){
                     modules=loaded;
                     Write("进程模块 "+modules);
@@ -451,6 +449,11 @@ public sealed partial class Plugin : IDalamudPlugin
         ImGui.TextWrapped(presentation.Report);
         ImGui.TextWrapped(chainInfo);
         DrawRenderDetails();
+        if(nrScan is {IsCompletedSuccessfully:true} scanNr){
+            var nr=scanNr.Result;
+            if(nr.BridgeVersion!=""||nr.ModelVersion!="")
+                ImGui.TextWrapped($"DLSS NR · 桥接库 {nr.BridgeVersion} · 模型 {nr.ModelVersion}");
+        }
         if(fg!=null)ImGui.TextWrapped(fg.Combined?fg.ComboStatus:fg.Flip?fg.FlipStatus:fg.Status);
         ImGui.TextWrapped(modules==""?"未发现 DLSS 模块":modules);
     }
@@ -542,6 +545,9 @@ public sealed partial class Plugin : IDalamudPlugin
         if(!open)DismissOffer();
     }
 
+    private (string Installed,string Latest,bool Offline,string[] Files) dlssInputs;
+    private (string Status,string? Update) dlssVersion;
+    private string[] otherVersions=[];
     private int selectedVersion;
     private bool confirmRestore;
     private void DrawLibrary()
@@ -553,16 +559,6 @@ public sealed partial class Plugin : IDalamudPlugin
             if(!checkedLibraries&&!showPrompt){checkedLibraries=true;CheckLibraries(false);}
             if(Primary("检查全部"))CheckLibraries();
         }else ImGui.TextColored(Subtle,"正在处理运行库…");
-        if(fg is {AdapterReady:true,Rtx:true}){
-            Row("DLSS");
-            ImGui.TextUnformatted(original==""?"未安装":original);
-            ImGui.SameLine(Em*18);
-            ImGui.TextColored(Subtle,changed?"待重启":cache.Busy?"检查中":cache.State.StartsWith("操作失败")?"检查失败":RuntimeCatalog.Newer(original,cache.LatestVersion)?"本地新版":cache.Offline?"离线清单":cache.LatestVersion==original&&original!=""?"最新":
-                cache.LatestVersion!=""?"官方 "+cache.LatestVersion:"查看详情");
-            if(busy)ImGui.TextWrapped(cache.State.StartsWith("正在")?cache.State:message);
-            else if(message.StartsWith("操作失败"))ImGui.TextWrapped(message);
-            else if(cache.State.StartsWith("操作失败"))ImGui.TextWrapped(cache.State);
-        }
         if(manager!=null){
             DrawBundle(manager.Fsr,["Flip / FSR FG"]);
             DrawBundle(manager.FsrSr,["FSR 超分"]);
@@ -574,19 +570,15 @@ public sealed partial class Plugin : IDalamudPlugin
                 if(fg.HasOptionalFg||xe.Compatible)DrawStreamline(xe,true);
             }
         }
-        if((fg?.Rtx==true||saved!="")&&ImGui.CollapsingHeader("DLSS 下载、安装与恢复"))DrawDlssLibrary();
+        if(fg?.Rtx==true||saved!="")DrawDlssLibrary();
         if(fg is {AdapterReady:true,Rtx:true} gen){
-            if(!nrInstalling){
-                var nrState=CheckNrFiles().State;
-                if(nrState is NrInstaller.State.NativeUpgrade or NrInstaller.State.Update)
-                    ImGui.TextColored(Subtle,"DLSS NR 有可用更新");
-                else if(nrState==NrInstaller.State.Repair)ImGui.TextColored(Warn,"DLSS NR 需要修复");
-            }
             if(expandNr){ImGui.SetNextItemOpen(true);expandNr=false;}
             var nr=CheckNrFiles();
-            string title=nr.State switch{
-                NrInstaller.State.Newer=>$"DLSS NR · 本地新版 {nr.BridgeVersion} / {nr.ModelVersion}",
-                _ when nr.Loadable=>$"DLSS NR · 桥接库 {nr.BridgeVersion} · 模型 {nr.ModelVersion}",
+            string title=nrInstalling?"DLSS NR · 安装中":nr.State switch{
+                NrInstaller.State.NativeUpgrade or NrInstaller.State.Update=>"DLSS NR · 有更新",
+                NrInstaller.State.Repair=>"DLSS NR · 需要修复",
+                NrInstaller.State.Newer=>"DLSS NR · 本地版本较新",
+                _ when nr.Loadable=>"DLSS NR · 已安装",
                 _=>"DLSS NR · 神经渲染"
             };
             if(ImGui.CollapsingHeader(title+"###nrLibrary"))DrawNrDownload(gen);
@@ -658,43 +650,46 @@ public sealed partial class Plugin : IDalamudPlugin
     }
     private void DrawDlssLibrary()
     {
-        Row("游戏目录");
-        ImGui.TextUnformatted(original==""?"未安装":original);
+        var inputs=(original,cache.LatestVersion,cache.Offline,downloaded);
+        if(dlssInputs!=inputs){
+            dlssInputs=inputs;
+            dlssVersion=DllUpdater.VersionInfo(original,inputs.LatestVersion,inputs.Offline);
+            var previous=otherVersions.ElementAtOrDefault(selectedVersion);
+            otherVersions=downloaded.Where(v=>v!=original&&v!=dlssVersion.Update).ToArray();
+            selectedVersion=Math.Max(0,Array.IndexOf(otherVersions,previous));
+        }
+        var (status,update)=dlssVersion;
+        if(busy)status="安装中";
+        else if(cache.Busy)status="检查中";
+        else if(cache.State.StartsWith("操作失败"))status="检查失败";
+        else if(changed)status="待重启";
+        var title=original==""?$"DLSS · {status}###dlssLibrary":$"DLSS {original} · {status}###dlssLibrary";
+        bool open=ImGui.CollapsingHeader(title);
+        if(busy)ImGui.TextWrapped(cache.State.StartsWith("正在")?cache.State:message);
+        else if(cache.State.StartsWith("操作失败"))ImGui.TextWrapped(cache.State);
+        else if(message.StartsWith("操作失败"))ImGui.TextWrapped(message);
+        if(!open||busy||cache.Busy)return;
+
+        if(Primary("检查更新")){Refresh();cache.Fetch();}
         ImGui.SameLine();
-        ImGui.TextColored(Subtle,"   首次备份  "+(saved==""?"无":saved));
-        if(!busy&&!cache.Busy){
-            if(Primary("检查更新"))cache.Fetch();
-            ImGui.SameLine();
-            var target=DllUpdater.NeedsUpgrade(DllUpdater.Compatible,cache.LatestVersion)?cache.LatestVersion:DllUpdater.Compatible;
-            if(DllUpdater.NeedsUpgrade(original,target)){
-                if(ImGui.Button($"备份并安装 {target}"))Install(null,target);
+        if(ImGui.Button("扫描本地版本"))Refresh();
+        if(update!=null){
+            var size=update==cache.LatestVersion&&!downloaded.Contains(update)?$"（{cache.LatestSize/1048576.0:0.0} MB）":"";
+            if(ImGui.Button($"备份并更新至 {update}{size}"))Install(null,update);
+        }
+        if(otherVersions.Length>0){
+            Choice("已下载",otherVersions,ref selectedVersion);
+            var selected=otherVersions[selectedVersion];
+            if(ImGui.Button("备份并安装 "+selected))Install(cache.PathFor(selected),selected);
+        }
+        if(saved!=""&&saved!=original){
+            if(ImGui.Button("恢复备份 "+saved))confirmRestore=!confirmRestore;
+            if(confirmRestore){
+                if(ImGui.Button("确认恢复 "+saved))Install(runtime.Original,saved);
                 ImGui.SameLine();
-            }
-            if(ImGui.Button("刷新本地"))Refresh();
-            if(versions.Length>1 || versions.Length==1&&versions[0]!=original){
-                selectedVersion=Math.Clamp(selectedVersion,0,versions.Length-1);
-                Choice("本地缓存",versions,ref selectedVersion);
-                var selected=versions[selectedVersion];
-                if(selected!=original&&ImGui.Button("备份并安装  "+selected))Install(cache.PathFor(selected),selected);
-            }
-            if(saved!=""&&saved!=original){
-                if(versions.Length==1&&versions[0]==original)ImGui.SameLine();
-                if(ImGui.Button("恢复备份"))confirmRestore=!confirmRestore;
-                if(confirmRestore){
-                    if(ImGui.Button("确认恢复  "+saved)){
-                        confirmRestore=false;
-                        Install(runtime.Original,saved);
-                    }
-                    ImGui.SameLine();
-                    if(ImGui.Button("取消"))confirmRestore=false;
-                }
+                if(ImGui.Button("取消"))confirmRestore=false;
             }
         }
-        if(cache.State.Length>0)ImGui.TextWrapped(cache.State);
-        if(message.Length>0)ImGui.TextWrapped(message);
-        if(error.Length>0)ImGui.TextWrapped(error);
-        if(log.Failure is {} failure)ImGui.TextWrapped("日志写入失败 · "+failure);
-
     }
     private void DrawRuntimeStatus()
     {
