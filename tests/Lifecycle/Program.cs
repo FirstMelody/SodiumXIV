@@ -477,6 +477,26 @@ class Program
         var type=asm.GetType("FramePerfect.FrameGeneration",true)!;
         using var gen=(IDisposable)Activator.CreateInstance(type,Instance|BindingFlags.Public,null,[root,(Action<string>)(_=>{})],null)!;
         void Set(string field,object value)=>type.GetField(field,Instance)!.SetValue(gen,value);
+        var pacingType=asm.GetType("FramePerfect.FramePacing",true)!;
+        var pacing=RuntimeHelpers.GetUninitializedObject(pacingType);
+        pacingType.GetField("Generation",Instance)!.SetValue(pacing,gen);
+        bool CanPace()=>pacingType.GetProperty("CanPaceViewports",Instance)!.GetValue(pacing) is true;
+        var nvidia=type.GetProperty("Nvidia",Instance)!;
+        nvidia.SetValue(gen,true);Set("hasAdapter",true);
+        if(CanPace())throw new Exception("Driver cap armed without secondary windows");
+        pacingType.GetField("ExtraViewports",Instance)!.SetValue(pacing,true);
+        if(!CanPace())throw new Exception("Native D3D11 viewport cap");
+        Set("Flip",true);
+        if(!CanPace())throw new Exception("Plain Flip viewport cap");
+        Set("Flip",false);
+        foreach(var flag in new[]{"Combined","Enabled","retiringIntel"}){
+            Set(flag,true);
+            if(CanPace())throw new Exception($"Driver wait overlapped {flag}");
+            Set(flag,false);
+        }
+        nvidia.SetValue(gen,false);
+        if(CanPace())throw new Exception("NVAPI probe on non-NVIDIA adapter");
+        Set("hasAdapter",false);
         void Begin(int expected,bool released=true){
             latencyRequest=-1;
             type.GetMethod("BeginLatency",Instance)!.Invoke(gen,[true,released]);
@@ -667,6 +687,7 @@ class Program
             Console.WriteLine("PASS personal NR/LW save, overwrite, delayed apply, undo and GPose window transitions");
             Console.WriteLine("PASS DTR native, Flip, FG, standalone, pause, expiry, GPU, command, visibility, relog and cleanup");
             if(viewportTested)Console.WriteLine("PASS DXGI viewport lookup, unknown host, duplicate install and foreign-module fallback");
+            Console.WriteLine("PASS #22 driver pacing on native and plain Flip, frame generation handover, non-NVIDIA exclusion");
             Console.WriteLine("PASS worker-only Streamline, XeLL and Anti-Lag 2 routing, runtime checks and restart notices");
             Console.WriteLine("PASS 12 plugin unloads with normal disposal, failed startup and command conflict");
         }finally{temp.Delete(true);}

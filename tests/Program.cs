@@ -598,6 +598,42 @@ for(int i=0;i<9;i++){
 Check(routing.Enter(2)&&!routing.Update(2,false)&&!routing.Enter(2),"disable after early wait");
 Console.WriteLine("PASS early wait pairing, missing ticks, thread changes and opt-out");
 {
+    var driver=new DriverFrameLimit();
+    var cap=new Reflex.SleepStatus(0,false,false,false,8333,false,false,0);
+    var busy=cap with {UseGameSleep=true};
+    Check(!driver.NeedsStatus(false,0)&&!driver.Active,"no driver probe for a merged viewport");
+    Check(driver.NeedsStatus(true,1),"cold start with a secondary viewport");
+    driver.Observe(cap,1);
+    Check(driver.Active&&!driver.NeedsStatus(true,2),"one cap check, not one per frame");
+    driver.Observe(busy,2001);
+    Check(driver.Active,"our own Sleep does not disable pacing");
+    Check(!driver.NeedsStatus(false,2002)&&!driver.Active,"yield immediately on handover");
+    Check(driver.NeedsStatus(true,2003),"check again after handover");
+    for(int frame=0;frame<9;frame++){
+        driver.Observe(busy,2003+frame);
+        Check(!driver.Active&&driver.NeedsStatus(true,2004+frame),"watch Reflex handover without a second Sleep");
+    }
+    driver.Observe(cap,2012);
+    Check(driver.Active,"resume after Reflex Off when the driver releases the previous caller");
+    driver.NeedsStatus(false,2013);
+    for(int frame=0;frame<21;frame++){
+        driver.Observe(busy,2014+frame);
+        Check(!driver.Active,"never take over another caller's Sleep");
+    }
+    Check(!driver.NeedsStatus(true,2035)&&driver.NeedsStatus(true,2284),"back off when another caller stays active");
+    driver.Observe(cap,2284);
+    driver.Failed(2285);
+    Check(!driver.Active&&!driver.NeedsStatus(true,5284)&&driver.NeedsStatus(true,5285),"back off after a failed Sleep");
+    long sample=5285;
+    foreach(var skip in new[]{cap with {Result=-1},cap with {LowLatency=true},cap with {SleepIntervalUs=0}}){
+        driver.Observe(cap,sample);
+        driver.Observe(skip,sample+2000);
+        sample+=4000;
+        Check(!driver.Active,"no passive wait on a failed query, low latency, or no cap");
+    }
+    Console.WriteLine("PASS #22 driver cap, viewport merge, external ownership, Reflex Off and recovery");
+}
+{
     var trace=new PresentHistory();
     static long Tick(int ms)=>ms*System.Diagnostics.Stopwatch.Frequency/1000;
     PresentTrace Frame(int start,int original,int end,int thread=5,int gc=0,int wait=0,int hits=0)=>

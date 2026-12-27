@@ -122,6 +122,7 @@ internal sealed unsafe partial class FrameGeneration
     internal long AdapterLuid;
     internal int DedicatedMiB {get;private set;}
     internal bool Radeon {get;private set;}
+    internal bool Nvidia {get;private set;}
     internal bool AdapterReady=>hasAdapter;
     internal bool DlssPending=>hasAdapter&&Rtx&&currentChannel!=2;
 
@@ -324,6 +325,7 @@ internal sealed unsafe partial class FrameGeneration
                     AdapterLuid=((long)info.AdapterLuid.HighPart<<32)|info.AdapterLuid.LowPart;
                     DedicatedMiB=(int)(info.DedicatedVideoMemory>>20);
                     Radeon=info.VendorId==0x1002;
+                    Nvidia=info.VendorId==0x10de;
                     Rtx=IsRtx(info.VendorId,AdapterName);
                     SuggestFsr=PrefersFsr(info.VendorId,AdapterName);
                     log($"DXGI 渲染设备 · {AdapterName} · {info.VendorId:X4}:{info.DeviceId:X4} · RTX={Rtx}");

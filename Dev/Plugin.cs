@@ -243,6 +243,8 @@ public sealed partial class Plugin : IDalamudPlugin
         fg?.Drawn();
         fg?.QueueOutput();
         if(viewportLookup==null)StartViewportLookup((ImGui.GetIO().ConfigFlags&ImGuiConfigFlags.ViewportsEnable)!=0);
+        // Read ImGui only on its draw thread. The first viewport is the game.
+        if(pacing is {} timing)timing.ExtraViewports=fg?.Nvidia==true&&ImGui.GetPlatformIO().Viewports.Size>1;
         PollCatalog();
         PollLibraries();
         bool hidden=HidePluginUi();

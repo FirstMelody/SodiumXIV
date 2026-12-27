@@ -29,6 +29,10 @@ internal sealed partial class FramePacing : IDisposable
     private const int BackgroundDowngradeDelayMs = 400;
 
     private volatile bool reflexLive;
+    internal volatile bool ExtraViewports;
+    private readonly DriverFrameLimit driverLimit=new();
+    private bool CanPaceViewports=>ExtraViewports&&Generation is
+        {AdapterReady:true,Nvidia:true,Combined:false,Enabled:false,ReserveLatency:false};
     private ReflexMode? applied, attempted;
     private long nextProbe, nextReport, simFrameId;
     private ulong lastPresentFrameId;
@@ -95,12 +99,15 @@ internal sealed partial class FramePacing : IDisposable
         bool background=requested==ReflexMode.Boost&&!FrameGeneration.GameForeground();
         bool effectiveBackground=DebounceBackground(background,now,ref backgroundSince);
         var mode=EffectiveMode(requested,Generation?.ReserveLatency==true,effectiveBackground);
-        bool early=config.EarlyFrameWait&&(mode!=ReflexMode.Off||Generation?.WantsXeLL==true||Generation?.WantsStreamline==true||
+        bool probeLimit=mode==ReflexMode.Off&&CanPaceViewports;
+        if(configureTask==null && (mode!=applied || (probeLimit&&reflex==null)) && (mode!=attempted || now>=nextProbe))
+            Configure(mode,now,probeLimit);
+        if(driverLimit.NeedsStatus(probeLimit&&applied==ReflexMode.Off&&configureTask==null&&reflex!=null,now))
+            driverLimit.Observe(reflex!.GetSleepStatus(),now);
+        bool early=config.EarlyFrameWait&&(mode!=ReflexMode.Off||driverLimit.Active||Generation?.WantsXeLL==true||Generation?.WantsStreamline==true||
             (config.AntiLag2&&Generation?.Radeon==true&&Generation.Combined)||
             config.LimitOriginal||config.LimitBackground||config.PreferGeneration);
         if(early&&!probed)ProbeLoop();
-        if(configureTask==null && mode!=applied && (mode!=attempted || now>=nextProbe))
-            Configure(mode,now);
         if(boundary.Update(mainThreadId,early&&loopLive))
             WaitForFrame();
         else if(!reportedEarly){
@@ -129,22 +136,28 @@ internal sealed partial class FramePacing : IDisposable
         sleepTicks=0;
         Generation?.BeginLatency(config.AntiLag2,ReflexReleased(configureTask!=null,reflex!=null,applied));
         var r=reflex;
-        if(!reflexLive||r==null){
+        bool markers=reflexLive;
+        // The early loop can run before FrameStart observes an engine change.
+        if(r==null||(!markers&&(!driverLimit.Active||!CanPaceViewports))){
             Generation?.LimitOriginalFrame(config);
             return;
         }
         // With a separate render thread the game thread's work for the previous frame ends here.
         // (On a single thread SIMULATION_END is sent at present instead, so the markers stay in order.)
-        var prev = (ulong)Interlocked.Read(ref this.simFrameId);
-        if (prev > 0 && this.SeparateRenderThread)
-            r.Marker(prev, Reflex.SimulationEnd);
+        if (markers && this.SeparateRenderThread){
+            var prev = (ulong)Interlocked.Read(ref this.simFrameId);
+            if(prev>0)r.Marker(prev, Reflex.SimulationEnd);
+        }
 
         long sleepStart = Stopwatch.GetTimestamp();
         var st = r.Sleep();
         this.sleepTicks = Stopwatch.GetTimestamp()-sleepStart;
-        if (st != 0 && this.sleepErrors++ < 3)
-            this.log.Warn($"Reflex: NvAPI_D3D_Sleep returned {st}");
+        if(st!=0){
+            if(!markers)driverLimit.Failed(Environment.TickCount64);
+            if(this.sleepErrors++<3)this.log.Warn($"Reflex: NvAPI_D3D_Sleep returned {st}");
+        }
         Generation?.LimitOriginalFrame(config);
+        if(!markers)return;
         var id = (ulong)Interlocked.Increment(ref this.simFrameId);
         r.Marker(id, Reflex.SimulationStart);
     }
@@ -153,11 +166,11 @@ internal sealed partial class FramePacing : IDisposable
     private bool SeparateRenderThread => this.presentThreadId != 0 && this.mainThreadId != 0 && this.presentThreadId != this.mainThreadId;
 
 
-    private void Configure(ReflexMode mode,long now)
+    private void Configure(ReflexMode mode,long now,bool probeLimit)
     {
         attempted=mode;
         var existing=reflex;
-        if(existing==null && mode==ReflexMode.Off){
+        if(existing==null && mode==ReflexMode.Off && !probeLimit){
             reflexLive=false;
             applied=ReflexMode.Off;
             nextProbe=0;
@@ -189,6 +202,8 @@ internal sealed partial class FramePacing : IDisposable
                 target=Reflex.TryCreate(device,out var error);
                 if(target==null)return new(mode,null,0,error);
                 ownDevice=false;
+                // A cold start with Reflex off only needs GetSleepStatus/Sleep.
+                if(mode==ReflexMode.Off)return new(mode,target,0,null);
             }
             int rc=target.SetSleepMode(mode!=ReflexMode.Off,mode==ReflexMode.Boost,0);
             return new(mode,existing==null?target:null,rc,null);
@@ -206,8 +221,8 @@ internal sealed partial class FramePacing : IDisposable
         if(res.Created!=null)reflex=res.Created;
         if(res.InitError!=null){
             reflexLive=false;
-            applied=null;
-            ReflexState=res.InitError;
+            applied=res.Requested==ReflexMode.Off?ReflexMode.Off:null;
+            ReflexState=applied==ReflexMode.Off?"关闭":res.InitError;
             nextProbe=long.MaxValue;
             return;
         }

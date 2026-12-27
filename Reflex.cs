@@ -19,6 +19,7 @@ internal sealed unsafe class Reflex : IDisposable
     public const int PresentEnd = 5;
 
     private const uint IdInitialize = 0x0150E828;
+    private const uint IdUnload = 0xD22BDD7E;
     private const uint IdSetSleepMode = 0xAC1CA9E0;
     private const uint IdGetSleepStatus = 0xAEF96CA1;
     private const uint IdSleep = 0x852CD1D2;
@@ -32,6 +33,7 @@ internal sealed unsafe class Reflex : IDisposable
     private const int FrameReportSize = 240;
     private const int FrameReports = 64;
 
+    private readonly delegate* unmanaged<int> unload;
     private readonly delegate* unmanaged<nint, byte*, int> setSleepMode;
     private readonly delegate* unmanaged<nint, byte*, int> getSleepStatus;
     private readonly delegate* unmanaged<nint, int> sleep;
@@ -40,10 +42,12 @@ internal sealed unsafe class Reflex : IDisposable
     private readonly byte* latencyBuffer;
     private nint library;
     private nint device; // AddRef'd ID3D11Device (IUnknown) handed to every call
+    private bool ownsSleepMode;
 
-    private Reflex(nint device, nint qi)
+    private Reflex(nint device, nint qi, delegate* unmanaged<int> unload)
     {
         this.device = device;
+        this.unload = unload;
         var query = (delegate* unmanaged<uint, nint>)qi;
         this.setSleepMode = (delegate* unmanaged<nint, byte*, int>)query(IdSetSleepMode);
         this.getSleepStatus = (delegate* unmanaged<nint, byte*, int>)query(IdGetSleepStatus);
@@ -97,9 +101,10 @@ internal sealed unsafe class Reflex : IDisposable
 
         var query = (delegate* unmanaged<uint, nint>)qi;
         var init = (delegate* unmanaged<int>)query(IdInitialize);
-        if (init == null)
+        var unload = (delegate* unmanaged<int>)query(IdUnload);
+        if (init == null || unload == null)
         {
-            error = "NvAPI_Initialize missing";
+            error = "NVAPI initialize/unload missing";
             return null;
         }
 
@@ -110,16 +115,24 @@ internal sealed unsafe class Reflex : IDisposable
             return null;
         }
 
-        foreach (var id in new[] { IdSetSleepMode, IdGetSleepStatus, IdSleep, IdSetLatencyMarker, IdGetLatency })
+        Reflex? instance=null;
+        try
         {
-            if (query(id) == 0)
+            foreach (var id in new[] { IdSetSleepMode, IdGetSleepStatus, IdSleep, IdSetLatencyMarker, IdGetLatency })
             {
-                error = $"NVAPI function 0x{id:X8} missing (driver too old for Reflex?)";
-                return null;
+                if (query(id) == 0)
+                {
+                    error = $"NVAPI function 0x{id:X8} missing (driver too old for Reflex?)";
+                    return null;
+                }
             }
+            instance = new Reflex(d3d11Device, qi, unload);
+            return instance;
         }
-
-        return new Reflex(d3d11Device, qi);
+        finally
+        {
+            if(instance==null)unload();
+        }
     }
 
     /// <summary>NvAPI_D3D_SetSleepMode. The settings persist on the device, so only call this when they change.</summary>
@@ -131,7 +144,9 @@ internal sealed unsafe class Reflex : IDisposable
         p[4] = (byte)(lowLatency ? 1 : 0);
         p[5] = (byte)(boost ? 1 : 0);
         *(uint*)(p + 8) = minimumIntervalUs;
-        return this.setSleepMode(this.device, p);
+        int result=this.setSleepMode(this.device, p);
+        if(result==0)ownsSleepMode=lowLatency||boost||minimumIntervalUs!=0;
+        return result;
     }
 
     /// <summary>NvAPI_D3D_Sleep: call exactly once per frame, at the start of the frame (before input/simulation).</summary>
@@ -191,7 +206,8 @@ internal sealed unsafe class Reflex : IDisposable
         if(device==0)return;
         try
         {
-            this.SetSleepMode(false, false, 0);
+            // A binding used only to service a driver cap owns no device settings.
+            if(ownsSleepMode)this.SetSleepMode(false, false, 0);
         }
         catch
         {
@@ -205,6 +221,10 @@ internal sealed unsafe class Reflex : IDisposable
         }
 
         NativeMemory.Free(this.latencyBuffer);
-        if(library!=0){NativeLibrary.Free(library);library=0;}
+        if(library!=0){
+            unload();
+            NativeLibrary.Free(library);
+            library=0;
+        }
     }
 }
