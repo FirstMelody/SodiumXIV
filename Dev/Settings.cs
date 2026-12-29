@@ -250,6 +250,18 @@ public sealed partial class Plugin
         else if(gen.BudgetBlocked)ImGui.TextColored(Warn,"显存保护中 · 暂停补帧");
         else if(gen.ExclusiveOutput&&ExclusiveNote(draft.Mode,gen.Runtimes.Fsr.Installed) is {Length:>0} exclusive)
             ImGui.TextColored(Warn,exclusive);
+        if(quality.TryFgOnRestart is {} retry){
+            ImGui.TextWrapped($"下次启动先试 {(retry==DlssFgEngine.XeSS?"XeFG":"DLSSG")}，成功后保存");
+            if(ImGui.SmallButton("取消下次尝试")){quality.TryFgOnRestart=null;quality.Save();}
+        }else if(!gen.Changing&&gen.AdapterReady&&gen.Rtx&&
+                 (gen.ExternalNrConflict&&gen.DlssError.Length!=0||
+                  OutputSettings.IsStreamline(draft.Mode)&&(gen.ExternalNrConflict||gen.ExternalNrWarning))){
+            bool cuda=OutputSettings.IsStreamline(draft.Mode)?draft.Cuda:gen.CheckedCuda;
+            if(ImGui.Button($"下次启动先试 {(cuda?"XeFG":"DLSSG")}")){
+                FrameGeneration.QueueRestart(quality,cuda);
+                quality.Save();
+            }
+        }
         if(draft.Generation)
         {
             Row("补帧引擎");
@@ -274,6 +286,9 @@ public sealed partial class Plugin
                     }
                 }
                 if(draft.Streamline){
+                    if(gen.ExternalNrConflict){
+                        if(gen.DlssError.Length==0)ImGui.TextColored(Warn,"外置 NR 已加载，补帧需重启游戏");
+                    }else if(gen.ExternalNrWarning)ImGui.TextColored(Warn,"外置 NR 可能影响补帧启动");
                     if(gen.AdapterReady&&gen.Rtx){
                         var installer=gen.Installer(draft.Cuda);
                         if(draft.Cuda&&!FrameGeneration.ModernGpu(gen.AdapterName)&&!FrameGeneration.CompatibleGpu(gen.AdapterName))

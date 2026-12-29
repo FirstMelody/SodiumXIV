@@ -65,6 +65,23 @@ struct History {
     }
 };
 
+// Stable values for sodiumStreamlineBindFailureV1. A missing export and
+// a successful SDK call with a null output are not SDK errors.
+struct BindFailure {
+    enum Step : UINT { Factory=1, SetDevice, SetOptions, GetState, ReflexOptions,
+        ReflexSleep, Marker, Upgrade, GetFunction, FrameToken, Constants, Tag };
+    enum Flag : UINT { LoadedBefore=1, LoadedAfter=2, MissingPointer=4 };
+    UINT step{},raw{},flags{};
+    void begin(){
+        flags=GetModuleHandleW(L"sl.dlss_g.dll")?LoadedBefore:0;
+    }
+    void fail(Step at,UINT result,bool missing=false){
+        step=at;raw=result;
+        if(missing)flags|=MissingPointer;
+        if(GetModuleHandleW(L"sl.dlss_g.dll"))flags|=LoadedAfter;
+    }
+};
+
 class Backend {
     using R=sl::Result;
     using Marker=sl::PCLMarker;
@@ -100,37 +117,47 @@ public:
     // Diagnostic detail for the last record() failure: stage in the high word,
     // sl::Result in the low word.
     unsigned lastFailure{};
+    BindFailure binding{};
     // One session per isolated Streamline host. Call only after the LUID support check.
     R bind(HMODULE dll, ID3D12Device* device, ComPtr<IDXGIFactory2>& factory) {
+        using B=BindFailure;
+        binding.begin();
+        auto missing=[&](B::Step at){
+            binding.fail(at,0,true);
+            return R::eErrorMissingOrInvalidAPI;
+        };
+        if(!device||!factory||!dll)return missing(!factory?B::Factory:B::SetDevice);
         auto bindDevice=(PFun_slSetD3DDevice*)GetProcAddress(dll,"slSetD3DDevice");
         auto upgrade=(PFun_slUpgradeInterface*)GetProcAddress(dll,"slUpgradeInterface");
         auto get=(PFun_slGetFeatureFunction*)GetProcAddress(dll,"slGetFeatureFunction");
         acquire=(PFun_slGetNewFrameToken*)GetProcAddress(dll,"slGetNewFrameToken");
         constants=(PFun_slSetConstants*)GetProcAddress(dll,"slSetConstants");
         tag=(PFun_slSetTagForFrame*)GetProcAddress(dll,"slSetTagForFrame");
-        if (!device || !factory || !bindDevice || !upgrade || !get || !acquire || !constants || !tag)
-            return R::eErrorInvalidIntegration;
-        fwprintf(stderr, L"[bind] ptrs ok\n");
+        if(!bindDevice)return missing(B::SetDevice);
+        if(!upgrade)return missing(B::Upgrade);
+        if(!get)return missing(B::GetFunction);
+        if(!acquire)return missing(B::FrameToken);
+        if(!constants)return missing(B::Constants);
+        if(!tag)return missing(B::Tag);
         R r=bindDevice(device);
-        fwprintf(stderr, L"[bind] slSetD3DDevice=%d\n", (int)r);
-        if (r!=R::eOk) return r;
-        auto load=[&](auto& fn,sl::Feature id,const char* name) {
+        if(r!=R::eOk){binding.fail(B::SetDevice,UINT(r));return r;}
+        auto load=[&](B::Step at,auto& fn,sl::Feature id,const char* name) {
             void* ptr{};
-            R gr=get(id,name,ptr);
-            fwprintf(stderr, L"[bind] getFeatureFunction(%hs)=%d ptr=%p\n", name, (int)gr, ptr);
-            if (gr!=R::eOk || !ptr) return false;
+            r=get(id,name,ptr);
+            if(r!=R::eOk){binding.fail(at,UINT(r));return false;}
+            if(!ptr){r=missing(at);return false;}
             fn=reinterpret_cast<std::remove_reference_t<decltype(fn)>>(ptr);
             return true;
         };
-        if (!load(configure,sl::kFeatureDLSS_G,"slDLSSGSetOptions") ||
-            !load(state,sl::kFeatureDLSS_G,"slDLSSGGetState") ||
-            !load(latency,sl::kFeatureReflex,"slReflexSetOptions") ||
-            !load(sleep,sl::kFeatureReflex,"slReflexSleep") ||
-            !load(mark,sl::kFeaturePCL,"slPCLSetMarker")) return R::eErrorInvalidIntegration;
-        fwprintf(stderr, L"[bind] calling slUpgradeInterface\n");
+        if (!load(B::SetOptions,configure,sl::kFeatureDLSS_G,"slDLSSGSetOptions") ||
+            !load(B::GetState,state,sl::kFeatureDLSS_G,"slDLSSGGetState") ||
+            !load(B::ReflexOptions,latency,sl::kFeatureReflex,"slReflexSetOptions") ||
+            !load(B::ReflexSleep,sleep,sl::kFeatureReflex,"slReflexSleep") ||
+            !load(B::Marker,mark,sl::kFeaturePCL,"slPCLSetMarker")) return r;
         r=upgrade(reinterpret_cast<void**>(factory.GetAddressOf()));
-        fwprintf(stderr, L"[bind] slUpgradeInterface=%d\n", (int)r);
-        bound=r==R::eOk;
+        if(r!=R::eOk){binding.fail(B::Upgrade,UINT(r));return r;}
+        if(!factory)return missing(B::Upgrade);
+        bound=true;
         return r;
     }
     R enable(unsigned initial=2) {

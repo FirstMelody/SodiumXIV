@@ -24,34 +24,7 @@ using Microsoft::WRL::ComPtr;
 #include <thread>
 #include <string>
 using namespace std::chrono;
-// ReShade's IID_UnwrappedObject (com_utils.hpp). The returned object owns
-// a reference but is not guaranteed to expose the requested interface version.
-static constexpr GUID unwrapped={0x7f2c9a11,0x3b4e,0x4d6a,{0x81,0x2f,0x5e,0x9c,0xd3,0x7a,0x1b,0x42}};
-#if defined(FPCN_COMBO_TEST) || defined(FPCN_SMOKE_TEST) || defined(FPCN_COLOR_TEST)
-static bool testLegacyDevice=false;
-#endif
-// Keep the secondary presentation device independent of the game's
-// D3D11 effect runtime. Never change the process-wide SDK configuration.
-static HRESULT createOutputDevice(IDXGIAdapter* adapter,ID3D12Device** out){
-#ifdef __ID3D12DeviceFactory_INTERFACE_DEFINED__
-#if defined(FPCN_COMBO_TEST) || defined(FPCN_SMOKE_TEST) || defined(FPCN_COLOR_TEST)
-    if(testLegacyDevice)return D3D12CreateDevice(adapter,D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(out));
-#endif
-    auto getInterface=reinterpret_cast<decltype(&D3D12GetInterface)>(
-        GetProcAddress(GetModuleHandleW(L"d3d12.dll"),"D3D12GetInterface"));
-    ComPtr<ID3D12DeviceFactory> factory;
-    if(getInterface&&SUCCEEDED(getInterface(CLSID_D3D12DeviceFactory,IID_PPV_ARGS(&factory)))){
-        auto hr=factory->CreateDevice(adapter,D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(out));
-        if(SUCCEEDED(hr)){
-#ifdef FPCN_COMBO_TEST
-            printf(" DX12 factory");
-#endif
-            return hr;
-        }
-    }
-#endif
-    return D3D12CreateDevice(adapter,D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(out));
-}
+#include "OutputDevice.h"
 // Failures cross the bridge as fixed numbers. Append within a hundred and never
 // reuse one: old logs must keep their meaning. Names are in NativeError.cs.
 // 50xx open, 51xx input, 52xx submit, 53xx output, 54xx generate, 55xx UI, 56xx XeSS.
@@ -109,7 +82,7 @@ namespace al2=AMD::AntiLag2DX12;
 // GPUOpen AntiLag2-SDK 390aa4a8, FSR swap chain frame classification.
 static constexpr GUID antiLagGuid={0x5083ae5b,0x8070,0x4fca,{0x8e,0xe5,0x35,0x82,0xdd,0x36,0x7d,0x13}};
 struct AntiLagData { al2::Context* context; bool enabled; };
-enum class Cadence : UINT { LowLatency, Balanced, Smooth };
+#include "PairPacing.h"
 // Worker only. Reserve time for Present + GPU completion based on recent
 // actual costs. React to spikes immediately, release the reserve gradually.
 struct SubmitBudget {
@@ -278,6 +251,9 @@ struct Engine {
     bool skipped{};
     float dt{};
     bool pendingReal{};
+    PairPacing pairPacing{};
+    steady_clock::time_point realAt{};
+    float midpointMs{};
     DWORD workerId{};
     HMODULE lib{};
     HWND window{};
@@ -347,9 +323,9 @@ struct Engine {
             ctx->Unmap(coverage.read.Get(),0);
             if(candidateUsed)reference.observe(stats);
             else if(paired)uiDiffTick(stats.changed/2304.f);
-            else filterTick(stats.changed);
+            else if(unified)filterTick(stats.changed);
             const bool wasUnsafe=health.unsafe;
-            health.observe(stats,coverage.native);
+            health.observe(stats,coverage.native,!unified);
             if(!unified&&health.unsafe&&protection.active){
                 midpointCooldown=120;
                 uiState=health.periodic?21:20;
@@ -471,12 +447,20 @@ struct Engine {
     bool resolved{};
     bool acrylicEdges{};
     bool wait(UINT64 value){
-        if(!value || (unified?displayFence:fence)->GetCompletedValue()>=value)return true;
+        auto* done=unified?displayFence.Get():fence.Get();
+        if(!value||done->GetCompletedValue()>=value)return true;
+        // Standalone blocks the game's Present while reusing a command
+        // allocator. Sleep(1) can overshoot by an entire scheduler tick.
+        // Its completion event is worker-owned and unused by the pacing timer.
         auto start=GetTickCount64();
-        while((unified?displayFence:fence)->GetCompletedValue()<value){
-            if(GetTickCount64()-start>1500)return false;
-            Sleep(1);
-        }
+        bool event=!unified&&completed&&SUCCEEDED(done->SetEventOnCompletion(value,completed));
+        do{
+            auto elapsed=GetTickCount64()-start;
+            if(elapsed>=1500)return done->GetCompletedValue()>=value;
+            if(!event)Sleep(1);
+            else if(WaitForSingleObject(completed,DWORD(1500-elapsed))==WAIT_FAILED)event=false;
+            // A stale wake is never permission to reset an in-flight allocator.
+        }while(done->GetCompletedValue()<value);
         return true;
     }
     ~Engine(){
@@ -557,24 +541,8 @@ struct Engine {
             nvReused=b!=nullptr;
         }
 #endif
-        const bool reusedDevice=b!=nullptr;
-        if(!b)STEP(5006,createOutputDevice(adapter.Get(),b.GetAddressOf()));
-        {
-            // D3D12CreateDevice on older Windows may return a ReShade proxy.
-            // A proxy queue makes ReShade attach another effect runtime even
-            // to the hidden FSR chain. Use the original device consistently
-            // for all queues, resources and SDKs, leaving the game D3D11 path alone.
-            ComPtr<IUnknown> original;
-            if(SUCCEEDED(b->QueryInterface(unwrapped,reinterpret_cast<void**>(original.GetAddressOf())))&&original){
-                // An older resident Streamline host may already be bound to a
-                // proxy. It cannot switch identities without a game restart.
-                if(reusedDevice)return -3118;
-                ComPtr<ID3D12Device> native;
-                STEP(5007,original.As(&native));
-                outputProxy=std::move(b);
-                b=std::move(native);
-            }
-        }
+        UINT deviceError{};
+        if(int rc=prepareOutputDevice(adapter.Get(),b,outputProxy,deviceError)){error=deviceError;return rc;}
 #ifdef FPCN_COMBO_TEST
         printf(" device %.1f",duration<double,std::milli>(steady_clock::now()-startTime).count());
 #endif
@@ -1285,6 +1253,8 @@ struct Engine {
         // The previously queued D3D11 fence wait protects reuse of both surfaces.
         const bool showReal=pendingReal&&!reset;
         pendingReal=false;
+        midpointMs=0;
+        if(!showReal){realAt={};pairPacing={};}
         std::swap(input[0],input[4]);
         ctx->CopyResource(input[0].image.Get(),back.Get());
         if(showReal){
@@ -1294,6 +1264,10 @@ struct Engine {
 #ifdef FPCN_COMBO_TEST
             if(test)simulateUiPresent();
 #endif
+            auto previous=realAt;
+            realAt=steady_clock::now();
+            float interval=previous==steady_clock::time_point{}?dt:duration<float,std::milli>(realAt-previous).count();
+            midpointMs=pairPacing.target(cadence.load(std::memory_order_relaxed),interval,true);
             auto hr=sc->Present(0,0);
             if(hr!=S_OK){
                 ctx->CopyResource(back.Get(),input[0].image.Get());
@@ -1330,7 +1304,7 @@ struct Engine {
         if(!warmup){
             STEP(5207,ctx->Wait(displayGate.Get(),target));
             if(isolated){
-                compositor.midpoint(ctx.Get(),input,resolved);
+                compositor.midpoint(ctx.Get(),input,resolved,frameMode==0);
                 if(frameMode==0)sampleCoverage(false,false);
             }
             ctx->CopyResource(back,input[3].image.Get());
@@ -1993,18 +1967,14 @@ struct Engine {
         STEP(5415,queue->Signal(fence.Get(),submitted));
         return 0;
     }
-    void pace(float interval,bool warmup){
-        const auto mode=cadence.load(std::memory_order_relaxed);
-        // D3D11 already waits on the shared GPU fence. In low latency mode
-        // release the extra display gate without another CPU timer.
-        if(mode==Cadence::LowLatency||warmup||!completed||!timer)return;
-        // Start timing when the GPU has actually generated the intermediate image.
-        if(FAILED(fence->SetEventOnCompletion(submitted,completed)))return;
-        if(WaitForSingleObject(completed,50)!=WAIT_OBJECT_0)return;
+    void pace(steady_clock::time_point real,float targetMs){
+        // The D3D11 queue already waits on both the GPU and this gate. Let
+        // them run in parallel; a late GPU should never incur another delay.
+        if(!timer||targetMs<=0||busy||stopping)return;
+        const float elapsed=duration<float,std::milli>(steady_clock::now()-real).count();
+        const float delay=PairPacing::remaining(targetMs,elapsed);
+        if(delay<.25f)return;
         LARGE_INTEGER due{};
-        const float delay=mode==Cadence::Smooth?std::clamp(interval*.45f,1.f,5.f)
-                                               :std::clamp(interval*.30f,0.f,3.f);
-        if(delay<.25f||busy||stopping)return;
         due.QuadPart=-static_cast<LONGLONG>(delay*10000);
         if(SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))
         {
@@ -2017,13 +1987,17 @@ struct Engine {
                 while(!busy&&!stopping&&GetTickCount64()<until)Sleep(1);
             }
 #endif
-            if(WaitForMultipleObjects(2,events,FALSE,12)==WAIT_OBJECT_0){
+            while(WaitForMultipleObjects(2,events,FALSE,12)==WAIT_OBJECT_0){
+                // Work can be visible before run() consumes its wake. A
+                // stale notification is not a request to release this gate.
+                if(!busy&&!stopping&&hudRequest==DXGI_FORMAT_UNKNOWN)continue;
                 // Pacing borrowed the worker's auto-reset event. Return the
                 // notification so run() cannot sleep past a queued frame or HUD.
                 SetEvent(wake);
 #ifdef FPCN_SMOKE_TEST
                 if(alignPacing)++pacingWakes;
 #endif
+                break;
             }
         }
     }
@@ -2076,12 +2050,17 @@ struct Engine {
                 // Recording is done. Accept the next frame while the GPU paces this one.
                 // Use local copies after publishing the free slot.
                 const auto value=frame*2;
-                const auto interval=std::max(1.f,dt-6.5f);
-                const bool warmup=reset;
+                const auto real=realAt;
+                const auto delay=midpointMs;
                 busy=false;
                 SetEvent(recorded);
-                if(!rc)pace(interval,warmup);
+                if(!rc)pace(real,delay);
                 displayFence->Signal(value);
+                if(!rc&&delay>0){
+                    auto us=duration_cast<microseconds>(steady_clock::now()-real).count();
+                    latencySamples.fetch_add((UINT64(us)<<20)+1,std::memory_order_relaxed);
+                    if(us>pendingPeak.load(std::memory_order_relaxed))pendingPeak.store(UINT(us),std::memory_order_relaxed);
+                }
             }
             if(stopping&&!busy)break;
             MsgWaitForMultipleObjects(1,&wake,FALSE,unified?20:INFINITE,QS_ALLINPUT);
@@ -2197,6 +2176,8 @@ API void setCadence(Engine* e,UINT mode){
     if(e)e->cadence.store(mode<=2?Cadence(mode):Cadence::Balanced,std::memory_order_relaxed);
 }
 API UINT64 readCadence(Engine* e,UINT* pending){
+    // Unified: queue depth and latency. Standalone: peak and accumulated
+    // CPU time from the extra Present to the display fence signal, in us.
     *pending=e->pendingPeak.exchange(0);
     return e->latencySamples.exchange(0);
 }

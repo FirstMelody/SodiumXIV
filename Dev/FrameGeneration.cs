@@ -220,7 +220,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             }
             if(!first&&!Combined)captureTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-start;
             if(rc==-3122)Interlocked.Exchange(ref budgetFault,1);
-            else if(DlssActive&&(rc is -3104 or -3105 or -3118 or -3123))Fail(RecordSupportFailure(rc));
+            else if(DlssActive&&SupportError(rc))Fail(RecordSupportFailure(rc));
             else if(rc<0){
                 if(session!=0&&rc!=OutputSizeMismatch&&ColorError(rc).Length!=0)flipBlocked=true;
                 Fail(FrameError("接收画面",rc));
@@ -280,6 +280,10 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             // Count only frames after the sampling boundary. Adjacent windows share
             // a timestamp, never a frame. Avoid the extra +1 FPS at each reset.
             if(sample==0){
+                if(readCadence!=null){
+                    uint ignored;
+                    readCadence(engine,&ignored);
+                }
                 outputSample=null;
                 sample=now;
                 inputs=extra=hudFrames=skippedInputs=0;
@@ -307,6 +311,11 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
                 else Limiter.ResetSample(keepRatio:true);
                 Rate=$"FG +{extra*1000.0/(now-sample):F0}/s";
                 ScheduleStats=$"{ScheduleLabel} · 跳过 {skippedInputs}/{inputs}";
+                if(readCadence!=null){
+                    uint peak;
+                    ulong timing=readCadence(engine,&peak),pairs=timing&0xfffff;
+                    if(pairs!=0)ScheduleStats+=$" · 原帧提交至补帧放行 {pairs} 对 · 平均 {(timing>>20)/(1000.0*pairs):F2} ms · 峰值 {peak/1000.0:F2} ms";
+                }
                 Status=$"原生 {inputs} 帧 · 额外提交 {extra} 帧 / {now-sample} ms · 累计 {total}";
                 if(skippedInputs!=0)Status+=$" · 跳过 {skippedInputs}";
                 if(SeparateHud)Status+=$" · UI 分离 {hudFrames}/{inputs}";

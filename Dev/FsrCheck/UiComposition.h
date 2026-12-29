@@ -1,5 +1,6 @@
 #pragma once
 #include "UiHealth.h"
+#include "ScreenTint.h"
 namespace layers {
 // Straight-alpha FSR UI. Choose the least additional opacity needed to
 // reproduce the final RGB without clipping even after colour grading.
@@ -176,6 +177,7 @@ struct UiCompositor {
         return p==firstSlot?0:p==thirdSlot?2:1;
     }
     bool maskReady{};
+    bool tintSupported{};
     float tolerance=.5f/255;
     UINT lastFlags=~0u;
     int init(ID3D11Device* device,ID3D11DeviceContext* deferred,Surface* input,Surface* work,
@@ -250,42 +252,63 @@ struct UiCompositor {
             return 0;
         }
         // Keep the interpolated scene wherever the game did not draw the HUD.
-        // Preserve exact final RGB for all changed pixels, including font fringes.
+        // A uniform screen tint otherwise copies the entire current frame
+        // over the midpoint. Recheck the measured transform at each pixel;
+        // explicit HUD coverage and unmatched pixels keep exact final RGB.
         const char hudShader[]=R"(
             cbuffer P:register(b0){float4 k;};
+            Buffer<float4> tint:register(t2);
             Texture2D<float4> scene : register(t0);
             Texture2D<float4> finalColor : register(t1);
             RWTexture2D<float4> midpoint : register(u0);
             [numthreads(8,8,1)] void main(uint3 p:SV_DispatchThreadID) {
                 float4 color=finalColor.Load(int3(p.xy,0));
                 float4 base=scene.Load(int3(p.xy,0));
-                if((k.x>0&&base.a<.5)||any(abs(color.rgb-base.rgb)>k.w)) midpoint[p.xy]=color;
+                bool hud=k.x>0&&base.a<.5;
+                #ifdef TYPED_LOAD
+                float4 m=tint[0];
+                // An unchanged black pixel can contain motion at the midpoint.
+                if(!hud&&m.w>0&&all(abs(saturate(base.rgb*m.w+m.xyz)-color.rgb)<=k.w*(m.w==1?1:3))){
+                    color.rgb=saturate(midpoint[p.xy].rgb*m.w+m.xyz);
+                    midpoint[p.xy]=color;
+                    return;
+                }
+                #endif
+                if(hud||any(abs(color.rgb-base.rgb)>k.w))midpoint[p.xy]=color;
             })";
-        ComPtr<ID3DBlob> hudCode;
-        STEP(5506,D3DCompile(hudShader,sizeof(hudShader)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&hudCode,nullptr));
+        ScreenTint tint;
+        const D3D_SHADER_MACRO typed[]={{"TYPED_LOAD","1"},{nullptr,nullptr}};
         ComPtr<ID3D11ComputeShader> composite;
-        STEP(5507,device->CreateComputeShader(hudCode->GetBufferPointer(),hudCode->GetBufferSize(),nullptr,&composite));
+        tintSupported=tint.init(device,image.Format)&&
+            SUCCEEDED(shaders::create(device,hudShader,sizeof(hudShader)-1,typed,&composite));
+        if(!tintSupported){
+            ComPtr<ID3DBlob> hudCode;
+            STEP(5506,D3DCompile(hudShader,sizeof(hudShader)-1,nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&hudCode,nullptr));
+            STEP(5507,device->CreateComputeShader(hudCode->GetBufferPointer(),hudCode->GetBufferSize(),nullptr,&composite));
+        }
         ComPtr<ID3D11ShaderResourceView> scene;
         STEP(5508,device->CreateShaderResourceView(input[5].image.Get(),nullptr,&scene));
         for(int i:{0,4}){
             ComPtr<ID3D11ShaderResourceView> finalColor;
             STEP(5509,device->CreateShaderResourceView(input[i].image.Get(),nullptr,&finalColor));
             ID3D11ShaderResourceView* sources[]={scene.Get(),finalColor.Get()};
-            deferred->CSSetShader(composite.Get(),nullptr,0);
             deferred->CSSetConstantBuffers(0,1,maskParams.GetAddressOf());
             deferred->CSSetShaderResources(0,2,sources);
+            if(tintSupported)tint.measure(deferred,2);
+            deferred->CSSetShader(composite.Get(),nullptr,0);
             deferred->CSSetUnorderedAccessViews(0,1,input[3].uav.GetAddressOf(),nullptr);
             deferred->Dispatch((W+7)/8,(H+7)/8,1);
             STEP(5510,deferred->FinishCommandList(FALSE,&input[i].overlay));
         }
         firstSlot=input[0].image.Get();
-        if(!coverage.init(device,input,nullptr,nullptr,nullptr,nullptr))coverage={};
+        if(!coverage.init(device,input,nullptr,maskParams.Get(),nullptr,nullptr,nullptr,tintSupported?tint.view.Get():nullptr))coverage={};
         return 0;
     }
-    void midpoint(ID3D11DeviceContext* context,Surface* input,bool coverageInAlpha){
-        if(lastFlags!=UINT(coverageInAlpha)){
-            lastFlags=UINT(coverageInAlpha);
-            const float values[8]{float(coverageInAlpha),0,0,tolerance};
+    void midpoint(ID3D11DeviceContext* context,Surface* input,bool coverageInAlpha,bool automatic){
+        const UINT flags=UINT(coverageInAlpha)|(UINT(automatic)<<1);
+        if(lastFlags!=flags){
+            lastFlags=flags;
+            const float values[8]{float(coverageInAlpha),float(automatic),0,tolerance};
             context->UpdateSubresource(maskParams.Get(),0,nullptr,values,0,0);
         }
         context->ExecuteCommandList(input[0].overlay.Get(),TRUE);

@@ -147,6 +147,7 @@ public sealed partial class Plugin
             .AppendLine($"Acrylic {fg?.AcrylicLoaded} {acrylicNameplates?.Report} · CleanWindow {cleanWindow.LoadedVersion?.ToString()??"未加载"} · 需更新 {cleanWindow.NeedsUpdate}")
             .AppendLine($"过载保护 {quality.BalanceFsrQueue} · 档位 {fg?.Relief} · 光照显存保护 {fg?.LightingMemory} · 临时仅原帧 {fg?.OriginalOnly} · 允许降分辨率 NR {quality.AllowNrRelief} / 动态 DLSS {quality.AllowDynamicRelief}")
             .AppendLine($"NR {nrRouted} · 配置 {nrProfile} · 独立版 {standalone!=null} · {standaloneError} {standalone?.Failure}")
+            .AppendLine($"外置 NR 桥 · {(FrameGeneration.ExternalNrBridge is {Length:>0} bridge?bridge:"未加载")}")
             .AppendLine($"DLSS SR · {standalone?.SrLabel??srWait}")
             .AppendLine($"{fg?.SrName??"XeSS"} · 模式 {xe.Mode} · 比例 {xeScale} · CAS {xe.Sharpness:P0} · {xeInput}")
             .AppendLine($"NR 工作尺寸 {snapshot.WorkW}×{snapshot.WorkH} · 目标 {snapshot.TargetW}×{snapshot.TargetH} · 交付 {snapshot.Delivered} · 跳过 {snapshot.Skipped} · 模型 {snapshot.ModelUs} us")
@@ -157,6 +158,7 @@ public sealed partial class Plugin
             .AppendLine($"原帧上限 {fg?.Limiter.Current:F1} · 队列保护 {fg?.QueueCap:F1} · GPU 保护 {fg?.GpuCap:F1} · 提交倍率估计 {fg?.Limiter.SubmissionRatio:F2}")
             .AppendLine("timeline.csv · age_ms 为导出前毫秒数，GPU 或显存 -1 表示无近期读数，NVML 为整卡，PDH 为进程。上限 0 表示未限制。原帧与提交倍率不能代表实际显示帧率。")
             .AppendLine(DiagnosticSummary());
+        if(fg?.BindingReport is {} binding)report.AppendLine(binding);
         if(log.Failure is {} failure)report.AppendLine("日志写入失败 · "+failure);
         using(var process=Process.GetCurrentProcess())
             report.AppendLine($"游戏进程 · 私有内存 {process.PrivateMemorySize64>>20} MiB · 托管堆 {GC.GetTotalMemory(false)>>20} MiB · 句柄 {process.HandleCount}");

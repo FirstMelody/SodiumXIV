@@ -174,7 +174,27 @@ int main(int argc,char** argv){
         if(health.unsafe||health.intervalMs()!=1000)return 180;
         for(int i=0;i<12;++i)health.observe({300,0,12,0},false);
         if(!health.unsafe||!health.binary||health.intervalMs()!=200)return 181;
+        health={};
+        for(int i=0;i<12;++i)health.observe({2304,0,0,0},false,true);
+        if(health.unsafe||health.binary||health.wide)return 182;
+        for(int i=0;i<4;++i)health.observe({2304,0,12,0},false,true);
+        if(!health.unsafe||!health.binary)return 183;
+        health={};
+        for(int i=0;i<4;++i)health.observe(i%2?layers::UiStats{}:invalid,false,true);
+        if(!health.unsafe||!health.periodic)return 184;
         printf("PASS: UI coverage, alternating and persistent errors, five fresh checks to recover\n");
+        for(auto mode:{Cadence::LowLatency,Cadence::Balanced,Cadence::Smooth}){
+            PairPacing pacing;
+            if(pacing.target(mode,12.5f,false)!=0)return 185;
+            float midpoint=pacing.target(mode,12.5f,true);
+            if(midpoint<5.9f||midpoint>6.25f||PairPacing::remaining(midpoint,2)!=midpoint-2||
+               PairPacing::remaining(midpoint,7)!=0)return 186;
+            if(pacing.target(mode,23,true)>6.7f||pacing.target(mode,6,true)>3)return 187;
+            if(pacing.target(mode,100,true)||pacing.target(mode,NAN,true)||pacing.period)return 188;
+            float cap=mode==Cadence::LowLatency?6.f:mode==Cadence::Smooth?10.f:8.f;
+            if(pacing.target(mode,33,true)!=cap)return 189;
+        }
+        puts("PASS: standalone midpoint deadlines, late work, hitches, mode limits and resets");
         for(int fps:{30,60,90,120,144,240,360,480}){
             const float interval=1000.f/fps;
             SubmitBudget budget;
@@ -466,7 +486,12 @@ int main(int argc,char** argv){
         return 0;
     }
     if(argc>1&&std::string_view(argv[1])=="ui-state"){
-        if(int rc=testPlateMotion(a.Get(),ctx.Get()))return rc;
+        if(PlateMotion::supports(DXGI_FORMAT_R16G16B16A16_FLOAT))return 225;
+        for(auto format:{DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R10G10B10A2_UNORM}){
+            heartbeat=GetTickCount64();
+            if(int rc=testPlateFormat(a.Get(),ctx.Get(),format))return rc;
+        }
+        heartbeat=GetTickCount64();
         {
             Engine sync;
             ComPtr<ID3D12Fence> inputReady,copyReady;
@@ -487,6 +512,13 @@ int main(int argc,char** argv){
                 if(rc||copied||!first||!second||sync.awaitInput(copyReady.Get(),target))return 162;
             }
             puts("PASS: producer and back-buffer readiness across two slot rotations");
+            sync.fence=inputReady;
+            SetEvent(sync.completed);
+            std::thread signal([&]{Sleep(2);inputReady->Signal(13);});
+            bool ready=sync.wait(13)&&inputReady->GetCompletedValue()==13;
+            signal.join();
+            if(!ready||!sync.wait(13)||!sync.wait(0))return 163;
+            puts("PASS: standalone allocator reuse rejects stale completion events");
         }
         Engine probe;
         CHECK(a.As(&probe.a));CHECK(ctx.As(&probe.ctx));

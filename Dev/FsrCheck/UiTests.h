@@ -518,11 +518,6 @@ static int testPlateFormat(ID3D11Device* dev,ID3D11DeviceContext* ctx,DXGI_FORMA
         ten?"RGB10A2":"RGBA8");
     return 0;
 }
-static int testPlateMotion(ID3D11Device* dev,ID3D11DeviceContext* ctx){
-    if(PlateMotion::supports(DXGI_FORMAT_R16G16B16A16_FLOAT))return 225;
-    if(int rc=testPlateFormat(dev,ctx,DXGI_FORMAT_R8G8B8A8_UNORM))return rc;
-    return testPlateFormat(dev,ctx,DXGI_FORMAT_R10G10B10A2_UNORM);
-}
 
 // REST may copy RGB from an intermediate texture after finish_effects.
 // Simulate that ordering with real D3D11 resources, without a third-party DLL.
@@ -764,6 +759,35 @@ static int testUiState(ID3D11Device* device,ID3D11DeviceContext* context,ID3D11R
         if(sample.changed!=2304||sample.mismatch!=(slot?0:2304))return 175;
     }
     printf("PASS: midpoint detects missing UI and accepts matching real and generated pixels\n");
+    {
+        // Two different luminance levels distinguish exposure from a
+        // constant offset. Manual difference mode and explicit HUD alpha
+        // must still copy the exact original even for a screen-wide change.
+        layers::UiCompositor comp;
+        std::atomic<unsigned> detail{};
+        if(comp.init(device,deferred.Get(),inputs,nullptr,256,2,false,false,detail))return 186;
+        const float base[4]{.4f,.8f,.2f,0},faded[4]{.2f,.4f,.1f,1},mid[4]{.6f,.6f,.6f,1};
+        context->ClearUnorderedAccessViewFloat(inputs[5].uav.Get(),base);
+        context->ClearUnorderedAccessViewFloat(inputs[0].uav.Get(),faded);
+        const UINT black=0;
+        const D3D11_BOX pixel{0,0,0,1,1,1};
+        for(int slot:{0,5})context->UpdateSubresource(inputs[slot].image.Get(),0,&pixel,&black,4,0);
+        for(int pass=0;pass<4;++pass){
+            context->ClearUnorderedAccessViewFloat(inputs[3].uav.Get(),mid);
+            comp.midpoint(context,inputs,pass==1,pass!=2);
+            context->CopyResource(read.Get(),inputs[3].image.Get());
+            CHECK(context->Map(read.Get(),0,D3D11_MAP_READ,0,&data));
+            int dark=static_cast<BYTE*>(data.pData)[0],red=static_cast<BYTE*>(data.pData)[4];
+            context->Unmap(read.Get(),0);
+            bool corrected=comp.tintSupported&&(pass==0||pass==3);
+            if(abs(red-(corrected?76:51))>1||abs(dark-(corrected?76:pass==1?0:153))>1)return 187;
+        }
+        const float zero[4]{};
+        context->ClearUnorderedAccessViewFloat(inputs[5].uav.Get(),zero);
+        context->ClearUnorderedAccessViewFloat(inputs[0].uav.Get(),white);
+        context->ClearUnorderedAccessViewFloat(inputs[3].uav.Get(),white);
+        puts("PASS: SDR exposure, explicit HUD alpha, manual difference and tint reset");
+    }
     {
         // With SodiumLight muted, the first three pixels are a faint Acrylic
         // residue, a translucent panel and text drawn after the game frame.

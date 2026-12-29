@@ -5,6 +5,10 @@
 #include <type_traits>
 
 namespace sodium {
+inline constexpr UINT flowForOutput(UINT flags,UINT w,UINT h){
+    unsigned choice=(flags>>8)&3;
+    return choice==0||(choice==3&&UINT64(w)*h>=8294400)?0x410:choice==2?0x208:0x408;
+}
 inline constexpr int outOfVram=0x27;
 inline bool validHudPair(ID3D12Resource* scene,ID3D12Resource* ui,UINT width,UINT height,
                          DXGI_FORMAT format=DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT uiFormat=DXGI_FORMAT_UNKNOWN){

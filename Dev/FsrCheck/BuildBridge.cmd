@@ -15,6 +15,7 @@ cl %opts% ..\..\FlipTest\Pair.cpp /Fe:Pair.exe %libs% || exit /b 1
 .\Pair.exe || exit /b 1
 cl %opts% ..\..\FsrCheck\Smoke.cpp %mfg% /Fe:Smoke.exe %libs% || exit /b 1
 .\Smoke.exe || exit /b 1
+.\Smoke.exe --tint || exit /b 1
 .\Smoke.exe rgb10 || exit /b 1
 .\Smoke.exe --issue11 || exit /b 1
 cl %opts% ..\..\FsrCheck\ColorSmoke.cpp %mfg% /Fe:ColorSmoke.exe %libs% || exit /b 1

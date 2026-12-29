@@ -12,9 +12,12 @@ struct UiHealth {
         if(burst||(unsafe&&good))return 0;
         return unsafe?200:1000;
     }
-    void observe(const UiStats& sample,bool native){
+    void observe(const UiStats& sample,bool native,bool midpoint=false){
         const bool failed=sample.invalid>=3||sample.mismatch>=12;
-        const bool flooded=!native&&sample.changed>2188&&sample.faint<sample.changed/3;
+        // MIDPOINT checks exact final RGB at covered pixels. It has no
+        // separated alpha or faint-colour histogram. Coverage alone cannot
+        // prove that the original and interpolated HUD disagree.
+        const bool flooded=!midpoint&&!native&&sample.changed>2188&&sample.faint<sample.changed/3;
         if(failed!=previous){
             if(!swaps)burst=6;
             if(++swaps>=4)periodic=unsafe=binary=true;
@@ -56,12 +59,13 @@ struct Coverage {
     UINT64 next{},due{};
     bool native{},paired{};
     bool init(ID3D11Device* device,Surface* first,Surface* second,ID3D11Buffer* params,
-              ID3D11Texture2D* scene,ID3D11Texture2D* before,Surface* third=nullptr){
+              ID3D11Texture2D* scene,ID3D11Texture2D* before,Surface* third=nullptr,ID3D11ShaderResourceView* tint=nullptr){
         const char source[]=R"(
             cbuffer P:register(b0){float4 k;float4 m;};
             Texture2D<float4> scene:register(t0),pre:register(t1),clean:register(t2),ui:register(t3),finalColor:register(t4);
             RWBuffer<uint> count:register(u0);
             groupshared uint changed,invalid,mismatch,faint;
+            Buffer<float4> tint:register(t5);
             [numthreads(256,1,1)] void main(uint index:SV_GroupIndex){
                 if(index==0){changed=0;invalid=0;mismatch=0;faint=0;}
                 GroupMemoryBarrierWithGroupSync();
@@ -72,9 +76,15 @@ struct Coverage {
                     float4 raw=scene[p],layer=ui[p];
                     float3 delta=abs(raw.rgb-pre[p].rgb);
                     #ifdef MIDPOINT
-                    if(any(delta>0.5/255)){
+                    bool hud=k.x>0&&raw.a<.5;
+                    if(hud||any(delta>k.w)){
                         totals.x++;
-                        if(any(abs(layer.rgb-finalColor[p].rgb)>2.0/255))totals.z++;
+                        float3 finalRgb=finalColor[p].rgb;
+                        #ifdef TINT
+                        float4 t=tint[0];
+                        if(!hud&&t.w>0&&all(abs(saturate(raw.rgb*t.w+t.xyz)-finalRgb)<=k.w*(t.w==1?1:3)))continue;
+                        #endif
+                        if(any(abs(layer.rgb-finalRgb)>2.0/255))totals.z++;
                     }
                     #else
                     if((k.x>0&&raw.a<.5)||any(delta>k.w))totals.x++;
@@ -97,7 +107,7 @@ struct Coverage {
         D3D11_UNORDERED_ACCESS_VIEW_DESC view{};view.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;
         view.Format=DXGI_FORMAT_R32_UINT;view.Buffer.NumElements=4;
         ComPtr<ID3D11UnorderedAccessView> output;
-        const D3D_SHADER_MACRO standalone[]={{"MIDPOINT","1"},{nullptr,nullptr}};
+        const D3D_SHADER_MACRO standalone[]={{"MIDPOINT","1"},{tint?"TINT":nullptr,tint?"1":nullptr},{nullptr,nullptr}};
         if(FAILED(shaders::create(device,source,sizeof(source)-1,second?nullptr:standalone,&shader))||
            FAILED(device->CreateDeferredContext(0,&deferred))||FAILED(device->CreateBuffer(&desc,nullptr,&result))||
            FAILED(device->CreateUnorderedAccessView(result.Get(),&view,&output)))return false;
@@ -116,6 +126,7 @@ struct Coverage {
             deferred->CSSetShader(shader.Get(),nullptr,0);
             deferred->CSSetConstantBuffers(0,1,&params);
             deferred->CSSetShaderResources(0,5,raw);
+            if(!second)deferred->CSSetShaderResources(5,1,&tint);
             deferred->CSSetUnorderedAccessViews(0,1,output.GetAddressOf(),nullptr);
             deferred->Dispatch(1,1,1);
             deferred->CopyResource(read.Get(),result.Get());

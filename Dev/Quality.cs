@@ -59,6 +59,8 @@ public sealed partial class Plugin
             Interlocked.Exchange(ref checkCapturePlugins,1);
             fg.GpuMonitor=gpuLoad;
             fg.AdoptWorker();
+            fg.RestartRequest=FrameGeneration.TakeRestartRequest(quality);
+            if(fg.RestartRequest!=null)quality.Save();
             fg.ConfigureGeneration(quality);
             fg.InitHud();
             pacing=new FramePacing(quality,log){Generation=fg};
@@ -136,6 +138,13 @@ public sealed partial class Plugin
             dlss?.Update(pose);
             fg?.AutoFlip(quality,trial.Owned);
             fg?.OutputTick();
+            if(fg?.TakeBindingNotice() is string warning){
+                try{
+                    Notifications.AddNotification(new Notification{
+                        Title="SodiumXIV · 补帧未启动",Content=warning,Type=NotificationType.Warning
+                    });
+                }catch(Exception ex){Write("补帧通知失败 · "+ex.Message);}
+            }
             if(!pose&&fg is {RequestScaleStep:true,Combined:true,Paused:false}&&quality.AllowDynamicRelief)
                 dlss?.RelieveDynamicResolution();
             SampleDiagnostics();

@@ -200,6 +200,9 @@ struct Runtime {
     ComPtr<ID3D12Device> boundDevice;
     ComPtr<IDXGIFactory2> proxy;
     unsigned sdkResult{};
+    // A failed bind is terminal for this process. Publish the immutable
+    // snapshot separately from worker-owned state for UI and hot reload.
+    std::atomic<bool> bindFailed{};
     sl::DLSSGState stats{};
     // The proxy release joins DLSS-G background work. Keep the retained
     // viewport alive through that callback, including the last Present.
@@ -477,19 +480,30 @@ struct Runtime {
         failure=0;
         return 0;
     }
-    int create(ID3D12Device* device, ID3D12CommandQueue* queue, IDXGIFactory4* factory,
-               HWND hwnd, UINT w, UINT h, ComPtr<IDXGISwapChain4>& chain, LONG* admission=nullptr,
-               DXGI_FORMAT format=DXGI_FORMAT_R8G8B8A8_UNORM){
+    int bind(ID3D12Device* device,IDXGIFactory4* factory){
         if(failure)return failure;
         if(boundDevice&&boundDevice.Get()!=device)return -3118;
         if(!boundDevice){
             failure=-3106;
-            if(FAILED(factory->QueryInterface(IID_PPV_ARGS(&proxy))))return failure;
-            auto result=fg.bind(module,device,proxy);
-            if(result!=sl::Result::eOk){sdkResult=unsigned(result);return failure;}
+            HRESULT hr=factory->QueryInterface(IID_PPV_ARGS(&proxy));
+            if(FAILED(hr)){
+                fg.binding.begin();
+                fg.binding.fail(BindFailure::Factory,UINT(hr));
+                sdkResult=UINT(hr);
+            }else sdkResult=UINT(fg.bind(module,device,proxy));
+            if(sdkResult){
+                bindFailed.store(true,std::memory_order_release);
+                return failure;
+            }
             boundDevice=device;
             failure=0;
         }
+        return 0;
+    }
+    int create(ID3D12Device* device, ID3D12CommandQueue* queue, IDXGIFactory4* factory,
+               HWND hwnd, UINT w, UINT h, ComPtr<IDXGISwapChain4>& chain, LONG* admission=nullptr,
+               DXGI_FORMAT format=DXGI_FORMAT_R8G8B8A8_UNORM){
+        if(int rc=bind(device,factory))return rc;
         // Once committed, the window and chain must retire together.
         if(admission&&InterlockedCompareExchange(admission,1,0)!=0)return -3119;
         retirement=0;retireResult=0;

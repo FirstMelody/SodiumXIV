@@ -4,6 +4,8 @@ cd /d "%~dp0..\obj\FsrCheck"
 if /i "%~1"=="focus" if exist SodiumStreamlineHost.dll (
     cl /nologo /EHsc /std:c++20 /MT /O2 /DNOMINMAX ..\..\DlssG\TestDiscovery.cpp /Fe:TestDiscovery.exe || exit /b 1
     .\TestDiscovery.exe SodiumStreamlineHost.dll || exit /b 1
+    cl /nologo /EHsc /std:c++20 /MT /O2 /DNOMINMAX /I"..\sl-probe\include" ..\..\DlssG\TestBinding.cpp /Fe:TestBinding.exe dxgi.lib || exit /b 1
+    .\TestBinding.exe || exit /b 1
 )
 set opts=/nologo /O2 /MT /std:c++20 /EHsc /D_WINDOWS /DNOMINMAX /I"FFXIVRender-b75ffba246beb16d9c8d3abdb944d2c2fb92560f\external\fsr"
 pwsh.exe -NoProfile -File "%~dp0..\XeMfg\Prepare.ps1" || exit /b 1

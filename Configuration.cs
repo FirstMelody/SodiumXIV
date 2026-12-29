@@ -117,6 +117,7 @@ public sealed class Configuration : IPluginConfiguration
     public int FgMultiplier {get;set;}=2;
     public bool PreferIntel { get; set; }
     public DlssFgEngine DlssEngine { get; set; } = DlssFgEngine.Dlss;
+    public DlssFgEngine? TryFgOnRestart { get; set; }
     public bool ProtectHud { get; set; } = true;
     // UI recognition: 0 auto, 1 native mask, 2 colour difference. Older configs read as auto.
     public int UiDetection { get; set; }

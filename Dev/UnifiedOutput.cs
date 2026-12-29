@@ -52,11 +52,33 @@ internal sealed unsafe partial class FrameGeneration
         return $"{feature} 不可用 · {SupportFailure(code)}";
     }
 
-    private string RecordSupportFailure(int rc){
-        uint code=ErrorDetail;
+    private static string? StartupError(int rc)=>rc switch{
+        -3101=>"其他组件已占用 Streamline",
+        -3102=>"Streamline 运行库加载失败",
+        -3103=>"Streamline 初始化失败，请换引擎或重启游戏",
+        -3121=>"DLSSG 等待显卡超时",
+        -3120=>"Streamline 释放失败，请换引擎或重启游戏",
+        -3119=>"旧 Streamline 会话尚未退出，请稍后重试",
+        -3107=>"DLSS FG 交换链创建失败",
+        -3108=>"DLSS FG 相机或纹理提交失败",
+        -3109=>"DLSS FG 启用失败",
+        -3110=>"DLSS FG 帧标记失败",
+        -3111=>"DLSS FG 运行异常，请导出诊断包",
+        -3112=>"SM86 后端加载失败",
+        -3113=>"SM86 后端安装失败",
+        -3114=>"SM86 内核包校验失败",
+        -3115=>"SM86 显卡架构适配失败",
+        -3116=>"CUDA XeFG 引擎配置失败",
+        -3117=>"DLSS FG / CUDA XeFG 引擎切换未完成",
+        _=>null
+    };
+    private static bool SupportError(int rc)=>rc is -3104 or -3105 or -3106 or -3118 or -3123;
+    private string SupportReason(int rc,uint code,bool cuda){
+        if(rc==-3106)return BindingFailure(code)!;
         log($"Streamline 支持检查 · {rc} · 0x{code:X8}");
-        return DlssError=SupportMessage(rc,code,DlssXefg);
+        return SupportMessage(rc,code,cuda);
     }
+    private string RecordSupportFailure(int rc)=>DlssError=SupportReason(rc,ErrorDetail,DlssXefg);
 
     private bool RecoverXeLL(long now){
         if(!IntelActive||session==0||engine==0||pendingMode!=null||latencyError==null)return false;
@@ -349,11 +371,12 @@ internal sealed unsafe partial class FrameGeneration
     private long nvStarted;
     private void CheckDlss(OutputMode mode){
         CheckFrameProfile();
+        preparation=null;
         hostWaitingSince=0;
         DlssError="";checkingMode=mode;
         bool xefg=mode==OutputMode.CudaFlip;
         bool compatible=checkingCompat=WantsCompat(mode);
-        if(HostRetirementFailure() is string fault){
+        if((BindingFailure()??HostRetirementFailure()) is string fault){
             dlssCheck=Task.FromException<string>(new IOException(fault));
             return;
         }
@@ -391,12 +414,12 @@ internal sealed unsafe partial class FrameGeneration
         if(dlssCheck==null||checkingMode!=mode||checkingCompat!=WantsCompat(mode)){CheckDlss(mode);return false;}
         if(!dlssCheck.IsCompleted)return false;
         try{
-            dlssCheck.GetAwaiter().GetResult();
+            var path=dlssCheck.GetAwaiter().GetResult();
             if(module==0)Load();
             if(!HostReady())return false;
             if(nvOptions==null)throw new IOException("请更新补帧原生桥并重启游戏");
             if(mode==OutputMode.CudaFlip&&dlssgEngine==null)throw new IOException("当前原生桥不支持 CUDA XeFG");
-            return true;
+            return CheckExternalNr(mode,path);
         }catch(Exception ex){
             pendingMode=null;
             dlssCheck=null;
@@ -406,6 +429,8 @@ internal sealed unsafe partial class FrameGeneration
             return false;
         }
     }
+    private int StreamlineFlags(bool cuda,bool compat,int flow)=>
+        (ModernGpu(AdapterName)?2:0)|(compat?4:0)|(cuda?1+(flow<<8):0);
     private void StartDlss(OutputMode mode){
         DlssXefg=mode==OutputMode.CudaFlip;
         SetCombined(true,false);
@@ -414,7 +439,7 @@ internal sealed unsafe partial class FrameGeneration
         sessionCompat=checkingCompat;
         sessionPath=dlssCheck?.GetAwaiter().GetResult()??"";
         sessionFlow=cudaFlow;
-        if(dlssgEngine!=null)dlssgEngine((ModernGpu(AdapterName)?2:0)|(sessionCompat?4:0)|(DlssXefg?1+(sessionFlow<<8):0));
+        if(dlssgEngine!=null)dlssgEngine(StreamlineFlags(DlssXefg,sessionCompat,sessionFlow));
         ComboNote(DlssXefg?"CUDA XeFG · 正在初始化兼容后端":sessionCompat?"DLSS FG · 正在初始化兼容后端":"DLSS FG · 正在初始化官方运行库");
     }
     internal volatile bool IntelActive;
@@ -1090,25 +1115,8 @@ internal sealed unsafe partial class FrameGeneration
                     return;
                 }
                 var reason=rc switch{
-                    -3101=>"其他组件已占用 Streamline",
-                    -3102=>"Streamline 运行库加载失败",
-                    -3103=>"Streamline 初始化失败，请换引擎或重启游戏",
-                    -3104 or -3105 or -3118 or -3123=>RecordSupportFailure(rc),
-                    -3106=>"Streamline 设备不可用，请换引擎或重启游戏",
-                    -3121=>"DLSSG 等待显卡超时",
-                    -3120=>"Streamline 释放失败，请换引擎或重启游戏",
-                    -3119=>"旧 Streamline 会话尚未退出，请稍后重试",
-                    -3107=>"DLSS FG 交换链创建失败",
-                    -3108=>"DLSS FG 相机或纹理提交失败",
-                    -3109=>"DLSS FG 启用失败",
-                    -3110=>"DLSS FG 帧标记失败",
-                    -3111=>"DLSS FG 运行异常，请导出诊断包",
-                    -3112=>"SM86 后端加载失败",
-                    -3113=>"SM86 后端安装失败",
-                    -3114=>"SM86 内核包校验失败",
-                    -3115=>"SM86 显卡架构适配失败",
-                    -3116=>"CUDA XeFG 引擎配置失败",
-                    -3117=>"DLSS FG / CUDA XeFG 引擎切换未完成",
+                    _ when SupportError(rc)=>RecordSupportFailure(rc),
+                    _ when StartupError(rc) is string startupError=>startupError,
                     -1001=>"输出超时",
                     -1002=>"输出窗口失效或尺寸变化",
                     -1004=>"鼠标命中检查失败",
@@ -1342,7 +1350,7 @@ internal sealed unsafe partial class FrameGeneration
             if(rc==-3122)Interlocked.Exchange(ref budgetFault,1);
             else if(rc==ColorChanged)pendingColorChange=true;
             else if(rc==-1001)return; // Owner poll handles bounded stall recovery.
-            else if(DlssActive&&(rc is -3104 or -3105 or -3118 or -3123))ComboFail(RecordSupportFailure(rc));
+            else if(DlssActive&&SupportError(rc))ComboFail(RecordSupportFailure(rc));
             else if(rc<0)ComboFail(FrameError("取帧",rc),NativeError.Stage(rc).Length!=0);
             else if(rc==0){
                 // A deliberate hold is not lost throughput.

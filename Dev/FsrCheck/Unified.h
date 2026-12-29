@@ -126,8 +126,7 @@ API HRESULT unifiedOpenColor(UnifiedRef** out,Engine** engine,IDXGISwapChain* so
             s.e->nv=streamline.load();
             if(!s.e->nv)return E_NOINTERFACE;
             s.e->nvFlags=streamlineFlags.load();
-            unsigned choice=(s.e->nvFlags>>8)&3;
-            s.e->nvFlow=choice==0||(choice==3&&UINT64(w)*h>=8294400)?0x410:choice==2?0x208:0x408;
+            s.e->nvFlow=sodium::flowForOutput(s.e->nvFlags,w,h);
         }
 #endif
         // Both the Intel SDK and the CUDA XeFG runtime exclude scRGB.

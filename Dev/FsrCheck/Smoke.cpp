@@ -5,8 +5,11 @@
 int main(int argc,char** argv){
     testLegacyDevice=argc>1&&std::string_view(argv[1])=="--issue11";
     const bool rgb10=argc>1&&std::string_view(argv[1])=="rgb10";
+    const bool tintTest=argc>1&&std::string_view(argv[1])=="--tint";
     const bool ultrawide=argc>1&&std::string_view(argv[1])=="--uw2160";
-    const UINT W=ultrawide?5120:1920,H=ultrawide?2160:1080;
+    // Match the reported original-window case, including the partial last
+    // thread group at the bottom of the SDR back buffer.
+    const UINT W=ultrawide?5120:tintTest?2560:1920,H=ultrawide?2160:tintTest?1494:1080;
     printf("Testing standalone %ux%u\n",W,H);
     HWND window=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"Test",WS_POPUP,0,0,W,H,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     DXGI_SWAP_CHAIN_DESC d{};d.BufferDesc.Width=W;d.BufferDesc.Height=H;d.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.SampleDesc.Count=1;d.BufferCount=2;d.OutputWindow=window;d.Windowed=TRUE;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -60,6 +63,16 @@ int main(int argc,char** argv){
         if(!r&&saveScene(e,sc.Get())!=1)return 11;
         if(!e->compositor.coverage.read)return 14;
         e->compositor.coverage.next=0;
+        if(rgb10&&e->compositor.tintSupported)return 38;
+        // A post-scene filter must not replace the interpolated object by
+        // the current original. Change the offset and remove it mid-run.
+        int offset=tintTest&&e->compositor.tintSupported?(i%4)*8:0;
+        if(offset){
+            float t=offset/255.f;
+            float tinted[4]={t,t,t,1},lit[4]={1,.4f+t,.1f+t,1};
+            ctx->ClearRenderTargetView(color.Get(),tinted);
+            ctx1->ClearView(color.Get(),lit,&rect,1);
+        }
         // Move the simulated HUD every frame. Its old position must be empty,
         // including when an earlier frame placed the HUD over a different pixel.
         LONG start=80+i*40;
@@ -86,7 +99,7 @@ int main(int argc,char** argv){
         auto hud=(unsigned char*)map.pData+110*map.RowPitch;
         for(int x=0;x<640;x++){
             bool inside=x>=start&&x<start+24;
-            if(inside?red(hud,x)!=255:red(hud,x)>10)return 12;
+            if(inside?red(hud,x)!=255:abs(red(hud,x)-offset)>1)return 12;
         }
         ctx->Unmap(read.Get(),0);
         printf("source %d midpoint %d observed %d\n",left,left-8,first);
@@ -102,17 +115,31 @@ int main(int argc,char** argv){
     }
     printf("PASS: %u presents on the game swap chain including the extra real frames\n",expected);
     printf("caller=%lu worker=%lu passed=%d/11\n",GetCurrentThreadId(),e->workerId,passed);
+    if(tintTest)puts(e->compositor.tintSupported?"Tested SDR tint with moving HUD":"No typed UAV loads; tested standard HUD");
     if(uiSamples(e)>>32&65535)return 15;
     if(e->workerId==GetCurrentThreadId())return 6;
     // Repeat without staging Map, which would otherwise force a submission.
     int generated=0;float black[4]{};
-    e->alignPacing=!rgb10&&!ultrawide&&!testLegacyDevice;
+    e->alignPacing=!rgb10&&!ultrawide&&!testLegacyDevice&&!tintTest;
+    setCadence(e,UINT(Cadence::LowLatency));
+    UINT peak{};
+    readCadence(e,&peak);
+    int covered=0;
     for(int i=0;i<50;i++){
         ctx->ClearRenderTargetView(color.Get(),black);
         auto status=capture(&e,path,z.Get(),v.Get(),W,H,0,0,W,H,i==0||i==25);
         if(status<0)return 8;
         if(!status&&saveScene(e,sc.Get())!=1)return 13;
+        protectCapture(e,1);
+        e->compositor.coverage.next=0;
+        if(i>=4&&i<24){
+            float fade[]={.05f,.05f,.05f,1};
+            ctx->ClearRenderTargetView(color.Get(),fade);
+        }
         int rc=e->present(sc.Get(),true);
+        auto stats=uiSamples(e);
+        if((stats&65535)==2304&&((stats>>32)&65535)==0)++covered;
+        if(e->midpointCooldown||takeUiFailure(e))return 36;
         if(rc<0){
             printf("submission failed %d after %u pacing wakes\n",rc,e->pacingWakes.load());
             return 9;
@@ -122,12 +149,17 @@ int main(int argc,char** argv){
         Sleep(12);
     }
     printf("asynchronous pairs %d/46\n",generated);
+    auto timing=readCadence(e,&peak);
+    auto pairs=UINT(timing&0xfffff);
+    double delay=pairs?(timing>>20)/(1000.*pairs):0;
+    printf("Low latency: %u pairs, gate avg %.2f ms, peak %.2f ms, full coverage %d frames\n",pairs,delay,peak*.001,covered);
+    if(covered<4||pairs<25||(!e->alignPacing&&delay<2.5))return 37;
     if(e->alignPacing){
         printf("#17 submissions waking the pacing timer: %u\n",e->pacingWakes.load());
         if(!e->pacingWakes)return 35;
     }
     if(!e->wait(e->frame*2))return 10;
-    if(!rgb10&&!ultrawide){
+    if(!rgb10&&!ultrawide&&!tintTest){
         // A stalled recorder must not leave the game GPU waiting on a
         // future worker signal. Read the current original before it wakes.
         if(e->busy)return 30;

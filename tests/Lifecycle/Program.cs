@@ -471,6 +471,76 @@ class Program
             Expect("需要修复");
         }finally{folder.Delete(true);}
     }
+    [UnmanagedCallersOnly]
+    static int BindFailure(nint data,uint count){
+        if(count!=3)return 0;
+        Marshal.WriteInt32(data,0,3);
+        Marshal.WriteInt32(data,4,31);
+        Marshal.WriteInt32(data,8,1);
+        return 1;
+    }
+    static void TestExternalNr(Assembly asm){
+        var type=asm.GetType("FramePerfect.FrameGeneration",true)!;
+        var config=asm.GetType("FramePerfect.Configuration",true)!;
+        var settings=Activator.CreateInstance(config)!;
+        var next=config.GetProperty("TryFgOnRestart")!;
+        var take=type.GetMethod("TakeRestartRequest",Static)!;
+        var key=(string)type.GetField("OwnerKey",Static)!.GetRawConstantValue()!;
+        var domain=AppDomain.CurrentDomain;
+        if(domain.GetData(key)!=null)throw new Exception("Unexpected resident host in lifecycle test");
+        var queueKey=(string)type.GetField("RestartKey",Static)!.GetRawConstantValue()!;
+        type.GetMethod("QueueRestart",Static)!.Invoke(null,[settings,true]);
+        try{
+            if(take.Invoke(null,[settings])!=null||next.GetValue(settings)==null)throw new Exception("Reload before host consumed cold start");
+        }finally{domain.SetData(queueKey,null);}
+        domain.SetData(key,(nint)1);
+        try{
+            if(take.Invoke(null,[settings])!=null||next.GetValue(settings)==null)throw new Exception("Reload consumed cold start");
+        }finally{domain.SetData(key,null);}
+        var mode=take.Invoke(null,[settings])!;
+        if(mode.ToString()!="CudaFlip"||take.Invoke(null,[settings])!=null)throw new Exception("Expected one CUDA attempt");
+        config.GetProperty("PreferFlip")!.SetValue(settings,false);
+        config.GetProperty("DisableFlipForDiagnostics")!.SetValue(settings,true);
+        config.GetProperty("PreferGeneration")!.SetValue(settings,true);
+        config.GetProperty("SmoothNameplates")!.SetValue(settings,null);
+        using var gen=(IDisposable)Activator.CreateInstance(type,Instance|BindingFlags.Public,null,[root,(Action<string>)(_=>{})],null)!;
+        void Set(string name,object value)=>type.GetField(name,Instance)!.SetValue(gen,value);
+        object? Call(string name,params object?[] args)=>type.GetMethod(name,Instance)!.Invoke(gen,args);
+        bool PrefersFlip()=>config.GetProperty("PreferFlip")!.GetValue(settings) is true;
+        Set("RestartRequest",mode);
+        Call("BlockStartupFlip",settings);
+        if(type.GetField("RestartRequest",Instance)!.GetValue(gen)!=null||type.GetField("autoFlipDone",Instance)!.GetValue(gen) is true)
+            throw new Exception("Blocked Flip also disabled saved standalone FSR");
+        Set("flipBlocked",false);
+        Set("autoFlipDone",true);
+        Call("StageRestart",settings,mode);
+        if(Call("FinishOutput",settings) is not false||PrefersFlip()||type.GetField("autoFlipDone",Instance)!.GetValue(gen) is true)
+            throw new Exception("Failed pre-bind must rearm saved standalone FSR");
+        Call("StageRestart",settings,mode);
+        Set("Combined",true);Set("DlssActive",true);Set("DlssXefg",true);Set("showing",true);Set("InWorld",true);
+        if(Call("FinishOutput",settings)!=null||PrefersFlip())throw new Exception("Only originals confirmed CUDA");
+        config.GetProperty("FgMultiplier")!.SetValue(settings,3);
+        Set("confirmedGeneration",true);
+        if(Call("FinishOutput",settings) is not true||!PrefersFlip()||Call("FinishOutput",settings)!=null)
+            throw new Exception("Confirmation did not commit exactly once");
+        if(config.GetProperty("SmoothNameplates")!.GetValue(settings)!=null||config.GetProperty("FgMultiplier")!.GetValue(settings) is not 3)
+            throw new Exception("One-time engine selection changed unrelated settings");
+        Set("Combined",false);Set("DlssActive",false);Set("Enabled",true);
+        Set("hostBindFailure",typeof(Program).GetMethod(nameof(BindFailure),Static)!.MethodHandle.GetFunctionPointer());
+        Call("CheckDlss",mode);
+        if(Call("DlssReady",mode) is not false||type.GetField("Enabled",Instance)!.GetValue(gen) is not true||
+            type.GetProperty("BindingReport",Instance)!.GetValue(gen) is not string report||!report.Contains("0x0000001F")||
+            !report.Contains("slDLSSGSetOptions"))throw new Exception("Resident failure lost or active FSR interrupted");
+        Set("Enabled",false);
+        var snapshotKey=(string)type.GetField("BindingKey",Static)!.GetRawConstantValue()!;
+        try{
+            using var reloaded=(IDisposable)Activator.CreateInstance(type,Instance|BindingFlags.Public,null,[root,(Action<string>)(_=>{})],null)!;
+            type.GetMethod("AdoptWorker",Instance)!.Invoke(reloaded,[]);
+            if(!Equals(type.GetProperty("BindingReport",Instance)!.GetValue(reloaded),report)||
+                type.GetMethod("TakeBindingNotice",Instance)!.Invoke(reloaded,[])!=null)
+                throw new Exception("Reload lost the first bind error or repeated its notification");
+        }finally{domain.SetData(snapshotKey,null);}
+    }
     static bool viewportTested;
     static int latencyRequest;
     [UnmanagedCallersOnly]
@@ -553,6 +623,7 @@ class Program
             type.GetProperty("PluginInterface",BindingFlags.Static|BindingFlags.NonPublic)!.SetValue(null,args[0]);
             TestViewport(plugin,ctor.GetParameters()[0].ParameterType.Assembly);
             TestLatencyRoute(asm);
+            TestExternalNr(asm);
             TestLibraryStatus(asm);
             TestStartup(plugin);
             TestPresetSwitch(plugin);
@@ -694,6 +765,7 @@ class Program
             if(viewportTested)Console.WriteLine("PASS DXGI viewport lookup, unknown host, duplicate install and foreign-module fallback");
             Console.WriteLine("PASS #22 driver pacing on native and plain Flip, frame generation handover, non-NVIDIA exclusion");
             Console.WriteLine("PASS worker-only Streamline, XeLL and Anti-Lag 2 routing, runtime checks and restart notices");
+            Console.WriteLine("PASS external NR cold start, reload, original-only rejection, FSR recovery and cached binding error");
             Console.WriteLine("PASS 12 plugin unloads with normal disposal, failed startup and command conflict");
         }finally{temp.Delete(true);}
     }

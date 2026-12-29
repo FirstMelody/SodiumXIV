@@ -5,7 +5,7 @@ namespace FramePerfect;
 public sealed partial class Plugin
 {
     [DllImport("kernel32.dll", EntryPoint="GetModuleHandleW", CharSet=CharSet.Unicode, ExactSpelling=true)]
-    private static extern nint NrModule(string name);
+    internal static extern nint NrModule(string name);
 
     private readonly string nrProfile = ReadNrProfile();
     private bool nrRouted;

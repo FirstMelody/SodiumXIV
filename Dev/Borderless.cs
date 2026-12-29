@@ -73,7 +73,10 @@ internal sealed unsafe partial class FrameGeneration
             bool background=!GameForeground();
             if(background!=Paused)lock(gate){
                 Paused=background;
-                Limiter.ResetSample();
+                // Standalone FSR stays at x2 across focus changes. Discard
+                // stale scene history, not the measured foreground cap.
+                resetInput=true;
+                Limiter.ResetSample(keepRatio:true);
                 sample=0;misses=0;Rate="";
                 afterEval=sceneBound=gotHud=false;
             }

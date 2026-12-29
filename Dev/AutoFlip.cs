@@ -19,6 +19,31 @@ internal sealed unsafe partial class FrameGeneration
         return recoveryAttempts<3;
     }
     private nint eligibleSource;
+    private bool preparingFlip;
+    private bool StableWindow(nint source,long now){
+        if(eligibleSource!=source){eligibleSource=source;eligibleSince=now;return false;}
+        return now-eligibleSince>=750;
+    }
+    private static nint GameSwapChain(){
+        var dev=Device.Instance();
+        return dev==null||dev->SwapChain==null?0:(nint)dev->SwapChain->DXGISwapChain;
+    }
+    // The NR preflight can overlap the original stability window. It may
+    // never admit an output window early, after a resize or in background.
+    private bool StartupWindowReady(){
+        if(!preparingFlip)return true;
+        long now=Environment.TickCount64;
+        if(now<nextFlipProbe)return false;
+        nextFlipProbe=now+250;
+        var source=GameSwapChain();
+        if(!GameForeground()||source==0||flipEligible==null||flipEligible(source)!=0){
+            eligibleSource=0;return false;
+        }
+        if(!StableWindow(source,now))return false;
+        eligibleSource=0;
+        preparingFlip=false;
+        return true;
+    }
     // A lost window or a failed capture says nothing about the FG backend.
     // Retry the engine that was running once before settling for plain Flip.
     // Unsupported hardware, runtimes and performance stops never set this.
@@ -70,6 +95,7 @@ internal sealed unsafe partial class FrameGeneration
         catch(UnauthorizedAccessException){return false;}
     }
     private void FinishFlipCheck(bool success,bool verified=false){
+        preparingFlip=false;
         if(flipCheck==null)return;
         var path=flipCheck.Name;
         flipCheck.Dispose();flipCheck=null;
@@ -105,23 +131,44 @@ internal sealed unsafe partial class FrameGeneration
         if(now-workingSince>=3000)FinishFlipCheck(true,true);
     }
 
-    private bool CanAutoFlip(Configuration config)=>!autoFlipDone&&config.PreferFlip&&!Changing&&ActiveMode==OutputMode.Native;
+    internal OutputMode? RestartRequest;
+    private bool tryingOnRestart;
+    private void StageRestart(Configuration config,OutputMode desired){
+        RestartRequest=null;
+        tryingOnRestart=true;
+        StageSettings(OutputSettings.Read(config,desired) with {Intel=false},config);
+    }
+    private void BlockStartupFlip(Configuration config){
+        flipBlocked=true;
+        // A blocked Flip check must not block the saved original-window path.
+        autoFlipDone=RestartRequest==null||config.PreferFlip;
+        RestartRequest=null;
+        LastRequest=OutputMode.Flip;
+    }
+    private bool CanAutoFlip(Configuration config)=>!autoFlipDone&&(config.PreferFlip||RestartRequest!=null)&&!Changing&&ActiveMode==OutputMode.Native;
     internal void AutoFlip(Configuration config,bool exclusive){
         if(ExclusiveOutput||isolatingDlss||Rebuild!=null)return;
-        if(!autoFlipDone&&!config.UseAutomaticOutput&&!config.PreferFlip){
+        if(RestartRequest is {} requested){
+            if(!AdapterReady&&!xeUnavailable)return;
+            if(!Rtx||Runtimes.Missing(requested)!=null||budget.Blocked||exclusive){
+                RestartRequest=null;
+                log("下次启动补帧条件不满足，保留原设置");
+            }
+        }
+        if(!autoFlipDone&&!config.UseAutomaticOutput&&!config.PreferFlip&&RestartRequest==null){
             if(config.PreferGeneration&&!Runtimes.Fsr.Installed)return;
             autoFlipDone=true;
             if(config.PreferGeneration)RequestMode(OutputMode.Fsr);
             return;
         }
-        if(flipBlocked||Changing||ActiveMode!=OutputMode.Native||!config.PreferFlip)return;
+        if(flipBlocked||Changing||ActiveMode!=OutputMode.Native||(!config.PreferFlip&&RestartRequest==null))return;
         long now=Environment.TickCount64;
         if(now<nextFlipProbe)return;
         nextFlipProbe=now+250;
         bool recovering=autoFlipDone;
         if(!(recovering ? CanRecoverFlip(config,now) : CanAutoFlip(config)))return;
-        var desired=recovering?RecoveryMode(now):
-            config.UseAutomaticOutput?OutputMode.Flip:RouteEngine(OutputSettings.SavedMode(config));
+        var desired=recovering?RecoveryMode(now):RestartRequest??
+            (config.UseAutomaticOutput?OutputMode.Flip:RouteEngine(OutputSettings.SavedMode(config)));
         if(Runtimes.Missing(desired)!=null){
             if(!Runtimes.Fsr.Installed)return;
             desired=OutputMode.Flip;
@@ -129,36 +176,35 @@ internal sealed unsafe partial class FrameGeneration
         if(exclusive||!GameForeground()||(!AdapterReady&&!xeUnavailable)){
             eligibleSource=0;return;
         }
-        var dev=Device.Instance();
-        nint source=dev==null||dev->SwapChain==null?0:(nint)dev->SwapChain->DXGISwapChain;
+        nint source=GameSwapChain();
         if(source==0){eligibleSource=0;return;}
         try{
             EnsureFlipBridge();
             if(flipEligible(source)!=0){eligibleSource=0;return;}
-            if(eligibleSource!=source){eligibleSource=source;eligibleSince=now;return;}
-            if(now-eligibleSince<750)return;
+            bool stable=StableWindow(source,now);
+            if(!stable&&(recovering||!OutputSettings.IsStreamline(desired)||ExternalNrBridge.Length==0))return;
             bool waitForXe=!recovering&&config.UseAutomaticOutput&&AllowsAutoFg(config)&&!Rtx&&!xeUnavailable;
             if(waitForXe&&!XeActive&&now-eligibleSince<4000)return;
             if(!BeginFlipCheck(false)){
-                flipBlocked=autoFlipDone=true;
-                LastRequest=OutputMode.Flip;
+                BlockStartupFlip(config);
                 FlipNote("自动 Flip 已暂停，可在详细诊断中重试");
                 return;
             }
-            bool generate=TakeAutoRequest(waitForXe,XeActive,true);
+            bool generate=RestartRequest==null&&TakeAutoRequest(waitForXe,XeActive,true);
             autoFlipDone=true;
             CancelAutomaticFg();
+            if(RestartRequest!=null)StageRestart(config,desired);
             if(recovering)RecoveryStarted(desired,now);
             LastRequest=generate?OutputMode.FsrFlip:desired;
-            eligibleSource=0;
+            preparingFlip=!stable;
+            if(stable)eligibleSource=0;
             if(OutputSettings.IsStreamline(LastRequest))CheckDlss(LastRequest);
             pendingMode=LastRequest;
             pendingTrial=false;
             log($"前台窗口检查通过 · 自动开启 {LastRequest}");
         }catch(Exception ex){
-            flipBlocked=autoFlipDone=true;
+            BlockStartupFlip(config);
             FinishFlipCheck(false);
-            LastRequest=OutputMode.Flip;
             FlipNote($"自动开启失败，保留原生输出 · {ex.Message}");
         }
     }

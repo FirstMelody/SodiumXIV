@@ -108,12 +108,15 @@ public record struct OutputSettings
     internal readonly void WriteBackground(Configuration c){
         c.LimitBackground=LimitBackground;c.BackgroundLimit=OriginalFrameLimiter.ClampBackground(BackgroundLimit);
     }
-    internal readonly void Write(Configuration c){
+    internal readonly void WriteMode(Configuration c){
         c.UseAutomaticOutput=false;
         c.DisableFlipForDiagnostics=!Flip;
         c.PreferFlip=Flip;c.PreferGeneration=Generation;c.PreferIntel=Intel;
         c.PreferStreamline=Streamline;
         c.DlssEngine=Cuda?DlssFgEngine.XeSS:DlssFgEngine.Dlss;
+    }
+    internal readonly void Write(Configuration c){
+        WriteMode(c);
         c.CudaFlow=Math.Clamp(Flow,0,3);
         c.SmoothNameplates=SmoothNameplates;
         c.Rgb10=Math.Clamp(Rgb10,0,2);
@@ -186,6 +189,10 @@ internal sealed unsafe partial class FrameGeneration
     internal void StageOutput(OutputSettings settings,Configuration saved){
         if(settings.Flip&&settings.Generation&&AdapterReady)
             settings.SelectEngine(!Rtx&&settings.EngineIndex==2?0:settings.EngineIndex,Rtx);
+        StageSettings(settings,saved);
+        RequestMode(settings.Mode);
+    }
+    private void StageSettings(OutputSettings settings,Configuration saved){
         if(PendingSettings==null){
             // Native is temporary while a suspended output waits for new frames.
             beforeSettings=Rebuild is { Late:true, Deferred:{} deferred }?deferred:
@@ -195,7 +202,6 @@ internal sealed unsafe partial class FrameGeneration
         confirmedGeneration=false;
         XeFallback="";
         UseSettings(settings,saved);
-        RequestMode(settings.Mode);
     }
     internal void CancelSettings(Configuration saved){
         PendingSettings=null;
@@ -214,12 +220,21 @@ internal sealed unsafe partial class FrameGeneration
                !showing||draft.Generation&&(!InWorld||!confirmedGeneration))return null;
         }
         PendingSettings=null;
-        if(accepted)draft.Write(saved);
+        if(accepted){
+            if(tryingOnRestart)draft.WriteMode(saved);
+            else draft.Write(saved);
+        }
         else{
+            // A one-shot startup attempt must not leave a saved FSR or
+            // plain Flip configuration off after an unsuccessful bind.
+            if(tryingOnRestart&&ActiveMode==OutputMode.Native&&
+               (saved.UseAutomaticOutput||!OutputSettings.IsStreamline(OutputSettings.SavedMode(saved))))
+                autoFlipDone=false;
             string note=FallbackNote;
             UseSettings(OutputSettings.Read(saved,OutputSettings.SavedMode(saved)),saved);
             if(note.Length!=0&&Combined&&!DlssActive)UseFullFrame(note);
         }
+        tryingOnRestart=false;
         return accepted;
     }
     private OutputMode? pendingMode;
@@ -295,6 +310,8 @@ internal sealed unsafe partial class FrameGeneration
         RequestMode(wanted);
     }
     internal void RequestMode(OutputMode mode,bool test=false){
+        RestartRequest=null;
+        tryingOnRestart=false;
         CancelMemoryResume();
         generationResume=null;
         ForgetStalledOutput();
@@ -379,7 +396,10 @@ internal sealed unsafe partial class FrameGeneration
                 }
                 resizeAfter=0;
             }
-            if(OutputSettings.IsStreamline(mode)&&!CanReuseNv(mode)&&!DlssReady(mode))return;
+            if(OutputSettings.IsStreamline(mode)&&!CanReuseNv(mode)){
+                bool ready=StartupWindowReady();
+                if(!DlssReady(mode)||!ready)return;
+            }
             if(!KeepsFlip(mode)&&Runtimes.Missing(mode) is {} missing){
                 pendingMode=null;
                 ComboNote("缺少 "+missing.Description+"，请在运行库页安装");

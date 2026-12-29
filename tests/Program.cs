@@ -6,6 +6,23 @@ static void Check(bool ok,string reason)
     if(!ok)throw new InvalidOperationException(reason);
 }
 {
+    const string dx11="dlss5-dx11-bridge.addon64",legacy="dlss5-bridge.addon64";
+    string Detect(params string[] loaded)=>StreamlineBinding.DetectBridge(name=>loaded.Contains(name)?1:0);
+    Check(Detect("nvngx_dlssnr.dll","SodiumNR.dll","renodx-dlss5.addon64")==""&&
+        Detect(dx11,legacy)==dx11&&Detect(legacy)==legacy,"only a loaded external D3D12 bridge counts");
+    var lost=new StreamlineBinding(3,31,1,dx11);
+    Check(lost.Detail.Contains("slGetFeatureFunction(slDLSSGSetOptions)")&&lost.Detail.Contains("eErrorFeatureMissing 0x0000001F")&&
+        lost.Detail.Contains("True → False")&&lost.Detail.Contains(dx11)&&lost.PossibleNrConflict&&
+        lost.Message.Contains("重启游戏")&&lost.Message.Contains("FSR FG"),"dropped DLSS-G records actual error and NR recovery");
+    Check(!(lost with {Bridge=""}).PossibleNrConflict&&!(lost with {Step=5}).PossibleNrConflict&&
+        !(lost with {Step=2,Raw=19}).PossibleNrConflict&&!(lost with {Flags=5,Raw=0}).PossibleNrConflict,
+        "separate missing function, device and Reflex failures from external NR");
+    Check((lost with {Step=1,Raw=0x80004002}).Detail.Contains("HRESULT 0x80004002")&&
+        (lost with {Step=0,Raw=19}).Detail.Contains("旧桥返回值")&&
+        (lost with {Step=0,Raw=19}).PossibleNrConflict,"preserve HRESULT and legacy host ambiguity");
+    Console.WriteLine("PASS Streamline binding diagnostics and external NR classification");
+}
+{
     string? Probe(int version)=>NvidiaDriver.CompatibilityError(true,()=>version,_=>{});
     string detail="";
     var old=NvidiaDriver.CompatibilityError(true,()=>12070,s=>detail=s);

@@ -5,6 +5,9 @@
 #include <atomic>
 using Microsoft::WRL::ComPtr;
 #include "Runtime.h"
+#include "../FsrCheck/OutputDevice.h"
+#pragma comment(lib,"d3d12.lib")
+#pragma comment(lib,"dxguid.lib")
 
 namespace {
 using namespace sodium;
@@ -88,6 +91,45 @@ constexpr HostApi api{
 extern "C" __declspec(dllexport) const sodium::HostApi* sodiumStreamlineHost(UINT version,UINT apiSize,UINT frameSize,UINT statsSize){
     if(version!=sodium::HostVersion||apiSize!=sizeof(api)||frameSize!=sizeof(sodium::Frame)||statsSize!=sizeof(sodium::PresentStats))return nullptr;
     try{host();return &api;}catch(...){return nullptr;}
+}
+
+// Optional for resident v2 hosts. Never read a half-written worker result.
+extern "C" __declspec(dllexport) int sodiumStreamlineBindFailureV1(UINT* data,UINT count){
+    if(!data||count<3||!host().bindFailed.load(std::memory_order_acquire))return 0;
+    const auto& failure=host().fg.binding;
+    data[0]=failure.step;
+    data[1]=failure.raw;
+    data[2]=failure.flags;
+    return 1;
+}
+
+// A DX11 NR bridge can initialize D3D12 NGX on the first DLSS evaluation.
+// Bind the requested backend before switching output, without a second
+// window or a foreign NGX shutdown. Only this resident DLL runs on the
+// preparation thread, so renderer reloads cannot invalidate its code.
+extern "C" __declspec(dllexport) int sodiumStreamlinePrepareV1(
+    const wchar_t* path,LUID luid,UINT flags,UINT width,UINT height,UINT* detail){
+    if(!path||!detail||!width||!height)return -3102;
+    if(int rc=acquire())return rc;
+    struct Lease { ~Lease(){api.release();} } lease;
+    *detail=0;
+    try{
+        auto& runtime=host();
+        if(runtime.boundDevice)return 0; // Engine changes stay on the normal output worker.
+        ComPtr<IDXGIFactory4> factory;
+        ComPtr<IDXGIAdapter> adapter;
+        DXGI_ADAPTER_DESC desc{};
+        if(FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))||
+           FAILED(factory->EnumAdapterByLuid(luid,IID_PPV_ARGS(&adapter)))||
+           FAILED(adapter->GetDesc(&desc))||desc.VendorId!=0x10de)return -3118;
+        ComPtr<ID3D12Device> device,owner;
+        if(int rc=openRuntime(path,luid,flags,sodium::flowForOutput(flags,width,height),&device,detail))return rc;
+        if(int rc=prepareOutputDevice(adapter.Get(),device,owner,*detail))return rc;
+        int rc=runtime.bind(device.Get(),factory.Get());
+        if(!rc&&owner)runtime.deviceOwner=owner;
+        *detail=runtime.sdkResult;
+        return rc;
+    }catch(...){return -3102;}
 }
 
 // Optional extension. Only the output worker may call this, after an Off

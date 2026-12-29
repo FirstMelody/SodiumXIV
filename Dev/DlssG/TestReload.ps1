@@ -49,6 +49,14 @@ public static class HostContract {
     public delegate IntPtr Query(uint version,uint size,uint frame,uint stats);
     public delegate int Acquire();
     public delegate void Release();
+    private delegate int ReadFailure([Out] uint[] data,uint count);
+    private delegate int Prepare([MarshalAs(UnmanagedType.LPWStr)]string path,long luid,uint flags,uint w,uint h,out uint detail);
+    public static void CheckPreflight(IntPtr owner) {
+        var read=Marshal.GetDelegateForFunctionPointer<ReadFailure>(NativeLibrary.GetExport(owner,"sodiumStreamlineBindFailureV1"));
+        var start=Marshal.GetDelegateForFunctionPointer<Prepare>(NativeLibrary.GetExport(owner,"sodiumStreamlinePrepareV1"));
+        if(read(new uint[3],3)!=0 || start("unused.dll",0,0,1920,1080,out _)!=-3119)
+            throw new InvalidOperationException("Preflight did not respect the resident lease");
+    }
     public static Query Api(IntPtr address) => Marshal.GetDelegateForFunctionPointer<Query>(address);
     public static Acquire Claim(IntPtr api) => Marshal.GetDelegateForFunctionPointer<Acquire>(Marshal.ReadIntPtr(api));
     public static Release Drop(IntPtr api) => Marshal.GetDelegateForFunctionPointer<Release>(Marshal.ReadIntPtr(api,IntPtr.Size));
@@ -66,6 +74,11 @@ $drop=[HostContract]::Drop($api)
 if($claim.Invoke() -ne 0){throw 'Failed to reserve the host'}
 try{
     if($claim.Invoke() -ne -3119 -or $ready.Invoke($second,@())){throw 'Accepted concurrent sessions'}
+    if($PreviousPackage -eq $package){
+        [HostContract]::CheckPreflight($resident)
+        if($claim.Invoke() -ne -3119){throw 'Preflight released an active renderer'}
+        'PASS: empty bind snapshot and exclusive NR preflight on resident host'
+    }
     $oldHash=(Get-Content "$PSScriptRoot/../obj/HostTest/1/FSR/bridge.sha256" -Raw).Trim()
     $oldPath=[IO.Path]::Combine((Resolve-Path "$PSScriptRoot/../obj/HostTest/1/FSR").Path,"$oldHash.dll")
     if($loaded.Invoke($null,@($oldPath)) -ne $module.GetValue($first)){throw 'Unexpected renderer path'}
