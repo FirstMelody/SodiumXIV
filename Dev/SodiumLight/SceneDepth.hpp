@@ -7,12 +7,17 @@ struct SceneDepth {
     ComPtr<ID3D11Texture2D> copy,cropped;
     ComPtr<ID3D11ShaderResourceView> view;
     UINT width{},height{},fullWidth{},fullHeight{};
-    LONG consumed{};
+    LONG consumed{},observed{};
+    static constexpr auto motionFx="Lightwarden_MotionBlur.fx";
+    View motionBefore{};
+    ComPtr<ID3D11Texture2D> motionCopy;
+    ComPtr<ID3D11ShaderResourceView> motionView;
+    UINT motionWidth{},motionHeight{};
     enum class Usage { None, Automatic, Manual };
     struct Effect { std::string file; Usage usage; };
     std::vector<Effect> effects;
     std::string variable="DepthBufferTex";
-    ULONGLONG scan{};
+    ULONGLONG scan{},motionScan{};
     static View binding(Runtime *rt,reshade::api::effect_texture_variable t,View *other=nullptr){
         View v{};
         if(t.handle)rt->get_texture_binding(t,&v,other);
@@ -89,7 +94,6 @@ struct SceneDepth {
     }
     Usage activeDepth(Runtime *rt,View depth){
         Usage result=Usage::None;
-        if(!rt->get_effects_state())return result;
         // DEPTH is shared. One active shader with custom coordinates takes
         // precedence over automatic correction for the entire pass.
         rt->enumerate_techniques(nullptr,[&](Runtime *r,Technique t){
@@ -101,12 +105,24 @@ struct SceneDepth {
         });
         return result;
     }
-    void finish(Runtime *rt,Command *cmd){
+    void finish(Runtime *rt,Command *cmd,Channel *state=nullptr){
         if(!pass||runtime!=rt||pass!=cmd)return;
-        if(binding(rt).handle==reinterpret_cast<UINT64>(view.Get()))
-            rt->update_texture_bindings("DEPTH",before,srgb);
+        // Respect a later add-on's replacement of either view.
+        auto stillBound=[&](const char *file,const char *name,ID3D11ShaderResourceView *expected){
+            View alt{},current=binding(rt,rt->find_texture_variable(file,name),&alt);
+            return current==alt&&current.handle==reinterpret_cast<UINT64>(expected);
+        };
+        if(before.handle){
+            if(stillBound(nullptr,variable.c_str(),view.Get()))rt->update_texture_bindings("DEPTH",before,srgb);
+            else if(state)state->depthStatus=9;
+        }
+        if(motionBefore.handle){
+            if(stillBound(motionFx,"LWMB_MotionTex",motionView.Get()))
+                rt->update_texture_bindings("LIGHTWARDEN_MOTION",motionBefore,motionBefore);
+            else if(state)state->motionStatus=9;
+        }
         pass=nullptr;
-        before=srgb={};
+        before=srgb=motionBefore={};
     }
     void reset(Runtime *rt){
         if(runtime!=rt)return;
@@ -138,7 +154,7 @@ struct SceneDepth {
         LONG seq=InterlockedCompareExchange(&c.depthSeq,0,0);
         if(!seq||(seq&1)||pass||seq==consumed||(runtime&&runtime!=rt))return;
         const UINT w=c.w,h=c.h,W=c.W,H=c.H;
-        const UINT64 window=c.depthWindow,source=c.depthSource,tick=c.depthTick;
+        const UINT64 window=c.depthWindow,source=c.depthSource,motion=c.motionSource,tick=c.depthTick;
         if(!source||!window||window!=reinterpret_cast<UINT64>(rt->get_hwnd())||GetTickCount64()-tick>250||
            seq!=InterlockedCompareExchange(&c.depthSeq,0,0)||!w||!h||w>=W||h>=H||W>16384||H>16384||
            std::abs(INT64(w)*H-INT64(h)*W)>W+H||
@@ -147,11 +163,64 @@ struct SceneDepth {
         auto desc=device->get_resource_desc(device->get_resource_from_view(target));
         if(desc.type!=reshade::api::resource_type::texture_2d||desc.texture.width!=W||desc.texture.height!=H||desc.texture.samples!=1)return;
         runtime=rt;
+        observed=seq;
+        if(!rt->get_effects_state()){c.depthStatus=c.motionStatus=7;return;}
+        // Lightwarden copies motion independently of ReShade's Generic Depth.
+        c.motionStatus=alignMotion(rt,cmd,motion,w,h,W,H);
         View alt{},depth=original(rt,W,H,alt);
         if(!depth.handle){c.depthStatus=6;return;}
         auto use=activeDepth(rt,depth);
         if(use!=Usage::Automatic){c.depthStatus=use==Usage::Manual?2:5;return;}
         c.depthStatus=align(rt,cmd,depth,alt,source,w,h,W,H);
+    }
+    LONG alignMotion(Runtime *rt,Command *cmd,UINT64 source,UINT w,UINT h,UINT W,UINT H){
+        // Avoid walking a large preset every frame when the effect is absent.
+        const auto now=GetTickCount64();
+        if(now<motionScan)return 5;
+        auto technique=rt->find_technique(motionFx,"Lightwarden_MotionBlur");
+        if(!technique.handle){motionScan=now+1000;return 5;}
+        if(!rt->get_technique_state(technique))return 5;
+        auto enabled=rt->find_uniform_variable(motionFx,"LW_Motion");
+        bool active=false;
+        if(enabled.handle)rt->get_uniform_value_bool(enabled,&active,1);
+        if(!active)return 6;
+        if(!source)return 3;
+        View alt{},original=binding(rt,rt->find_texture_variable(motionFx,"LWMB_MotionTex"),&alt);
+        if(!original.handle||alt!=original)return 3;
+        auto srv=reinterpret_cast<ID3D11ShaderResourceView*>(original.handle);
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd{};srv->GetDesc(&sd);
+        if(sd.Format!=DXGI_FORMAT_R16G16_FLOAT||sd.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D)return 3;
+        ComPtr<ID3D11Resource> resource;
+        ComPtr<ID3D11Texture2D> velocity;
+        srv->GetResource(&resource);
+        if(FAILED(resource.As(&velocity)))return 3;
+        D3D11_TEXTURE2D_DESC d{};velocity->GetDesc(&d);
+        // The add-on publishes a full-size, SRV-only copy. A writable game
+        // texture is acceptable only if it is the current velocity buffer.
+        if(d.Format!=DXGI_FORMAT_R16G16_FLOAT||d.Width!=W||d.Height!=H||d.SampleDesc.Count!=1||
+           d.MipLevels!=1||d.ArraySize!=1||d.Usage!=D3D11_USAGE_DEFAULT||
+           (d.BindFlags!=D3D11_BIND_SHADER_RESOURCE&&reinterpret_cast<UINT64>(velocity.Get())!=source))return 3;
+        auto ctx=reinterpret_cast<ID3D11DeviceContext*>(cmd->get_native());
+        if(!ctx||ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE)return 3;
+        ComPtr<ID3D11Device> dev,owner;
+        ctx->GetDevice(&dev);srv->GetDevice(&owner);
+        if(dev.Get()!=owner.Get())return 3;
+        if(!motionView||motionWidth!=w||motionHeight!=h){
+            motionView.Reset();motionCopy.Reset();
+            d.Width=w;d.Height=h;
+            d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            d.MiscFlags=d.CPUAccessFlags=0;
+            if(FAILED(dev->CreateTexture2D(&d,nullptr,&motionCopy))||
+               FAILED(dev->CreateShaderResourceView(motionCopy.Get(),nullptr,&motionView)))return 4;
+            motionWidth=w;motionHeight=h;
+        }
+        // Only the sampling rectangle changes. Motion is already in UV units.
+        D3D11_BOX region{0,0,0,w,h,1};
+        ctx->CopySubresourceRegion(motionCopy.Get(),0,0,0,0,velocity.Get(),0,&region);
+        motionBefore=original;pass=cmd;
+        const View corrected{reinterpret_cast<UINT64>(motionView.Get())};
+        rt->update_texture_bindings("LIGHTWARDEN_MOTION",corrected,corrected);
+        return 1;
     }
     LONG align(Runtime *rt,Command *cmd,View original,View alt,UINT64 source,UINT w,UINT h,UINT W,UINT H){
         if(alt!=original)return 3;
@@ -183,13 +252,15 @@ struct SceneDepth {
     void present(Runtime *rt,Channel &c){
         if(!c.depthWindow||c.depthWindow!=reinterpret_cast<UINT64>(rt->get_hwnd())||
            rt->get_device()->get_api()!=reshade::api::device_api::d3d11)return;
-        if(runtime==rt)finish(rt,pass);
+        if(runtime==rt)finish(rt,pass,&c);
         LONG next=InterlockedCompareExchange(&c.depthSeq,0,0);
-        if(next==consumed)c.depthStatus=0;
+        const bool expired=!next||GetTickCount64()-c.depthTick>250;
+        if(expired||(next&1)||next==consumed)
+            c.depthStatus=c.motionStatus=0;
+        else if(next!=observed)
+            c.depthStatus=c.motionStatus=rt->get_effects_state()?8:7;
+        observed=0;
         consumed=next;
-        if(!consumed||GetTickCount64()-c.depthTick>250){
-            c.depthStatus=0;
-            reset(rt);
-        }
+        if(expired)reset(rt);
     }
 } static sceneDepth;

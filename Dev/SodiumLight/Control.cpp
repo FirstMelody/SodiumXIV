@@ -40,8 +40,13 @@ struct Channel {
     UINT64 depthWindow,depthSource,depthTick;
     UINT w,h,W,H;
     LONG depthStatus;
+    DWORD motionVersion;
+    UINT64 motionSource;
+    LONG motionStatus;
 };
 static_assert(offsetof(Channel,depthVersion)==360&&offsetof(Channel,depthStatus)==408);
+static_assert(offsetof(Channel,motionVersion)==412&&offsetof(Channel,motionSource)==416&&
+              offsetof(Channel,motionStatus)==424&&sizeof(Channel)==432);
 static_assert(offsetof(Channel, values) == 64);
 static_assert(offsetof(Channel, mix)==320 && offsetof(Channel, heartbeat)==344);
 static_assert(offsetof(Channel, openOverlay)==356);
@@ -65,7 +70,7 @@ static void beginDepth(Runtime *rt,Command *cmd,View target,View){
 }
 static void finishDepth(Runtime *rt,Command *cmd,View,View){
     std::lock_guard lock(guard);
-    sceneDepth.finish(rt,cmd);
+    sceneDepth.finish(rt,cmd,channel);
 }
 
 // Only SodiumLight has an exclusive LW-only shader list. Do not toggle a
@@ -223,6 +228,9 @@ __declspec(dllexport) bool AddonInit(HMODULE self, HMODULE){
     channel->openOverlay=0;
     channel->depthVersion=privateHost?0:1;
     channel->depthSeq=channel->depthStatus=0;
+    channel->motionVersion=privateHost?0:1;
+    channel->motionSource=0;
+    channel->motionStatus=0;
     channel->reserved=0x31475846; // FXG1
     if(privateHost){
         InterlockedCompareExchange(&channel->master,2,0);

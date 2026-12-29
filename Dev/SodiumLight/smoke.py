@@ -30,7 +30,9 @@ technique DepthProbe { pass { VertexShader=VS; PixelShader=Probe; } }
 '''
     cases = [('direct', ''), ('immerse', ''), ('flair', ''), ('manual', ',RESHADE_DEPTH_INPUT_X_SCALE=1.03'), ('effect', ''),
              ('offset', ',RESHADE_DEPTH_INPUT_X_PIXEL_OFFSET=3'),
-             ('backup', '\n[DEPTH]\nDepthCopyBeforeClears=1'), ('backup-immerse', '\n[DEPTH]\nDepthCopyBeforeClears=1')]
+             ('backup', '\n[DEPTH]\nDepthCopyBeforeClears=1'), ('backup-immerse', '\n[DEPTH]\nDepthCopyBeforeClears=1'),
+             ('motion', '\n[ADDON]\nDisabledAddons=Generic Depth'), ('motion-depth', ''),
+             ('motion-manual', ',RESHADE_DEPTH_INPUT_X_SCALE=1.03')]
     if os.environ.get('LW_IMMERSE'):
         cases.append(('mxao', ''))
     for case, extra in [c for c in cases if not sys.argv[2:] or c[0] in sys.argv[2:]]:
@@ -58,6 +60,19 @@ technique DepthProbe { pass { VertexShader=PostProcessVS; PixelShader=Probe; } }
             if case in ('immerse', 'backup-immerse', 'flair'):
                 name = 'TexDepthBuffer' if case == 'flair' else 'DepthInputTex'
                 (shaders / 'DepthProbe.fx').write_text(custom % (name, name))
+            if case.startswith('motion'):
+                (shaders / 'DepthProbe.fx').unlink()
+                (stage / 'Test.ini').write_text('Techniques=Lightwarden_MotionBlur@Lightwarden_MotionBlur.fx\n')
+                (shaders / 'Lightwarden_MotionBlur.fx').write_text('''#include "ReShade.fxh"
+uniform bool LW_Motion < source = "lightwarden_motion"; > = false;
+texture LWMB_MotionTex : LIGHTWARDEN_MOTION;
+sampler Motion { Texture = LWMB_MotionTex; };
+float4 Probe(float4 p:SV_Position,float2 uv:TEXCOORD):SV_Target {
+    float m = LW_Motion ? tex2Dlod(Motion, float4(uv,0,0)).x : 0;
+    return float4(1-m,ReShade::GetLinearizedDepth(uv),0,1);
+}
+technique Lightwarden_MotionBlur { pass { VertexShader=PostProcessVS; PixelShader=Probe; } }
+''')
             if case == 'mxao':
                 pack = Path(os.environ['LW_IMMERSE'])
                 (shaders / 'DepthProbe.fx').unlink()

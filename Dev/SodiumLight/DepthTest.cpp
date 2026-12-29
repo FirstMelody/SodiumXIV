@@ -11,7 +11,7 @@
 using Microsoft::WRL::ComPtr;
 using namespace reshade;
 constexpr UINT W=2560,H=1440;
-static int target=-1,ghost=-1;
+static int target=-1,ghost=-1,ghostHalf=-1;
 static bool occlusion;
 static unsigned samples;
 static api::effect_runtime *runtime;
@@ -38,14 +38,89 @@ static void finish(api::effect_runtime *rt,api::command_list *cmd,api::resource_
         return v;
     };
     if(occlusion){target=darkest(1100,740,1460,990);ghost=darkest(658,443,873,592);}
-    else{target=red(1280,864);ghost=red(765,517);}
+    else{target=red(1280,864);ghost=red(765,517);ghostHalf=red(640,432);}
     ctx->Unmap(readback.Get(),0);
     ++samples;
 }
 #define CHECK(x) do{if(FAILED(x)){printf("Failure at %d\n",__LINE__);return 1;}}while(0)
+static api::resource_view replacement{};
+static void rebind(api::effect_runtime *rt,api::command_list*,api::resource_view,api::resource_view){
+    if(replacement.handle)rt->update_texture_bindings("LIGHTWARDEN_MOTION",replacement,replacement);
+}
+
+template<class Draw>
+static int testMotion(const char *scenario,ID3D11Device *dev,ID3D11DeviceContext *ctx,IDXGISwapChain *sc,DWORD *data,Draw draw){
+    auto q=reinterpret_cast<UINT64*>(data);
+    auto seq=reinterpret_cast<LONG*>(data+91);
+    // Lightwarden normally supplies its own separate SRV-only copy of the
+    // game's velocity. Exercise that path without shipping the game or LW.
+    if(data[103]!=1)return 30;
+    constexpr auto effect="Lightwarden_MotionBlur.fx";
+    auto tech=runtime->find_technique(effect,"Lightwarden_MotionBlur");
+    auto ready=runtime->find_uniform_variable(effect,"LW_Motion");
+    auto tex=runtime->find_texture_variable(effect,"LWMB_MotionTex");
+    if(!tech.handle||!ready.handle||!tex.handle)return 31;
+    ComPtr<ID3D11Texture2D> velocity,copy;
+    ComPtr<ID3D11ShaderResourceView> direct,mirror;
+    D3D11_TEXTURE2D_DESC d{W,H,1,1,DXGI_FORMAT_R16G16_FLOAT,{1,0},D3D11_USAGE_DEFAULT};
+    d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+    CHECK(dev->CreateTexture2D(&d,nullptr,&velocity));
+    CHECK(dev->CreateShaderResourceView(velocity.Get(),nullptr,&direct));
+    d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    CHECK(dev->CreateTexture2D(&d,nullptr,&copy));
+    CHECK(dev->CreateShaderResourceView(copy.Get(),nullptr,&mirror));
+    ComPtr<ID3D11RenderTargetView> output;
+    CHECK(dev->CreateRenderTargetView(velocity.Get(),nullptr,&output));
+    const float zero[4]{};
+    DWORD pixels[16*16];
+    std::fill_n(pixels,16*16,0x3c00u); // half2(1,0)
+    enum Mode { NoFrame, Direct, Copy, WrongSource, NoVelocity, NoBridge, Half, Stale, Unmatched, Off, Disabled, Rebound, Again };
+    const DWORD statuses[]={0,1,1,3,3,6,1,0,8,7,5,9,1};
+    const DWORD depth=!strcmp(scenario,"motion")?6:!strcmp(scenario,"motion-manual")?2:1;
+    for(int phase=NoFrame;phase<=Again;++phase){
+        const bool half=phase==Half;
+        UINT x=half?640:765,y=half?432:517;
+        D3D11_BOX rect{x-8,y-8,0,x+8,y+8,1};
+        ctx->ClearRenderTargetView(output.Get(),zero);
+        ctx->UpdateSubresource(velocity.Get(),0,&rect,pixels,16*4,0);
+        ctx->CopyResource(copy.Get(),velocity.Get());
+        api::resource_view original{reinterpret_cast<UINT64>(
+            phase==Direct||phase==WrongSource?direct.Get():mirror.Get())};
+        runtime->update_texture_bindings("LIGHTWARDEN_MOTION",original,original);
+        replacement={phase==Rebound?reinterpret_cast<UINT64>(direct.Get()):0};
+        runtime->set_effects_state(phase!=Off);
+        runtime->set_technique_state(tech,phase!=Disabled);
+        runtime->set_uniform_value_bool(ready,phase!=NoBridge);
+        for(int i=0;i<3;++i){
+            draw();
+            InterlockedExchange(seq,1);
+            q[48]=GetTickCount64()-(phase==Stale?500:0);
+            data[98]=half?1280:1530;data[99]=half?720:861;
+            data[100]=phase==Unmatched?1920:W;data[101]=phase==Unmatched?1080:H;
+            q[52]=phase==NoVelocity?0:phase==WrongSource?q[47]:reinterpret_cast<UINT64>(velocity.Get());
+            InterlockedExchange(seq,phase==NoFrame?0:2+phase*10+i*2);
+            target=ghost=ghostHalf=-1;
+            CHECK(sc->Present(0,0));
+            api::resource_view restored{},alt{};
+            runtime->get_texture_binding(tex,&restored,&alt);
+            auto expected=phase==Rebound?replacement:original;
+            if(restored!=expected||alt!=expected)return 32;
+        }
+        printf("phase=%d depth=%lu motion=%lu object=%d ghost=%d half=%d\n",phase,data[102],data[106],target,ghost,ghostHalf);
+        if(data[106]!=statuses[phase])return 40+phase;
+        if(statuses[phase]==1&&(data[102]!=depth||target<0||target>10||ghost<240||ghostHalf<240))return 60+phase;
+        if((phase==NoFrame||phase==WrongSource||phase==NoVelocity||phase==Stale||phase==Unmatched||phase==Rebound)&&
+           (target<240||ghost<0||ghost>10))return 80+phase;
+        if((phase==Off||phase==Unmatched)&&data[102]!=statuses[phase])return 33;
+    }
+    runtime->update_texture_bindings("LIGHTWARDEN_MOTION",{},{});
+    return 0;
+}
+
 int main(int argc,char **argv){
     if(argc!=2)return 1;
     const bool backup=!strncmp(argv[1],"backup",6);
+    const bool motion=!strncmp(argv[1],"motion",6);
     occlusion=!strcmp(argv[1],"mxao");
     const bool manual=!strcmp(argv[1],"manual")||!strcmp(argv[1],"effect")||!strcmp(argv[1],"offset");
     const DWORD bypass=manual?2:0;
@@ -63,6 +138,7 @@ int main(int argc,char **argv){
     ComPtr<IDXGISwapChain> sc;
     CHECK(D3D11CreateDeviceAndSwapChain(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&scd,&sc,&dev,nullptr,&ctx));
     if(!register_addon(GetModuleHandleW(nullptr)))return 2;
+    if(motion)register_event<addon_event::reshade_begin_effects>(rebind);
     register_event<addon_event::reshade_finish_effects>(finish);
     ComPtr<ID3D11Texture2D> back,z;
     ComPtr<ID3D11RenderTargetView> rtv;
@@ -98,21 +174,30 @@ int main(int argc,char **argv){
     };
     // iMMERSE takes several seconds to compile on the first run.
     const ULONGLONG started=GetTickCount64();
-    while((samples<20||ghost>dark)&&GetTickCount64()-started<25000){
+    while((samples<20||(!motion&&ghost>dark))&&GetTickCount64()-started<25000){
         draw();
         CHECK(sc->Present(0,0));
         Sleep(5);
     }
     printf("%s baseline samples=%u object=%d ghost=%d\n",argv[1],samples,target,ghost);
-    if(samples<10||target<clear||ghost<0||ghost>dark)return 3;
+    if(samples<10||(!motion&&(target<clear||ghost<0||ghost>dark)))return 3;
     wchar_t name[80];
     swprintf_s(name,L"Local\\SodiumXIV.Light.%lu",GetCurrentProcessId());
     HANDLE file=OpenFileMappingW(FILE_MAP_ALL_ACCESS,FALSE,name);
     if(!file)return 4;
-    auto data=static_cast<DWORD*>(MapViewOfFile(file,FILE_MAP_ALL_ACCESS,0,0,416));
+    auto data=static_cast<DWORD*>(MapViewOfFile(file,FILE_MAP_ALL_ACCESS,0,0,432));
     if(!data||data[90]!=1)return 5;
     auto q=reinterpret_cast<UINT64*>(data);
     auto seq=reinterpret_cast<LONG*>(data+91);
+    if(motion){
+        q[46]=reinterpret_cast<UINT64>(wnd);
+        q[47]=reinterpret_cast<UINT64>(z.Get());
+        const int result=testMotion(argv[1],dev.Get(),ctx.Get(),sc.Get(),data,draw);
+        UnmapViewOfFile(data);CloseHandle(file);
+        unregister_addon(GetModuleHandleW(nullptr));
+        readback.Reset();
+        return result;
+    }
     // Correct, skip a frame, wrong resource, resize, native size, unload,
     // expired, scaled again, disable the only depth effect, re-enable it.
     const DWORD expected[]={1,0,3,1,0,0,0,1,5,1};

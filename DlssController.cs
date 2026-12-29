@@ -556,9 +556,12 @@ internal sealed unsafe class DlssController : IDisposable
                     var rt=RenderTargetManager.Instance();
                     var dev=Device.Instance();
                     var z=rt==null?null:rt->DepthStencil;
-                    if(dev!=null&&dev->Width==ow&&dev->Height==oh&&z!=null&&z->ActualWidth==w&&z->ActualHeight==h)
-                        depth.Publish((nint)dev->hWnd,(nint)z->D3D11Texture2D,w,h,ow,oh);
-                    else depth.Clear();
+                    if(dev!=null&&dev->Width==ow&&dev->Height==oh&&z!=null&&z->ActualWidth==w&&z->ActualHeight==h){
+                        var v=rt->Velocity;
+                        var motion=v!=null&&v->ActualWidth==w&&v->ActualHeight==h&&v->TextureFormat==TextureFormat.R16G16_FLOAT
+                            ?(nint)v->D3D11Texture2D:0;
+                        depth.Publish((nint)dev->hWnd,(nint)z->D3D11Texture2D,w,h,ow,oh,motion);
+                    }else depth.Clear();
                 }else depth.Clear();
             }
             if(result!=0){

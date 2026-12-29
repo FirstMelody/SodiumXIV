@@ -37,10 +37,36 @@ internal static class LightwardenTests
                 if(view.ReadInt32(364)!=0)throw new Exception("bad aspect ratio");
                 depth.Publish(4,42,1280,720,2560,1440);
                 if(view.ReadInt32(364)!=4)throw new Exception("depth sequence reuse");
+                if(depth.MotionStatus!="控制组件不支持运动校正")throw new Exception("legacy controller motion");
             }
             if(view.ReadInt32(364)!=0)throw new Exception("stale depth on unload");
         }
-        Console.WriteLine("PASS ReShade depth handoff, resize, full scale, legacy controller and unload");
+        using(var map=MemoryMappedFile.CreateNew(null,432))
+        using(var view=map.CreateViewAccessor()){
+            view.Write(0,0x584C5753);
+            view.Write(360,1);
+            // A page-rounded mapping alone does not advertise motion support.
+            view.Write(416,99L);
+            using(var old=ReShadeDepth.Attach(map.CreateViewAccessor())!){
+                old.Publish(4,42,1530,861,2560,1440,43);
+            }
+            if(view.ReadInt64(416)!=99)throw new Exception("legacy tail overwritten");
+            view.Write(412,1);
+            using(var depth=ReShadeDepth.Attach(map.CreateViewAccessor())!){
+                depth.Publish(4,42,1530,861,2560,1440,43);
+                view.Write(408,6);view.Write(424,1);
+                if(view.ReadInt64(416)!=43||depth.Status!="ReShade 未提供场景深度"||depth.MotionStatus!="已对齐")
+                    throw new Exception("independent motion correction");
+                depth.Publish(4,42,1530,861,2560,1440);
+                if(view.ReadInt64(416)!=0)throw new Exception("stale motion on mismatch");
+                depth.Publish(4,42,1280,720,2560,1440,44);
+                view.Write(408,7);view.Write(424,7);
+                if(depth.Status!="ReShade 特效已关闭"||depth.MotionStatus!=depth.Status)throw new Exception("FX disabled");
+            }
+            if(view.ReadInt32(364)!=0||view.ReadInt32(408)!=0||view.ReadInt64(416)!=0||view.ReadInt32(424)!=0)
+                throw new Exception("stale motion on unload");
+        }
+        Console.WriteLine("PASS ReShade depth and motion handoff, resize, full scale, legacy controller and unload");
         var temp=Directory.CreateTempSubdirectory();
         try{
             string path=Path.Combine(temp.FullName,"LightLook.json");
