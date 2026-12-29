@@ -19,7 +19,7 @@ class Program
     static bool gameUiHidden,gposing;
     static int saves,dtrGets,dtrRemovals;
     static bool loggedIn,dtrShown,dtrUserHidden;
-    static string? dtrText;
+    static string? dtrText,dtrVisibilityInterface;
     static object? Handle(MethodInfo method,object?[] args){
         var name=method.Name;
         var result=method.ReturnType;
@@ -31,7 +31,9 @@ class Program
                 return Proxy(result);
             }
             case "get_Shown":return dtrShown;
-            case "get_UserHidden":return dtrUserHidden;
+            case "get_UserHidden":
+                dtrVisibilityInterface=method.DeclaringType?.Name;
+                return dtrUserHidden;
             case "set_Shown":dtrShown=(bool)args[0]!;return null;
             case "set_Text" when method.DeclaringType?.Name=="IDtrBarEntry":
                 dtrText=args[0]?.GetType().GetProperty("TextValue")?.GetValue(args[0])?.ToString()??args[0]?.ToString();
@@ -300,6 +302,7 @@ class Program
         long now=(long)row.GetType().GetProperty("Time")!.GetValue(row)!;
         int initial=dtrGets;
         dtrText=null;
+        dtrVisibilityInterface=null;
         dtrShown=dtrUserHidden=loggedIn=false;
         Set("hasAdapter",false);
         Set("InWorld",true);
@@ -317,6 +320,8 @@ class Program
         if(dtrGets!=initial)throw new Exception("DTR registered before login");
         loggedIn=true;
         Tick(0);
+        if(dtrVisibilityInterface!="IReadOnlyDtrBarEntry")
+            throw new Exception($"DTR UserHidden bound to {dtrVisibilityInterface}, incompatible with Dalamud 15.0.4.3");
         Check("原始 60 · 实际 60 · GPU --");
         Set("Flip",true);
         Set("showing",true);

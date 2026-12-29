@@ -54,7 +54,8 @@ public sealed partial class Plugin
                 return;
             }
             var entry=dtrEntry??=DtrBar.Get("SodiumXIV");
-            if(entry.UserHidden)return;
+            // 15.0.5 redeclares UserHidden on IDtrBarEntry. Use the getter shared with 15.0.4.
+            if(((IReadOnlyDtrBarEntry)entry).UserHidden)return;
             Sample sample;
             lock(timeline)sample=timeline[(cursor+timeline.Length-1)%timeline.Length];
             int? original=sample.Count>=2&&sample.Mean>0&&now-sample.Time is >=0 and <1600
