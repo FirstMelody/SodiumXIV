@@ -29,6 +29,7 @@ public sealed partial class Plugin
 
     private void RequestOutput(FrameGeneration gen,OutputSettings settings,
         (GraphicsPreset Desired,GraphicsPreset Previous)? change=null){
+        if(settings.Generation&&gen.LightFrames){WarnLightFrames(FrameGeneration.LightFrameMessage);return;}
         PresetStatus(pendingPreset!=null?"已取消上一次预设切换。":"");
         pendingPreset=change;
         outputDraft=null;
@@ -41,7 +42,8 @@ public sealed partial class Plugin
         pendingPreset=null;
         if(!success){
             if(change!=null){
-                string reason=gen.DlssError.Length!=0?gen.DlssError:gen.FallbackNote.Length!=0?gen.FallbackNote:gen.ComboStatus;
+                string reason=gen.LightFrames?FrameGeneration.LightFrameMessage:
+                    gen.DlssError.Length!=0?gen.DlssError:gen.FallbackNote.Length!=0?gen.FallbackNote:gen.ComboStatus;
                 PresetStatus("输出切换失败，已保留原设置。"+reason,true);
                 visible=true;page=PresetPage;
             }
@@ -82,6 +84,7 @@ public sealed partial class Plugin
         if((gen.DisplayWidth==0||gen.DisplayHeight==0)&&GraphicsPreset.Names.Contains(p.Name))
             return "正在读取游戏输出分辨率…";
         if(gen.Changing||gen.PendingSettings!=null)return "正在等待输出切换完成。";
+        if(!resolutionOnly&&gen.LightFrames&&p.Output.Generation)return FrameGeneration.LightFrameMessage;
         if(trial.Owned||!resolutionOnly&&gen.ExclusiveOutput&&p.Output.Flip)return "请先退出独占全屏。";
         if(applyQuality||QualityEdited||outputDraft!=null)return "请先应用或撤销超分、补帧页的改动";
         if(gen.Rtx&&dlss?.HooksOk!=true)return "当前客户端无法调整 DLSS 参数。";

@@ -1,4 +1,22 @@
 (none loaded)	未加载
+Path tracing	路径追踪
+Forgiven Curiosity	得到宽恕的好奇
+Under water	水下
+What the rays do	追踪效果
+To your taste	效果调整
+Bounced light's strength	间接光强度
+The sky's light	天空光强度
+The game's light in rooms	游戏室内光照
+Fine creases	细微褶皱
+Softest lamp shadows on people	角色灯光阴影最小柔和度
+The haze takes the light of its place	环境光染雾
+Thick mist lights itself	浓雾散射
+These back to where they were	恢复默认
+What it costs here	当前场景开销
+Measure path tracing here (3 to 5 minutes)	测量路径追踪开销（3–5 分钟）
+Copy path tracing's numbers	复制路径追踪数据
+Reduced flashes	减少闪光
+Your own	自定义
 ... its heave and crest foam on moved seas too	移动海面也使用相同起伏和浪尖泡沫
 ... on mirror-like surfaces too	同时应用于镜面材质
 ... only on snowy and sandy ground	仅限雪地和沙地
@@ -1364,3 +1382,165 @@ in the game's picture	游戏画面中
 none	无
 point	点光源
 shadow	阴影
+A comet and meteors (Moon Dust)	彗星与流星（月尘）
+A sky for Astromagnetic Storms	星极磁暴天空
+A sky for Umbral Static	灵电天空
+Adaptive foot planting	自适应脚掌着地
+Adaptive placement	自适应落脚点
+Adjust strides on slopes	坡道步幅调整
+An aurora (Gloom)	极光（妖雾）
+And the pass that lights people	预处理角色光照
+As an HDR picture	保存为 HDR 图片
+Blend time	混合时间
+Blend walk, run and stop	平滑行走、奔跑和停止
+Blizzards you can hardly see through (Blizzards)	强降雪（暴雪）
+Bounced light	间接光
+Brake with a shuffle	碎步刹停
+Braking lean	刹停倾斜
+Characters cast shadows from it	角色投影
+Colour and light	色彩与光照
+Counter-rotation	反向旋转
+Ctrl+Shift+F8 takes a picture	Ctrl+Shift+F8 拍照
+Denoise	降噪
+Depth and normals in the EXR too	EXR 包含深度与法线
+Dust storms come as a front (Dust Storms)	沙尘暴前锋（沙尘暴）
+Far sun shadow maps in turns	轮流更新远处太阳阴影图
+File	文件
+Firmer foot planting	加强脚掌固定
+Foam	泡沫
+Focus peaking	峰值对焦
+Foot hold	脚掌固定
+Foot roll	脚掌滚动
+Footstep sounds	脚步声
+Forgiven Curiosity, a companion that lights your way	得到宽恕的好奇 · 随行照明
+Frames begin evenly (test)	均匀帧间隔（测试）
+From	起始距离
+Full brightness up to (m)	全亮距离（米）
+Give up	取消
+Glow	辉光
+Haze	薄霭
+Head response	头部响应
+Heavier landings	加强落地感
+Hip lag	髋部滞后
+How deep they focus	焦散深度
+How loud	音量
+How many times as fast	速度倍率
+How much it wanders	游动范围
+How much of the sun it hides	太阳遮挡比例
+How strong	强度
+Idle shift	待机重心移动
+In combat	战斗中启用
+In cutscenes too	过场动画中显示
+In the air	空中效果
+In this place	当前区域
+Include my light edits	包含我的灯光调整
+Its body	外观
+Its body is seen	显示本体
+Its keys	快捷键
+Its lens closed: everything sharp	全景深
+Its light	光源
+Its light edits	预设灯光调整
+Its ring	光环
+Its robe	长袍
+Keep movement without walking Foot IK	关闭行走足部 IK 时保留动作
+Keep the Default look's light edits up to date	同步默认预设的灯光调整
+Landing dip	落地下沉
+Landing weight	落地力度
+Lean against storm winds	迎风倾斜
+Leave out bloom, diffusion and halation	排除泛光、柔光和光晕
+Leave out whose shadow can't be seen	跳过不可见阴影
+Lift knees on stairs	上楼抬膝
+Light shafts	光束
+Lightning inside the clouds (Thunder, Thunderstorms)	云内闪电（打雷、雷雨）
+Lightwarden in	分场景设置
+Lightwarden's water	Lightwarden 水面
+Make only the copies that something reads	跳过无用复制
+Match my last footstep	匹配上一步脚步声
+Meteors	流星
+Momentum half-life	惯性半衰期
+Move with a weapon drawn	拔武器时启用
+Movement	移动
+Movement details	移动细节
+Movement with Walking too off	关闭行走调整时保留动作
+No tiles on the water	消除水面平铺痕迹
+No wavy warp	关闭波纹扭曲
+Over your head	头顶高度
+Particles	粒子
+Path-traced render	路径追踪渲染
+People farther away in simpler models	简化远处角色模型
+People's joints in one place	集中存放角色关节
+People's joints keep their memory	复用角色关节内存
+Pictures	照片
+Pivot strength	转身强度
+Plan landings on stairs	预判楼梯落脚点
+Plant a foot on sharp turns	急转时固定支撑脚
+Prepare the next frame ahead	预备下一帧
+Push off into a run	起跑蹬地
+Push-off strength	蹬地强度
+Put it back	恢复
+Racing clouds	流云
+Rain and steps ripple it	雨滴与脚步涟漪
+Rays for what lies under it	追踪水下物体
+ReShade effects	ReShade 特效
+Reset movement	重置移动设置
+Rivers	河流
+Roll from heel to toe	脚跟到脚尖过渡
+Round you	角色周围
+Run the game's small compute passes side by side	并行执行小型计算任务
+Scenery casts shadows from it	场景投影
+See what changes	预览改动
+Set it right	修复
+Shift weight while standing	站立时转移重心
+Shoulder turn	肩部转动
+Shuffle footsteps	碎步声
+Shuffle size	碎步幅度
+Shuffle volume	碎步音量
+Skies	天空
+Skip resources with nothing to do	跳过闲置资源
+Sky colours	天空色彩
+Sky colours from the sun's height and the weather	按太阳高度和天气调整天空色彩
+Slope lean	坡道倾斜
+Slope stride strength	坡道步幅调整强度
+Smoke that falls from the sky, ribbons and motes (Umbral Wind)	烟带与飘尘（灵风）
+Smooth shuffle and quick restarts	平滑碎步和快速起步
+Snow steps	雪地脚步
+Soft edge	柔化边缘
+Stair movement	楼梯动作
+Stair placement	楼梯落脚点
+Stairs, slopes and landings	楼梯、坡道与落地
+Starting lean	起步倾斜
+Starts and stops	起步与停止
+Steady head and lead into turns	稳定头部并提前转向
+Step through snow	雪地行走
+Step while turning in place	原地转身时迈步
+Stop dip	停止时下沉
+Stop duration	停止时长
+Take picture	拍照
+The comet's height	彗星高度
+The comet's side	彗星方位
+The game doesn't prepare the sun's shadow maps	跳过游戏太阳阴影图
+The game's draw list sorted faster	加快绘制列表排序
+The game's helpers start sooner	提前唤醒工作线程
+The main drawing pass too	预处理主绘制通道
+The water flows round you	水流绕过角色
+They move the surface	波浪推动水面
+To your right	右侧偏移
+Try one now	立即预览
+Turn hips and shoulders with each stride	肩髋随步伐转动
+Turn lean	转弯倾斜
+Turn step size	转身步幅
+Turning	转身
+Wade through shallow water	浅水涉水
+Wading steps	涉水脚步
+Walking and balance	行走与平衡
+Weapon drawn	拔武器时
+Weapons and combat	武器与战斗
+Weather effects	天气特效
+Weight and momentum	重量与惯性
+Weight shift	重心移动
+Weighted stops	惯性刹停
+Where it keeps to	跟随位置
+While you ride a mount too	骑乘时显示
+Wind response	风力响应
+Wind, snow and water	风雪与涉水
+With its sound	播放音效

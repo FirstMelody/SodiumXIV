@@ -441,6 +441,10 @@ public sealed partial class Plugin
                 return;
             }
         }
+        if(gen.LightFrames&&draft.Generation){
+            ImGui.TextColored(Warn,FrameGeneration.LightFrameMessage);
+            return;
+        }
         if(draft.Flip&&trial.Owned){
             if(ImGui.Button("恢复无边框"))trial.Request();
             ImGui.SameLine();
@@ -465,7 +469,7 @@ public sealed partial class Plugin
             DrawOutputError(gen.DlssError);
             return;
         }
-        var status=outputDraft.HasValue?"待应用":gen.Changing?"正在应用":gen.ExclusiveOutput?(gen.Enabled?"独占全屏 · FSR FG":"独占全屏 · 原生输出"):gen.Paused?"后台暂停，切回自动恢复":
+        var status=outputDraft.HasValue?"待应用":gen.Changing?"正在应用":gen.LightFrames?"Lightwarden 补帧已开启":gen.ExclusiveOutput?(gen.Enabled?"独占全屏 · FSR FG":"独占全屏 · 原生输出"):gen.Paused?"后台暂停，切回自动恢复":
             gen.Rebuild is { Late:true, Deferred:not null }?"等待画面稳定后恢复":
             gen.WaitingForMemory?"显存充足后重试补帧":
             gen.SettingsMode(quality)!=gen.SelectedMode?"等待前台窗口":gen.WaitingForWorld?"进入游戏后补帧":

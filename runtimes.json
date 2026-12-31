@@ -75,72 +75,84 @@
     }
   },
   "hbyunjoe/FFXIV-Lightwarden": {
-    "tag": "v1.208.9",
-    "layout": "9f57cb5ca25eb9329f85ed272682cd22c1e9e264069f3b94f38d88493b65e197",
+    "tag": "v2.2.3",
+    "layout": "54196bc923711cc4a8de336315c11a0f37a98a143577cbbecb58a4524c4abdf5",
     "files": {
-      "Lightwarden-1.208.9.zip": {
-        "sha": "428207bd4ee91600c1fdb232f5c21bad396523d5632bee8baf8e85eb14578e55",
-        "size": 45838241
+      "Lightwarden-2.2.3.zip": {
+        "sha": "54056eaea85b43dae62f840ce1f8e9a104525eeff617d570295eebd286f6ed83",
+        "size": 56848699
       },
       "latest.zip": {
-        "sha": "59c21198f05cd5a75fa45ff6d3dbd973b87f9f22e48e70b0a76bb2ff3d73cfc3",
-        "size": 881602
+        "sha": "20f3404ae428d524e77c4a5c07038efedd574353fd13d25d382e33bb8db08066",
+        "size": 1343030
       },
       "Lightwarden.addon64": {
-        "sha": "ad1bfc554a4bacc41d90ef418a64fb67ac76cd4ec7017b834325fbdd7712b359",
-        "size": 12376576
+        "sha": "238763bcd8642a79fadf5bff6c5743b947a060f86d2515fab2c04eef4d4fa63b",
+        "size": 24437760
       },
       "Lightwarden_LUT.png": {
         "sha": "02bd3225565cb8ec9ad0af70b773e87155c0332bcb47e352bf92eedcdcc3c575",
         "size": 6080
       },
       "Lightwarden_LensDirt.png": {
-        "sha": "18e832051ef7b41c2b4e320ed1fcdad1fb4e088308e730ee4c4e09e97565677e",
-        "size": 3394242
+        "sha": "568d00d1c332345ae7f63e515617b71a17a511b3dfecca427f3bdf7268c3fb9f",
+        "size": 2229709
       },
       "Lightwarden_Bloom.fx": {
-        "sha": "e5e979e7e0d9f434320b7a88c9c1f8a8eb7c205cad59c67f45e360fdf9e14a7b",
-        "size": 34741
+        "sha": "2238f88a9e6cf5243309622c26fe82f8ae0eb5eda15e9a3677fef5dceae4f858",
+        "size": 36076
       },
       "Lightwarden_Diffusion.fx": {
-        "sha": "f4f8d252acb4bf8dd9a8f009fef307bebe0ab3fda371ec26035ee9f0e3af3f99",
-        "size": 19165
+        "sha": "16170cc1043eb5cb48235d69b0d86ce1201b0bcd4589f92e2e768c27f0144f6a",
+        "size": 19882
       },
       "Lightwarden_DoF.fx": {
-        "sha": "c51439855e249eb104425fa00420cee851e023dbde598febac2de66d7019b6ac",
-        "size": 69825
+        "sha": "fe3218885af556adf319e3aad5ca64f7942f8bd7a5faacbe80e823270e53e6e8",
+        "size": 75026
       },
       "Lightwarden_Finish.fx": {
-        "sha": "cdd07f6de8c12034dbf2d5aca4ed001d271b7074c6ef721f71f859f4ed7554f9",
-        "size": 8831
+        "sha": "5bd94cb19256da011f79b98f5ced97c82f3d2bea6bb237b069488e0dd4e87636",
+        "size": 13602
       },
       "Lightwarden_Grade.fx": {
-        "sha": "88098f30fe8341eca6c77539e90e3072829e13522c6efee9716a2b66757ba0c6",
-        "size": 39480
+        "sha": "1e41b328e3d7cb4322ab1be4f3993342c06d15dbeb737fd6124ac697233964bb",
+        "size": 41021
       },
       "Lightwarden_Halation.fx": {
-        "sha": "8caa794ba13821d947f8301819e5b24927544a6cd2c661a95fe9730a147eea60",
-        "size": 21138
+        "sha": "b5a8a2dcf5557e3bfb3a121576f6ae7a820d7c3f015cd5f194b567c9b28e1cf5",
+        "size": 21965
       },
       "Lightwarden_Lens.fx": {
-        "sha": "7bbe70d40dce0e87efd63fc56988fb8fc518e3839d2d8fbc4d3acbcec8b88d0d",
-        "size": 67580
+        "sha": "c89f8a9dd58dde8cd08f49dd4cf0d297ff71b0865ba13e12dedd81c40d9a9f99",
+        "size": 71447
       },
       "Lightwarden_LensFlare.fx": {
-        "sha": "a05dd905fcb54da30970a1d50e41c611cd8380b35be1a7f8b866efd027afa492",
-        "size": 5125
+        "sha": "f0e4fe205bf6670506b2720bedd75e295fff40809847c4f44aae327697b53802",
+        "size": 5459
       },
       "Lightwarden_Light.fx": {
-        "sha": "7ba889e92df726f0254b9fc88de7876f5b10f3c3612e697c30a9512302e7f8c8",
-        "size": 16537
+        "sha": "d95c3370d78c45730417a482e5d0c7e034b172dd5bc4bee5aa4fe806c0b06f70",
+        "size": 17336
       },
       "Lightwarden_MotionBlur.fx": {
-        "sha": "37238f91c3ce5285561bbfe3e33a5e8b5c35171d2aa7d01f23ec11365e874991",
-        "size": 22711
+        "sha": "88cf95418bbc932a63a0fe436137fff48fdb051112aaaee762877c3069352461",
+        "size": 25734
       },
       "Lightwarden_Tonemap.fx": {
-        "sha": "ecc34451c1f9805d981ff80d37e0970c0245feef93ef2ff02d8b24b729f36e4e",
-        "size": 33911
+        "sha": "82678bf008f10f581b8bd9d8e15cdee00a49c40d25dea1f1c8644f1aed554f0f",
+        "size": 34765
+      },
+      "Lightwarden-ready.bin": {
+        "sha": "0d644ae44626ee432d341fe8310539cc1b0ca5aa70ff30c7180f284758837205",
+        "size": 3219692
+      },
+      "Lightwarden-sounds.bin": {
+        "sha": "588933a55cd236b7b7dfa09bd91f7dbfb8ecd1ac448270d499de2e0c5fe28ff7",
+        "size": 3070300
+      },
+      "Lightwarden-picked-textures.txt": {
+        "sha": "f59980facb630021bc2eb382204fc37f51599cac6e6c0007bd75b4d2f5ad4caf",
+        "size": 15096
       }
     }
   }

@@ -139,7 +139,8 @@ public sealed partial class Plugin
             }
             var create=panelAssembly.GetType("Lightwarden.Plugin",true)!.GetMethod("CreatePanel",BindingFlags.Static|BindingFlags.Public)!;
             object?[] args=[pi,(Action)OpenLighting,null,null,(Func<(float,int)>)LightPerformanceSample,shared,null,
-                (Action<string>)ReportLightBudget,(Func<(int,int)>)(()=>fg is {} gen?(gen.Relief,gen.LightingMemory):default)];
+                (Action<string>)ReportLightBudget,(Func<(int,int)>)(()=>fg is {} gen?(gen.Relief,gen.LightingMemory):default),
+                (Action)(()=>WarnLightFrames("已关闭内置 Lightwarden 补帧，请在 SodiumXIV 中设置补帧。"))];
             fullPanel=(IDisposable)create.Invoke(null,args)!;
             var type=fullPanel.GetType();
             capturePanel=type.GetMethod("CaptureGraphicsPreset")!.CreateDelegate<Func<string>>(fullPanel);

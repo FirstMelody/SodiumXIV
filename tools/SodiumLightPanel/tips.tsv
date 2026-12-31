@@ -820,6 +820,19 @@ Spells, glows and sparks fade with Lightwarden's fog at their own distance inste
 Spreads the frames evenly over the lens and softens each frame's own blur, so big bokeh comes out smooth instead of dotted. Needs Lightwarden DoF 4.3 for the soft blur.\nCost: none. Off: as before, to compare.	将帧均匀分布在镜头上并柔化单帧模糊，使大散景平滑细腻而非呈点状。柔和模糊需要 Lightwarden DoF 4.3。\n开销：无。关闭：恢复旧方式以便对比。
 Spreads the steps toward the lamp evenly on screen, so a long shadow's far end isn't missed and its edges don't break into thin strokes.\nCost: Low to Medium where lamps light characters.	在屏幕上把朝向灯具的步进采样分布得更均匀，避免长阴影末端漏算，也不会让阴影边缘断成细条。\n开销：灯光照到角色的地方为低到中。
 Starting.	正在启动。
+Running.	运行中
+Waiting for the ReShade add-on.	等待渲染组件响应
+It can't run: the ReShade add-on isn't running.	渲染组件未加载
+It starts off this time: the last game with it on ended badly, before the rays had run for a minute, or lost the graphics card. Pick a quality to go on.	上次异常退出，已关闭路径追踪。选择画质档位可重新开启。
+Getting this place ready: its models are being read. The game's own shadows show until then.	正在读取场景模型，暂用游戏阴影
+Getting ready: its shaders are being made (the first time for up to a few minutes).	正在编译着色器，首次可能需要几分钟
+The picture as Lightwarden draws it without rays.	关闭路径追踪，保留其他光照效果。
+Rays at half size, sharp reflections alone, and only the eight people nearest to you in them: the others cast no shadow of the sun. Plants cast no shadows, and lit signs and windows give no light of their own.	半分辨率，只追踪清晰反射及最近 8 人，省略植被阴影和灯牌、窗户发光。
+Rays at three quarters, reflections on smooth surfaces, and the 12 people nearest to you in them: the others cast no shadow of the sun. What a mirror shows is lit more simply, and a mirrored sky is the game's own picture of it.	75% 分辨率，追踪光滑表面和最近 12 人，简化镜中光照并使用游戏天空。
+Everything, but for the search for far lamps in every mirror and the dullest reflections.	省略镜中远处灯光搜索和最模糊的反射。
+Everything, with nothing left out.	开启全部路径追踪细节。
+The full look, with nothing left out.	开启全部画面细节。
+The full look for this row, with nothing left out.	此项使用最高画质。
 Starts with the next game start (not with a RenoDX add-on loaded).	重启游戏后生效（加载 RenoDX 时无效）。
 Steadies depth edges below 100 %: where near and far meet, each pixel takes the depth whose colour it matches, so the depth of field's edge stops flickering.\nCost: small.	在渲染比例低于 100% 时稳定深度边缘：近远交界处每个像素采用颜色最匹配的深度，消除景深边缘闪烁。\n开销：小。
 Stopped after an error (see the Dalamud log): the game's own light angle until Lightwarden reloads.	发生错误后已停止（详见 Dalamud 日志）：在 Lightwarden 重新加载前将使用游戏自带的光照角度。

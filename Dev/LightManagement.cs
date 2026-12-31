@@ -246,7 +246,7 @@ internal sealed partial class LightwardenSetup
         equivalentHeader=hash;
         return true;
     }
-    string Integrity(Host mode,Dictionary<string,string> hashes){
+    string Integrity(Host mode,Dictionary<string,string> hashes,string[] required){
         if(BuiltIn){
             foreach(var name in new[]{Controller,"SodiumLightApi.dll","dxgi.dll"}){
                 if(name!=Controller&&mode!=Host.SodiumLight)continue;
@@ -258,7 +258,7 @@ internal sealed partial class LightwardenSetup
                 if(!inventory.Manages(name)||inventory.Expected(name)!=actual)return name;
             }
         }
-        foreach(var name in Resources){
+        foreach(var name in required){
             string path=Path.Combine(game,name);
             if(File.Exists(path)&&CachedHash(path)!=hashes[Path.GetFileName(name)])return name;
         }

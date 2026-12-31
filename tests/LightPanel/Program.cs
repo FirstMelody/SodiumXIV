@@ -115,8 +115,12 @@ using var stream=host.GetManifestResourceStream("SodiumLightPanel.dll")!;
 var assembly=AssemblyLoadContext.Default.LoadFromStream(stream);
 if(args.Length==3)HookCheck.Run(assembly,lib,args[2]);
 var panel=assembly.GetType("Lightwarden.Plugin",true)!;
+Check(assembly.GetName().Version==new Version(2,2,3,0),"embedded Lightwarden version");
+Check(panel.GetMethod("MadeFrame",BindingFlags.Instance|BindingFlags.NonPublic)==null&&
+      panel.GetMethod("DlssAskNow",BindingFlags.Static|BindingFlags.NonPublic)==null,
+      "embedded plugin must not publish frame generation requests or arm DLSS");
 var create=panel.GetMethod("CreatePanel")!.GetParameters();
-Check(create.Length==9&&create[7].ParameterType==typeof(Action<string>)&&create[8].ParameterType==typeof(Func<(int,int)>),"embedded performance reporting contract");
+Check(create.Length==10&&create[7].ParameterType==typeof(Action<string>)&&create[8].ParameterType==typeof(Func<(int,int)>)&&create[9].ParameterType==typeof(Action),"embedded performance and frame warning contract");
 var prewarm=panel.GetMethod("PrewarmPanel",BindingFlags.Public|BindingFlags.Static);
 Check(prewarm!=null&&prewarm.GetParameters().Length==2&&
       prewarm.GetParameters()[0].ParameterType.Name=="IDalamudPluginInterface"&&
@@ -130,13 +134,34 @@ Check(panel.GetMethod("CaptureGraphicsPreset",Type.EmptyTypes)?.ReturnType==type
 var zh=assembly.GetType("Lightwarden.Zh",true)!;
 const BindingFlags flags=BindingFlags.Static|BindingFlags.NonPublic;
 {
+    const BindingFlags instance=BindingFlags.Instance|BindingFlags.NonPublic;
+    // Exercise only the pure switch loader. Never run the game plugin constructor or open its shared memory.
+    var controller=System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(panel);
+    int notices=0;
+    panel.GetField("PanelFrameWarning",instance)!.SetValue(controller,(Action)(()=>notices++));
+    var take=panel.GetMethod("RtSaveTake",instance)!;
+    take.Invoke(controller,["""{"rtMaster":true,"rtMade":true,"rtRr":true,"rtSun":true}"""]);
+    bool On(string key)=>panel.GetField(key,instance)!.GetValue(controller) is true;
+    Check(On("rtMaster")&&On("rtSun")&&!On("rtMade")&&!On("rtRr")&&On("correctRtFile")&&notices==1,
+        "embedded ray tracing must drop LW FG and ray reconstruction");
+    string saved=(string)panel.GetMethod("RtSaveText",instance)!.Invoke(controller,null)!;
+    take.Invoke(controller,[saved]);
+    Check(notices==1&&!On("rtMade")&&!On("rtRr"),"clean RT settings must not give another warning");
+    for(int level=0;level<4;level++){
+        panel.GetMethod("RtLevelPick",instance)!.Invoke(controller,[level]);
+        Check(On("rtMaster")&&!On("rtMade")&&!On("rtRr")&&panel.GetProperty("SizeHeld",instance)!.GetValue(controller) is false,
+            "path tracing overrides SodiumXIV output");
+    }
+    Console.WriteLine("PASS Lightwarden 2.2.3 RT settings, warning, persistence and render size");
+}
+{
     var readClip=panel.GetMethod("ReadClipboardPreset",flags)!;
     var core=assembly.GetType("Lightwarden.PresetCore",true)!;
     var encode=core.GetMethod("ToText")!;
     var json=core.GetMethod("ToJson")!;
     const string sample="""
     {"lightwardenPreset":1,"settings":{},"performance":true,
-     "thisMachine":{"CharaBudget":4,"GameOwnKey":118,"RecordingPath":"test"},
+     "thisMachine":{"CharaBudget":4,"GameOwnKey":118,"RecordingPath":"test","DlssControls":true,"FsrOn":true,"GposeKeepSize":true},
      "sodiumPerformance":{"mode":3,"target":55},"reshade":{"machine":{"test":1},"techniques":{}}}
     """;
     var parsed=readClip.Invoke(null,[sample])!;
@@ -147,6 +172,7 @@ const BindingFlags flags=BindingFlags.Static|BindingFlags.NonPublic;
     using var document=JsonDocument.Parse(saved);
     var data=document.RootElement;
     Check(!saved.Contains("GameOwnKey")&&!saved.Contains("RecordingPath")&&!saved.Contains("machine")&&
+        !saved.Contains("DlssControls")&&!saved.Contains("FsrOn")&&!saved.Contains("GposeKeepSize")&&
         data.GetProperty("thisMachine").GetProperty("CharaBudget").GetInt32()==4&&
         data.GetProperty("sodiumPerformance").GetProperty("target").GetInt32()==55,"LW shared fields");
     foreach(var bad in new[]{"[SodiumNR]\nNRStyle=1","LWPRESET1:!!!",sample.Replace("55","999"),sample.Replace("\"mode\":3","\"mode\":4")}){
@@ -175,13 +201,24 @@ try{
     var dir=Path.Combine(root.FullName,"SodiumXIV","Lightwarden");
     var original=Path.Combine(root.FullName,"Lightwarden.json");
     if(args.Length>1)File.Copy(args[1],original);
-    else File.WriteAllText(original,"""{"Enabled":true,"PresetLoaded":"Default","PresetLoadedShipped":true,"FirstLook":0,"GameOwnKey":113}""");
+    else File.WriteAllText(original,"""{"Enabled":true,"PresetLoaded":"Default","PresetLoadedShipped":true,"FirstLook":0,"GameOwnKey":113,"DlssHook":true,"FsrOn":true,"HomeOn":true}""");
     var before=File.ReadAllBytes(original);
     var presets=root.CreateSubdirectory("Lightwarden/presets");
     File.WriteAllText(Path.Combine(presets.FullName,"test.lwpreset"),"original");
     var read=panel.GetMethod("ReadProfile",flags)!;
     var one=read.Invoke(null,[dir,root.FullName])!;
     var two=read.Invoke(null,[dir,root.FullName])!;
+    string[] owned=["DlssControls","DlssHook","DlssJitterMatch","DlssSizeLive","DlssOnLight","LightAfter","FsrOn","GposeKeepSize","HomeOn","HomeAuto"];
+    foreach(var field in owned)Check(one.GetType().GetField(field)!.GetValue(one) is false,"imported "+field);
+    File.WriteAllText(Path.Combine(dir,"settings.json"),JsonSerializer.Serialize(owned.ToDictionary(k=>k,_=>true)));
+    var legacy=read.Invoke(null,[dir,root.FullName])!;
+    foreach(var field in owned){
+        var value=legacy.GetType().GetField(field)!;
+        Check(value.GetValue(legacy) is false,"existing profile retains "+field);
+        value.SetValue(legacy,true);
+    }
+    panel.GetMethod("PresetAfter",flags)!.Invoke(null,[legacy]);
+    foreach(var field in owned)Check(legacy.GetType().GetField(field)!.GetValue(legacy) is false,"preset retains "+field);
     if(!before.SequenceEqual(File.ReadAllBytes(original))||File.ReadAllText(Path.Combine(dir,"presets","test.lwpreset"))!="original")
         throw new Exception("source profile changed");
     foreach(var field in new[]{"Enabled","PresetLoaded","PresetLoadedShipped","GameOwnKey","FirstLook"}){

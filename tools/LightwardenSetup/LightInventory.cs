@@ -22,10 +22,13 @@ internal sealed class LightInventory
     internal static readonly string[] Host={"SodiumLight.ini","SodiumLightPreset.ini","SodiumLight-Notices.txt","SodiumLightApi.dll","dxgi.dll"};
     // Program files of the dedicated host. Its settings are never replaced.
     internal static readonly string[] HostBinaries={"SodiumLightApi.dll","dxgi.dll"};
-    internal static readonly string[] Addon={"Lightwarden.dll","Lightwarden.deps.json","Lightwarden.json","LICENSE.txt","NOTICE.txt"};
+    internal static readonly string[] Addon={"Lightwarden.dll","Lightwarden.deps.json","Lightwarden.json","Lightwarden.files.json","LICENSE.txt","NOTICE.txt"};
     internal static readonly string[] Shaders={"Bloom","Diffusion","DoF","Finish","Grade","Halation","Lens","LensFlare","Light","MotionBlur","Tonemap"};
-    internal static readonly string[] Resources=new[]{"Lightwarden.addon64","reshade-shaders/Textures/Lightwarden_LUT.png","reshade-shaders/Textures/Lightwarden_LensDirt.png"}
+    internal static readonly string[] LegacyResources=new[]{"Lightwarden.addon64","reshade-shaders/Textures/Lightwarden_LUT.png","reshade-shaders/Textures/Lightwarden_LensDirt.png"}
         .Concat(Shaders.Select(x=>"reshade-shaders/Shaders/Lightwarden_"+x+".fx")).ToArray();
+    // The manual 2.x build reads these beside its add-on. SodiumXIV owns FSR.
+    internal static readonly string[] Resources=LegacyResources.Concat(new[]{
+        "Lightwarden-ready.bin","Lightwarden-sounds.bin","Lightwarden-picked-textures.txt"}).ToArray();
     internal const string Header="reshade-shaders/Shaders/ReShade.fxh";
     readonly Dictionary<string,(string path,string hash,string mode,string original)> entries=new();
     readonly Dictionary<string,string> paths=new();

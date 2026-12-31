@@ -45,16 +45,20 @@ internal sealed record RuntimeCatalog(NrInstaller.Pack Nr,RuntimeCatalog.LightRe
             int n=input.Read(buffer.AsSpan(carry));
             if(n==0)return null;
             var bytes=buffer.AsSpan(0,carry+n);
-            var start=bytes.IndexOf(marker);
-            if(start>=0){
-                var rest=bytes[(start+marker.Length)..];
-                int end=rest.IndexOf(": loaded ("u8);
+            var rest=bytes;
+            int start;
+            while((start=rest.IndexOf(marker))>=0){
+                rest=rest[(start+marker.Length)..];
+                // 2.x logs the package number separately from the release version.
+                int end=rest.IndexOfAny((byte)' ',(byte)':');
                 if(end is >0 and <=32){
+                    var suffix=rest[end..];
+                    if(!suffix.StartsWith(": loaded ("u8)&&!suffix.StartsWith(" (package %u): loaded%s."u8))continue;
                     var text=Encoding.ASCII.GetString(rest[..end]);
                     if(Numeric(text,out _))return text;
                 }
             }
-            carry=Math.Min(bytes.Length,80);
+            carry=Math.Min(bytes.Length,96);
             bytes[^carry..].CopyTo(buffer);
         }
     }

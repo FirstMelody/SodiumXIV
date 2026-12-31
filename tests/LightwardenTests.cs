@@ -20,6 +20,102 @@ internal static class LightwardenTests
         }
     }
 
+    static void FrameRequests(){
+        const long now=12000;
+        using var map=MemoryMappedFile.CreateNew(null,4096);
+        using var view=map.CreateViewAccessor();
+        void Publish(uint seq,uint flags,long at=now,uint magic=0x464D574C,uint version=1){
+            view.Write(0,magic);view.Write(4,version);view.Write(8,seq);
+            view.Write(12,flags);view.Write(16,at);
+        }
+        bool? Read()=>LightFrameProbe.Read(view.SafeMemoryMappedViewHandle,now);
+        Publish(2,0x1FFF);
+        if(Read()!=true)throw new Exception("ignored Lightwarden frame request");
+        Publish(4,0x1FFE);
+        if(Read()!=false)throw new Exception("mistook optional FG flags for On");
+        foreach(var seq in new uint[]{0,3}){
+            Publish(seq,1);
+            if(Read()!=null)throw new Exception("accepted incomplete LW update");
+        }
+        foreach(var at in new long[]{0,now-1501,now+1}){
+            Publish(2,1,at);
+            if(Read()!=null)throw new Exception("accepted stale LW request");
+        }
+        Publish(2,1,magic:0x5441574C);
+        if(Read()!=null)throw new Exception("accepted Atmos map for FG");
+        Publish(2,1,version:2);
+        if(Read()!=null)throw new Exception("accepted unknown LW protocol");
+        if(!OperatingSystem.IsWindows())return;
+        string name=@"Local\SodiumXIV.Test."+Guid.NewGuid().ToString("N");
+        using var reader=new LightFrameProbe();
+        if(reader.Poll(now-100,()=>true,name))throw new Exception("absent map");
+        using(var writer=MemoryMappedFile.CreateNew(name,4096))
+        using(var buffer=writer.CreateViewAccessor()){
+            buffer.Write(0,0x464D574Cu);buffer.Write(4,1u);
+            buffer.Write(8,2u);buffer.Write(12,1u);buffer.Write(16,now);
+            int checks=0;
+            bool Multiple(){Interlocked.Increment(ref checks);return false;}
+            if(reader.Poll(now,Multiple,name)||!SpinWait.SpinUntil(()=>Volatile.Read(ref checks)>0,1000)||
+               reader.Poll(now,Multiple,name))throw new Exception("attributed sibling LW request");
+            reader.Detach();
+            if(!SpinWait.SpinUntil(()=>reader.Poll(now,()=>true,name),1000))throw new Exception("read-only LW map");
+            buffer.Write(8,3u);
+            if(!reader.Poll(now+1,()=>true,name))throw new Exception("writer mid-update released block");
+            buffer.Write(12,2u);buffer.Write(8,4u);
+            if(reader.Poll(now+2,()=>true,name))throw new Exception("missed off request");
+            if(buffer.ReadUInt32(8)!=4||buffer.ReadUInt32(12)!=2)throw new Exception("modified LW map");
+        }
+        // The publisher disappeared and reloaded between two plugin scans.
+        using(var reloaded=MemoryMappedFile.CreateOrOpen(name,4096))
+        using(var buffer=reloaded.CreateViewAccessor()){
+            buffer.Write(0,0x464D574Cu);buffer.Write(4,1u);
+            buffer.Write(8,6u);buffer.Write(12,1u);buffer.Write(16,now+3);
+            if(!SpinWait.SpinUntil(()=>reader.Poll(now+3,()=>true,name),1000))
+                throw new Exception("LW reload left a stale FG view");
+            reader.Dispose();reader.Dispose();
+        }
+        using var again=MemoryMappedFile.CreateNew(name,4096);
+        Console.WriteLine("PASS Lightwarden FG protocol, freshness, multi-client exclusion, off and detach");
+    }
+
+    static void UpgradeFromV1(DirectoryInfo root,string fixtures,HttpClient http,string ini){
+        var archive=Path.Combine(fixtures,"Lightwarden-1.208.9.zip");
+        if(!File.Exists(archive))return;
+        var folder=root.CreateSubdirectory("v1");
+        string game=folder.CreateSubdirectory("game").FullName;
+        var setup=new LightwardenSetup(game,folder.CreateSubdirectory("pluginConfigs/SodiumXIV").FullName);
+        File.WriteAllText(Path.Combine(game,"ffxiv_dx11.exe"),"");
+        File.WriteAllText(Path.Combine(game,"ReShade.ini"),ini);
+        File.WriteAllText(Path.Combine(game,"d3d11.dll"),"external proxy");
+        using(var zip=ZipFile.OpenRead(archive))
+            foreach(var name in LightInventory.LegacyResources){
+                string target=Path.Combine(game,name);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                zip.Entries.Single(e=>e.FullName.EndsWith("/"+name,StringComparison.Ordinal)).ExtractToFile(target);
+            }
+        File.Copy(Path.Combine(fixtures,"ReShade.fxh"),Path.Combine(game,LightInventory.Header));
+        var newFiles=LightInventory.Resources.Except(LightInventory.LegacyResources).ToArray();
+        var before=setup.Inspect();
+        if(before is not {Files:14,RequiredFiles:14,Invalid:"",OlderRenderer:true,Upgrade:not null}||
+            newFiles.Length!=3||newFiles.Except(before.Upgrade.Additions).Any())
+            throw new Exception("incorrect 1.x to 2.x upgrade preview");
+        string backup="",action="";
+        setup.StageUpgrade(before,http,_=>{},(_,b,a)=>{backup=b;action=a;},default).GetAwaiter().GetResult();
+        if(newFiles.Any(n=>File.Exists(Path.Combine(game,n))))throw new Exception("early resource install");
+        LightUpgrade.Apply(game,backup,action);
+        setup.ForgetHashes();
+        var upgraded=setup.Inspect();
+        if(upgraded is not {Complete:true,Files:17,RequiredFiles:17,Upgrade:null}||upgraded.LocalVersion!=setup.Version||
+            Directory.EnumerateFiles(game,"amd_fidelityfx_*.dll",SearchOption.AllDirectories).Any())
+            throw new Exception("2.2.3 upgrade incomplete");
+        setup.Inventory().Remove(folder.CreateSubdirectory("remove").FullName);
+        setup.ForgetHashes();
+        if(newFiles.Any(n=>File.Exists(Path.Combine(game,n)))||
+            setup.Inspect() is not {LocalVersion:"1.208.9",Files:14,RequiredFiles:14,Invalid:""})
+            throw new Exception("1.x rollback lost original files");
+        Console.WriteLine($"PASS official 1.208.9 to {setup.Version} upgrade, 14 to 17 resources, no LW upscaler and rollback");
+    }
+
     static void Controls(){
         using(var map=MemoryMappedFile.CreateNew(null,416))
         using(var view=map.CreateViewAccessor()){
@@ -166,7 +262,7 @@ internal static class LightwardenTests
     }
 
     static void ControllerUpdate(){
-        var status=new LightwardenSetup.Status(14,true,true,"","",LightwardenSetup.Host.ReShade,new(),false){
+        var status=new LightwardenSetup.Status(LightInventory.Resources.Length,true,true,"","",LightwardenSetup.Host.ReShade,new(),false){
             OldController=true,OlderRenderer=true,Upgrade=new LightUpgrade(false)
         };
         if(!status.CanUpdateController||(status with {Newer=true}).CanUpdateController||
@@ -323,6 +419,7 @@ internal static class LightwardenTests
     }
 
     internal static void Run(){
+        FrameRequests();
         ControllerUpdate();
         UpgradeRollback();
         HostUpgrade();
@@ -341,7 +438,7 @@ internal static class LightwardenTests
             if(host.Route<-2)throw new Exception("LightwardenHost capture route");
         }
         Console.WriteLine("PASS LightProbe single-process, poll interval and LightwardenHost capture");
-        var ready=new LightwardenSetup.Status(14,true,true,"","",LightwardenSetup.Host.ReShade,new(),false);
+        var ready=new LightwardenSetup.Status(LightInventory.Resources.Length,true,true,"","",LightwardenSetup.Host.ReShade,new(),false);
         var waiting=ready with { Configured=false };
         if(!waiting.Guidance(true,true).Contains("完整退出游戏")||
             !(waiting with { MissingControls=true }).Guidance(true,true).Contains("先补齐")||
@@ -357,8 +454,11 @@ internal static class LightwardenTests
         if(!output.Contains("X=7,RESHADE_DEPTH_INPUT_IS_REVERSED=1")||!output.EndsWith("[Other]\r\nPerformanceMode=1\r\n")||
            !output.Contains(@"D:\MyShaders,.\reshade-shaders\Shaders")||!output.Contains("DisabledAddons=Other")||
            output!=ReShadeSettings.ReShade(output))throw new Exception("ReShade settings merge");
-        const string config="""{"$type":"Lightwarden.Configuration, Lightwarden","DlssControls":true,"PostBeforeUi":false,"HdrOwn":true,"Keep":42}""";
+        const string config="""{"$type":"Lightwarden.Configuration, Lightwarden","DlssControls":true,"DlssHook":true,"DlssSizeLive":true,"DlssOnLight":true,"GposeKeepSize":true,"FsrOn":true,"PostBeforeUi":false,"HdrOwn":true,"Keep":42}""";
         var profile=LightwardenConfig.Profile(config,out var warning);
+        using(var parsed=System.Text.Json.JsonDocument.Parse(profile))
+            foreach(var key in new[]{"DlssControls","DlssHook","DlssSizeLive","DlssOnLight","GposeKeepSize","FsrOn"})
+                if(parsed.RootElement.GetProperty(key).GetBoolean())throw new Exception("LW still controls "+key);
         if(!profile.Contains("\"Keep\": 42")||!profile.Contains("\"HdrOwn\": true")||warning.Length==0||profile!=LightwardenConfig.Profile(profile,out var clear)||clear!="")
             throw new Exception("Lightwarden profile");
         const string hdr="""{"$type":"Lightwarden.Configuration, Lightwarden","HdrOwn":true,"HdrDeepBackBuffer":true,"HdrOutput":true}""";
@@ -430,6 +530,10 @@ internal static class LightwardenTests
             handler.Requests=0;
             Install();
             if(handler.Requests!=0)throw new Exception("redownloaded complete LW");
+            if(setup.Inspect() is not {Files:17,RequiredFiles:17}||
+                !Directory.EnumerateFiles(plugins,"Lightwarden.files.json",SearchOption.AllDirectories).Any()||
+                Directory.EnumerateFiles(game,"amd_fidelityfx_*.dll",SearchOption.AllDirectories).Any())
+                throw new Exception("LW 2.x inventory or extra upscaler payload");
             if(!setup.Inspect().Complete||File.ReadAllText(ini)!=output||File.ReadAllText(settings)!=profile||
                Directory.GetFiles(setup.Backups,"*",SearchOption.AllDirectories).Length!=3)throw new Exception("repair");
             // Formatting differences in this shared file must not trigger a
@@ -475,6 +579,7 @@ internal static class LightwardenTests
                 if(fresh.Inspect().Block=="")throw new Exception("no host in regular build");
                 return;
             }
+            UpgradeFromV1(root,dir,http,output);
             var integrated=root.CreateSubdirectory("Integrated").FullName;
             var ownDir=Directory.CreateDirectory(Path.Combine(integrated,"pluginConfigs","SodiumXIV")).FullName;
             var ext=Directory.CreateDirectory(Path.Combine(integrated,"game")).FullName;
@@ -524,7 +629,7 @@ internal static class LightwardenTests
             File.WriteAllText(shared,crlf);
             var sharedHash=LightInventory.Hash(shared);
             var legacyRenderer=Path.Combine(oldGame,"Lightwarden.addon64");
-            var legacyFx=Path.Combine(oldGame,LightInventory.Resources.Last());
+            var legacyFx=Path.Combine(oldGame,LightInventory.LegacyResources.Last());
             var oldIni=Path.Combine(oldGame,"ReShade.ini");
             File.WriteAllText(Path.Combine(oldGame,"d3d11.dll"),"external proxy");
             var oldControl=Path.Combine(oldGame,LightInventory.Control);

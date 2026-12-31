@@ -77,10 +77,6 @@ public sealed partial class Plugin
         try{
             var now=Environment.TickCount64;
             if(lightSaveAt!=0&&now>=lightSaveAt)SaveLightLook();
-            if(Interlocked.Exchange(ref lightCheckPlugins,0)!=0){
-                ReadLightwardenPlugin();
-                lightPoll=0;
-            }
             if(lwStatus==null||!LightInstalled||lwLoaded||(!FullPanelAvailable&&!LightEnabled&&!lightLook.Managed)){
                 var blocked=LightBlocked;
                 if(blocked!=""&&blocked!=lightMessage)Write("Lightwarden · "+blocked);

@@ -199,6 +199,7 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
     }
 
     internal sealed record Status(int Files,bool Standard,bool Configured,string Block,string Warning,Host Mode,LightwardenHost Live,bool MissingControls){
+        internal int RequiredFiles {get;init;}=Resources.Length;
         internal string LocalVersion {get;init;}="";
         internal string RendererHash {get;init;}="";
         internal bool Newer {get;init;}
@@ -213,9 +214,9 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
         // Optional renderer upgrades are independent of the bundled controller.
         internal bool CanUpdateController=>OldController&&!Newer&&Block==""&&Mode!=Host.OfferSodiumLight&&Invalid!=Controller;
         internal bool InstalledThisSession {get;init;}
-        internal bool CanAddControls=>!Newer&&Upgrade==null&&Invalid==""&&MissingControls&&Files==Resources.Length&&Standard&&Mode!=Host.OfferSodiumLight;
-        internal bool Installed=>!Newer&&!IncompleteHost&&Invalid==""&&!MissingControls&&Files==Resources.Length&&Standard&&Mode!=Host.OfferSodiumLight;
-        internal bool NeedsHost=>!Newer&&Mode==Host.OfferSodiumLight&&Files==Resources.Length&&Invalid==""&&Block=="";
+        internal bool CanAddControls=>!Newer&&Upgrade==null&&Invalid==""&&MissingControls&&Files==RequiredFiles&&Standard&&Mode!=Host.OfferSodiumLight;
+        internal bool Installed=>!Newer&&!IncompleteHost&&Invalid==""&&!MissingControls&&Files==RequiredFiles&&Standard&&Mode!=Host.OfferSodiumLight;
+        internal bool NeedsHost=>!Newer&&Mode==Host.OfferSodiumLight&&Files==RequiredFiles&&Invalid==""&&Block=="";
         internal bool CanRepairAddons=>Installed&&AddonHint!=""&&Block=="";
         internal bool Complete=>Installed&&Configured&&Block==""&&Warning=="";
         internal string Guidance(bool pending,bool unloaded){
@@ -232,7 +233,7 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
             if(Mode==Host.SodiumLight&&Live.Route!=1)return "SodiumLight 未加载 · 请重启游戏";
             return "光照组件未加载 · 请运行 /sodium report";
         }
-        public override string ToString()=>$"{Live.Description} · {(Mode==Host.ReShade?"ReShade 配置":Mode==Host.SodiumLight?"SodiumLight 配置":"可安装 SodiumLight")} · 资源 {Files}/{Resources.Length} · ReShade.fxh {(Standard?"已安装":"缺失")} · 深度与路径 {(Configured?"已配置":"待配置")}";
+        public override string ToString()=>$"{Live.Description} · {(Mode==Host.ReShade?"ReShade 配置":Mode==Host.SodiumLight?"SodiumLight 配置":"可安装 SodiumLight")} · 资源 {Files}/{RequiredFiles} · ReShade.fxh {(Standard?"已安装":"缺失")} · 深度与路径 {(Configured?"已配置":"待配置")}";
     }
 
     private string? rendererId,rendererVersion;
@@ -250,7 +251,6 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
     }
 
     internal Status Inspect(LightwardenHost? snapshot=null){
-        int files=Resources.Count(name=>File.Exists(Path.Combine(game,name)));
         string block="",warning="";
         var live=snapshot??LightwardenHost.Capture();
         var mode=DetectHost(live,out var collision);
@@ -272,6 +272,9 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
         var renderer=Path.Combine(game,"Lightwarden.addon64");
         var hash=File.Exists(renderer)?CachedHash(renderer):"";
         var local=hash==""?null:LocalRenderer(renderer,hash);
+        var legacy=Previous.Values.FirstOrDefault(h=>h["Lightwarden.addon64"]==hash);
+        var required=legacy==null?Resources:LightInventory.LegacyResources;
+        int files=required.Count(name=>File.Exists(Path.Combine(game,name)));
         string? managed=null;
         if(Directory.Exists(Managed)){
             foreach(var dir in Directory.EnumerateDirectories(Managed)){
@@ -283,20 +286,20 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
         }
         if(RuntimeCatalog.Newer(local,Version)||RuntimeCatalog.Newer(managed,Version))
             return new(files,File.Exists(Standard),configured,collision,"",mode,live,false){
-                Newer=true,LocalVersion=RuntimeCatalog.Newer(local,Version)?local!:managed!
+                Newer=true,RequiredFiles=required.Length,LocalVersion=RuntimeCatalog.Newer(local,Version)?local!:managed!
             };
         if(RuntimeCatalog.Older(managed,Version))
             block=$"卫月端 Lightwarden {managed} · 请更新至 {Version} 或卸载独立插件";
         if(!BuiltIn&&File.Exists(Profile))LightwardenConfig.Profile(Read(Profile),out warning);
         var controller=Path.Combine(game,Controller);
         var controlHash=BuiltIn&&File.Exists(controller)?CachedHash(controller):"";
-        var hashes=Previous.Values.FirstOrDefault(files=>files["Lightwarden.addon64"]==hash)??(
+        var hashes=legacy??(
             hash==RuntimeCatalog.Bundled.Light.Hashes["Lightwarden.addon64"]?RuntimeCatalog.Bundled.Light.Hashes:Pinned);
-        string invalid=Integrity(mode,hashes);
+        string invalid=Integrity(mode,hashes,required);
         bool prior=RuntimeCatalog.Older(local,Version);
         bool olderHost=OlderHost(mode);
         return new(files,File.Exists(Standard),configured,block,warning,mode,live,BuiltIn&&!File.Exists(controller)){
-            LocalVersion=local??"",RendererHash=hashes["Lightwarden.addon64"],OlderRenderer=prior,
+            RequiredFiles=required.Length,LocalVersion=local??"",RendererHash=hashes["Lightwarden.addon64"],OlderRenderer=prior,
             Upgrade=block==""&&((prior||olderHost)&&invalid==""||Resources.Contains(invalid)||invalid=="ReShade.fxh")?PlanUpgrade(mode):null,
             HostUpgrade=olderHost&&!prior&&invalid=="",
             AddonHint=hint,
@@ -396,7 +399,7 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
                     throw new IOException("保留不同版本 · "+name);
             }
             if(names.Count!=0){
-                progress($"复用 {Resources.Length-names.Count}/14 · 正在补齐资源…");
+                progress($"复用 {Resources.Length-names.Count}/{Resources.Length} · 正在补齐资源…");
                 await Unpack(http,Render,"Lightwarden-"+Version+"/game folder/",names.ToArray(),render,ct);
             }
             if(!File.Exists(Standard)){
@@ -423,7 +426,9 @@ internal sealed partial class LightwardenSetup(string game,string configDirector
                 await Unpack(http,Plugin,"",PluginFiles,plugin,ct);
                 var manifest=Path.Combine(plugin,"Lightwarden.json");
                 var json=JsonNode.Parse(Read(manifest))!.AsObject();
-                if(json["AssemblyVersion"]?.GetValue<string>()!=Version)throw new InvalidDataException("卫月插件版本不符");
+                var files=JsonNode.Parse(Read(Path.Combine(plugin,"Lightwarden.files.json")))!;
+                if(json["AssemblyVersion"]?.GetValue<string>()!=Version||files["Label"]?.GetValue<string>()!=Version)
+                    throw new InvalidDataException("卫月插件版本不符");
                 json["InstalledFromUrl"]=Repo;
                 json["WorkingPluginId"]=Guid.NewGuid();
                 File.WriteAllText(manifest,json.ToJsonString(),Utf8);

@@ -7,7 +7,8 @@ internal static class LightwardenConfig
 {
     // Keep the upstream first-run preset for new installs. Never create a partial Dalamud config.
     internal static readonly Dictionary<string,bool> Options=new(){
-        ["DlssControls"]=false,["DlssJitterMatch"]=false,["FsrOn"]=false,
+        ["DlssControls"]=false,["DlssJitterMatch"]=false,["DlssHook"]=false,
+        ["DlssSizeLive"]=false,["DlssOnLight"]=false,["FsrOn"]=false,["GposeKeepSize"]=false,
         ["PostBeforeUi"]=true,["PostKeepAlpha"]=true
     };
 

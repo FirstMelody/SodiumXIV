@@ -479,6 +479,57 @@ class Program
         Marshal.WriteInt32(data,8,1);
         return 1;
     }
+    static void TestLightFrames(Assembly asm){
+        var type=asm.GetType("FramePerfect.FrameGeneration",true)!;
+        var config=asm.GetType("FramePerfect.Configuration",true)!;
+        var modes=asm.GetType("FramePerfect.OutputMode",true)!;
+        var settings=Activator.CreateInstance(config)!;
+        config.GetProperty("PreferGeneration")!.SetValue(settings,true);
+        config.GetProperty("UseAutomaticOutput")!.SetValue(settings,false);
+        using var gen=(IDisposable)Activator.CreateInstance(type,Instance|BindingFlags.Public,null,[root,(Action<string>)(_=>{})],null)!;
+        void Set(string name,object? value)=>type.GetField(name,Instance)!.SetValue(gen,value);
+        object? Call(string name,params object?[] args)=>type.GetMethod(name,Instance)!.Invoke(gen,args);
+        object? Get(string name)=>type.GetProperty(name,Instance)!.GetValue(gen);
+        Set("InWorld",true);
+        foreach(var mode in new[]{"Fsr","FsrFlip","IntelFlip","DlssFlip","CudaFlip"}){
+            var requested=Enum.Parse(modes,mode);
+            Set("Enabled",mode=="Fsr");Set("Combined",mode!="Fsr");
+            Set("DlssActive",mode is "DlssFlip" or "CudaFlip");Set("DlssXefg",mode=="CudaFlip");
+            Set("IntelActive",mode=="IntelFlip");
+            if(!Equals(Get("ActiveMode"),requested)||Call("SetLightFrames",true,settings) is not true||
+               Call("SetLightFrames",true,settings) is not false||Get("PlainFrames") is not true||Get("SelectedMode")!.ToString()!="Native")
+                throw new Exception("LW conflict or repeated warning "+mode);
+            Call("ApplyPending");
+            if(Get("ActiveMode")!.ToString()!="Native"||Get("Changing") is true)throw new Exception("LW did not stop "+mode);
+            Call("RequestMode",requested,false);
+            if(Get("SelectedMode")!.ToString()!="Native")throw new Exception("LW allowed re-entry "+mode);
+            Set("pendingMode",requested); // Simulate a late rebuild.
+            Call("ApplyPending");
+            if(Get("ActiveMode")!.ToString()!="Native"||Get("Changing") is true)throw new Exception("LW allowed recovery "+mode);
+            if(Call("SetLightFrames",false,settings) is not false||Get("PlainFrames") is true)
+                throw new Exception("LW off did not unblock "+mode);
+        }
+        Set("autoFlipDone",false);
+        if(Call("SetLightFrames",true,settings) is not true)throw new Exception("LW missed saved FG on startup");
+        Call("ApplyPending");
+        Call("AutoFlip",settings,false);
+        if(Get("Changing") is true||config.GetProperty("PreferGeneration")!.GetValue(settings) is not true)
+            throw new Exception("LW overwrote startup choice");
+        Call("SetLightFrames",false,settings);
+        Set("Flip",true);
+        if(Call("SetLightFrames",true,settings) is not false||Get("SelectedMode")!.ToString()!="Flip")
+            throw new Exception("LW stopped plain Flip");
+        Set("Flip",false);
+        Call("SetLightFrames",false,settings);
+        var draft=asm.GetType("FramePerfect.OutputSettings",true)!.GetMethod("Read",Static)!.Invoke(null,[settings,Enum.Parse(modes,"Fsr")]);
+        Call("StageOutput",draft,settings);
+        if(Call("SetLightFrames",true,settings) is not true)throw new Exception("LW missed pending FG");
+        Call("ApplyPending");
+        if(Call("FinishOutput",settings) is not false||Get("PendingSettings")!=null)throw new Exception("LW committed pending FG");
+        Call("SetLightFrames",false,settings);
+        Call("RequestMode",Enum.Parse(modes,"Fsr"),false);
+        if(Get("SelectedMode")!.ToString()!="Fsr")throw new Exception("LW release blocked manual restart");
+    }
     static void TestExternalNr(Assembly asm){
         var type=asm.GetType("FramePerfect.FrameGeneration",true)!;
         var config=asm.GetType("FramePerfect.Configuration",true)!;
@@ -623,6 +674,7 @@ class Program
             type.GetProperty("PluginInterface",BindingFlags.Static|BindingFlags.NonPublic)!.SetValue(null,args[0]);
             TestViewport(plugin,ctor.GetParameters()[0].ParameterType.Assembly);
             TestLatencyRoute(asm);
+            TestLightFrames(asm);
             TestExternalNr(asm);
             TestLibraryStatus(asm);
             TestStartup(plugin);
@@ -760,6 +812,7 @@ class Program
                 if(weak.IsAlive)throw new Exception($"Plugin retained at round {i}");
             }
             Console.WriteLine("PASS startup scale, delayed hook readiness, RTX 50 XeFG routing and manual opt-out");
+            Console.WriteLine("PASS LW FG conflict, all engines, one warning, queued changes, recovery, manual restart and plain Flip");
             Console.WriteLine("PASS personal NR/LW save, overwrite, delayed apply, undo and GPose window transitions");
             Console.WriteLine("PASS DTR native, Flip, FG, standalone, pause, expiry, GPU, command, visibility, relog and cleanup");
             if(viewportTested)Console.WriteLine("PASS DXGI viewport lookup, unknown host, duplicate install and foreign-module fallback");

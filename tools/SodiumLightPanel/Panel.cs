@@ -1,4 +1,4 @@
-// SodiumXIV integration for Lightwarden 1.208.9. AGPL-3.0-or-later.
+// SodiumXIV integration for Lightwarden 2.2.3. AGPL-3.0-or-later.
 using Dalamud.Plugin;
 using Newtonsoft.Json;
 
@@ -8,6 +8,8 @@ public sealed partial class Plugin
 {
     private static string PanelDirectory => Path.Combine(PluginInterface.GetPluginConfigDirectory(),"Lightwarden");
     private Action? PanelRequest;
+    private Action? PanelFrameWarning;
+    private bool correctRtFile;
     internal static bool ExternalReShade { get; private set; }
     internal static string HostIni => ExternalReShade ? "ReShade.ini" : "SodiumLight.ini";
     private volatile bool userOnly;
@@ -62,7 +64,7 @@ public sealed partial class Plugin
         });
     }
     public static IDisposable CreatePanel(IDalamudPluginInterface pi, Action request, out Action<bool> draw, out Func<bool> enabled,
-        Func<(float Ms,int Load)> sample, bool shared, out Action<bool> setUserOnly, Action<string> report, Func<(int Load,int Memory)> relief)
+        Func<(float Ms,int Load)> sample, bool shared, out Action<bool> setUserOnly, Action<string> report, Func<(int Load,int Memory)> relief, Action frameWarning)
     {
         ExternalReShade=shared;
         bool existing=File.Exists(Path.Combine(pi.GetPluginConfigDirectory(),"Lightwarden","settings.json"));
@@ -80,6 +82,7 @@ public sealed partial class Plugin
         plugin.previousCutscene=pi.UiBuilder.DisableCutsceneUiHide;
         plugin.previousHidden=pi.UiBuilder.DisableUserUiHide;
         plugin.PanelRequest=request;
+        plugin.PanelFrameWarning=frameWarning;
         plugin.readRelief=relief;
         plugin.InitPerformance(sample,report,existing);
         draw=plugin.RenderPanel;
@@ -90,6 +93,7 @@ public sealed partial class Plugin
     {
         if(PanelRequest==null)return;
         PanelRequest=null;
+        PanelFrameWarning=null;
         readPerformance=null;
         readRelief=null;
         reportPerformance=null;
@@ -110,7 +114,14 @@ public sealed partial class Plugin
     }
     private static Configuration? PanelRead()
     {
+        Directory.CreateDirectory(PanelDirectory);
         return ReadProfile(PanelDirectory,Directory.GetParent(PluginInterface.GetPluginConfigDirectory())!.FullName);
+    }
+    private static void HostOutput(Configuration settings)
+    {
+        settings.HomeOn=settings.HomeAuto=false;
+        settings.DlssControls=settings.DlssHook=settings.DlssJitterMatch=settings.DlssSizeLive=false;
+        settings.DlssOnLight=settings.LightAfter=settings.FsrOn=settings.GposeKeepSize=false;
     }
     private static Configuration? ReadProfile(string directory,string root)
     {
@@ -120,8 +131,9 @@ public sealed partial class Plugin
         if(!File.Exists(path))return null;
         var settings=JsonConvert.DeserializeObject<Configuration>(File.ReadAllText(path),new JsonSerializerSettings{TypeNameHandling=TypeNameHandling.None})
             ?? throw new InvalidDataException("光照配置为空");
+        HostOutput(settings);
         if(import){
-            settings.HdrOwn=settings.HdrOutput=settings.DlssControls=settings.FsrOn=false;
+            settings.HdrOwn=settings.HdrOutput=false;
             var presets=Path.Combine(Path.GetDirectoryName(path)!,"Lightwarden","presets");
             if(Directory.Exists(presets)){
                 var target=Directory.CreateDirectory(Path.Combine(directory,"presets"));
@@ -137,6 +149,7 @@ public sealed partial class Plugin
     private static void PanelSave(Configuration value)=>WriteProfile(PanelDirectory,value);
     private static void WriteProfile(string directory,Configuration value)
     {
+        HostOutput(value);
         var path=Path.Combine(Directory.CreateDirectory(directory).FullName,"settings.json");
         var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
@@ -166,6 +179,10 @@ internal static class Zh
     {
         if(string.IsNullOrEmpty(s))return s;
         if(words.TryGetValue(s.Trim(),out var zh))return zh;
+        if(s.StartsWith("Shadows, reflections, water and bounced light from rays through the whole zone",StringComparison.Ordinal))
+            return "追踪场景内的阴影、反射、水面和间接光，需支持 DX12 光追的显卡。";
+        if(s.StartsWith("For the most frames: Lightwarden's reflections",StringComparison.Ordinal))
+            return "使用游戏原有的反射、间接光、雾、云和泛光，保留柔和阴影、环境遮蔽、皮肤与调色。";
         if(s.StartsWith("The author's own look,",StringComparison.Ordinal))return "作者默认预设";
         if(s.StartsWith("Keeps Lightwarden's effects on while",StringComparison.Ordinal))return "加载画面淡入淡出时仍保留效果，避免短暂闪回原画。";
         if(s.StartsWith("Sets every row below at once.",StringComparison.Ordinal))return "同时调整下方所有画质选项。极高保留全部细节，降低档位可以提高帧率。各项档位不一致时显示自定义。";

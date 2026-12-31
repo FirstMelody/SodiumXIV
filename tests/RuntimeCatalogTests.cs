@@ -84,13 +84,26 @@ internal static class RuntimeCatalogTests
                 throw new Exception("newer renderer was hidden without a reason");
             await setup.Install(http,false,()=>false,_=>{},(_,_)=>throw new Exception("downgrade"),default);
             if(RuntimeCatalog.RendererVersion(addon)!="9.11.3")throw new Exception("renderer replaced");
+            // A package banner may follow a decoy and split mid-suffix at 64 KiB.
+            const string release="Lightwarden add-on 9.11.4 (package %u): loaded%s.";
+            File.WriteAllText(addon,("MZLightwarden add-on unknown: missing").PadRight(65503)+release);
+            var next=setup.Inspect();
+            if(!next.Newer||next.LocalVersion!="9.11.4"||next.Upgrade!=null||next.Installed)
+                throw new Exception("new package banner not protected");
+            File.WriteAllText(addon,"MZ".PadRight(256)+release.Replace("9.11.4",setup.Version));
+            if(RuntimeCatalog.RendererVersion(addon)!=setup.Version||setup.Inspect() is not {Invalid:"Lightwarden.addon64",Installed:false})
+                throw new Exception("package banner bypassed renderer validation");
+            foreach(var bogus in new[]{release.Replace("%u","???"),release.Replace("9.11.4","2.2.4-dev"),release[..^1]}){
+                File.WriteAllText(addon,"MZ".PadRight(256)+bogus);
+                if(RuntimeCatalog.RendererVersion(addon)!=null)throw new Exception("accepted malformed banner");
+            }
             File.WriteAllText(addon,"MZ"+new string(' ',256)+"Lightwarden add-on 1.208.5: loaded (test)");
             status=setup.Inspect();
             if(status.Newer||status.Invalid!="Lightwarden.addon64"||setup.Unusable(status,null)=="")
                 throw new Exception("unknown older renderer was hidden without a reason");
             File.Delete(addon);
             if(setup.Unusable(setup.Inspect(),null)!="")throw new Exception("notice without a renderer");
-            var resources=LightInventory.Resources.Select(name=>Path.GetFileName(name)!).Order().ToArray();
+            var resources=LightInventory.LegacyResources.Select(name=>Path.GetFileName(name)!).Order().ToArray();
             foreach(var (version,hashes) in LightwardenSetup.Previous){
                 if(!RuntimeCatalog.Older(version,setup.Version)||!hashes.Keys.Order().SequenceEqual(resources)||
                     hashes.Values.Any(hash=>hash.Length!=64||hash!=hash.ToUpperInvariant()))
@@ -101,7 +114,7 @@ internal static class RuntimeCatalogTests
                 var oldGame=Directory.CreateDirectory(Path.Combine(temp.FullName,"game-"+version)).FullName;
                 File.WriteAllText(Path.Combine(oldGame,"ffxiv_dx11.exe"),"");
                 using(var zip=System.IO.Compression.ZipFile.OpenRead(archive))
-                    foreach(var name in LightInventory.Resources){
+                    foreach(var name in LightInventory.LegacyResources){
                         var target=Path.Combine(oldGame,name);
                         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                         using var input=zip.Entries.Single(e=>e.FullName.EndsWith("/"+name,StringComparison.Ordinal)).Open();

@@ -1,9 +1,10 @@
 """Build the optional Chinese Lightwarden control assembly from the pinned AGPL sources."""
+from ownership import adapt
 import os, sys, subprocess as sp, pathlib, shutil, re, zipfile, json
 P=pathlib.Path
 here=P(__file__).resolve().parent
 dest=here.parents[1]/'Dev/obj/SodiumLight'
-rev='ae0c4a66aea945c00300131a4d764fc9555b883c'  # Lightwarden 1.208.9
+rev='45288e587fcb71f7a3a88414514e53d0059a04b1'  # Lightwarden 2.2.3
 repo=P(os.environ.get('LW_SOURCE',dest/'upstream'))
 def run(*args,**kw): return sp.run(args,check=True,**kw)
 if not (repo/'.git').is_dir():
@@ -91,12 +92,7 @@ wording={
         ('" (eyes drawn with it last frame)." : " (no eyes drawn with it last frame)."','"（已应用于眼睛）" : "（画面中无此类眼睛）"'),
         ('return $"{name}: x{v:0.00} now"','return $"{name}：当前 x{v:0.00}"'),
         ('var text = $"{name}: x{v:0.00} now"','var text = $"{name}：当前 x{v:0.00}"'),
-        ('HouseShadeAddon) return $"Needs the add-on that came with this plugin (installed: {AddonVer(p.AddonMinorNow)})."','HouseShadeAddon) return $"渲染组件 {AddonVer(p.AddonMinorNow)} 版本过旧 · 请在运行库页升级"'),
-        ('$"Needs the add-on that came with this plugin (installed: {AddonVer(p.AddonMinorNow)})." : p.shelter.WaterLine()','$"渲染组件 {AddonVer(p.AddonMinorNow)} 版本过旧 · 请在运行库页升级" : p.shelter.WaterLine()'),
         ('" An eye shader couldn\'t take it (see ReShade.log)."','" 部分眼部着色器不支持，详见 ReShade.log。"'),
-    ],
-    'Indoors.cs':[
-        ('$"Halls and covered rooms: needs the add-on that came with this plugin (installed: {AddonVer(AddonMinorNow)})."','$"大厅与室内：渲染组件 {AddonVer(AddonMinorNow)} 版本过旧 · 请在运行库页升级"'),
     ],
     'Shelter.cs':[
         ('"The roofs\' map: {0:N0} part(s) of the buildings round you{1}{2}{3}. {4:0.0} ms a walk on the game\'s thread, a little each frame."',
@@ -118,7 +114,7 @@ wording={
 }
 for p in src.glob('*.cs'):
     if p.name in integration:continue
-    s=p.read_text(encoding='utf-8-sig')
+    s=adapt(p.name,p.read_text(encoding='utf-8-sig'))
     if p.name in ('Plugin.cs','GposeAfPlugin.cs','CharaBudgetPlugin.cs','Indoors.cs'):
         # Some upstream scene features read the master setting directly.
         # Suppress only runtime reads. Keep the editor and saved flag untouched.
@@ -184,7 +180,8 @@ for p in src.glob('*.cs'):
         update='try { UpdateShadowMaps(); }'
         for part in (pose,reading,fit,update):
             if s.count(part)!=1: raise RuntimeError('Lightwarden shadow integration changed: '+part)
-        s=s.replace(pose+'\n        '+reading,reading+'\n        ask = ask with { Lamps = sodiumBudget.PoseLamps(ask.Lamps, config.ShadowMapGposeLamps, vram ? vr.BudgetMb : 0, vram ? vr.UsageMb : 0) };')
+        s=s.replace('        '+pose+'\n','')
+        s=s.replace(reading,reading+'\n        ask = ask with { Lamps = sodiumBudget.PoseLamps(ask.Lamps, config.ShadowMapGposeLamps, vram ? vr.BudgetMb : 0, vram ? vr.UsageMb : 0) };')
         if pose in s: raise RuntimeError('GPose shadow cap not installed')
         s=s.replace(fit,'ask, config.ShadowMapFit || sodiumBudget.InPose || sodiumBudget.MemoryLimited, vram ? vr.BudgetMb')
         shadow_call='shadowMaps.Set((!userOnly && config.Enabled) && config.ShadowMaps,'
@@ -270,11 +267,11 @@ for p in src.glob('*.cs'):
         s=re.sub(r'^.*(?:windows\.Draw;|OpenMainUi -= Open|OpenConfigUi -= Open|Commands\.RemoveHandler|private bool commandShortAdded;).*\n','',s,flags=re.M)
         # SodiumXIV owns the one persistent switch, before this panel is even created.
         start=s.index('            var changed = Ui.Checkbox("Enable Lightwarden", ref c.Enabled);')
-        end=s.index('changed |= Ui.Checkbox("Keep effects on through fades##hold"',start)
-        s=s[:start]+'            var changed = '+s[end+len('changed |= '):]
+        end=s.index('            var addon = p.bridge?.AddonStatus ?? 0;',start)
+        s=s[:start]+'            var changed = false;\n'+s[end:]
         # Disposal may happen in an earlier callback in the same framework tick.
-        assert s.count('        try { UpdateFrame(framework); }')==1
-        s=s.replace('        try { UpdateFrame(framework); }','        if (!loaded) return;\n        try { UpdateFrame(framework); }')
+        assert s.count('        Bodies.Frame();')==1
+        s=s.replace('        Bodies.Frame();','        if (!loaded) return;\n        Bodies.Frame();')
         # The private runtime gates FX directly without changing the saved techniques.
         s=s.replace('(GameOwnNow ? 8u : 0u)','0u')
         s=s.replace('if (savedConfig == null) config.FirstLook = 1;', 'if (savedConfig == null) { config.FirstLook = 1; config.ShowAllSettings = true; }')
@@ -392,8 +389,8 @@ for p in src.glob('*.cs'):
         s=s.replace('var name = h.Shown.ToLowerInvariant();','var name = (h.Shown + " " + h.Label + " " + Zh.Text(h.Top) + " " + Zh.Text(h.Sub)).ToLowerInvariant();')
     if p.name=='SimplePage.cs':
         for old, new in [
-            ('Ui.Tip(l == Quality.Ultra ? "The full look, with nothing left out." : "Puts every row below at " + Quality.LevelNames[l]\n                            + ". A row that has no such level takes the next one up.");',
-             'Ui.Tip(l == Quality.Ultra ? "完整画质，不省略任何细节。" : $"将下方所有选项设为“{Zh.Text(Quality.LevelNames[l])}”；若某项没有该档位，则自动选用高一档。");'),
+            ('"Puts every row below at " + Quality.LevelNames[l] + ". A row that has no such level takes the next one up."',
+             '$"下方各项设为“{Zh.Text(Quality.LevelNames[l])}”，没有该档时取高一档。"'),
             ('Ui.Tip(r.Tip + (shown == Quality.Custom\n                        ? "\\nCustom: its settings no longer match the level (changed by hand in the other tabs, or the level itself changed "\n                          + "in an update). Pick a level to apply it again."\n                        : shown == Quality.Ultra ? "" : "\\nNow: " + r.What[shown]));',
              'Ui.Tip(Zh.Text(r.Tip) + (shown == Quality.Custom\n                        ? "\\n自定义：当前参数已与该档位不一致（可能在其他标签页手动修改过，或更新调整了档位定义）。重新选择档位即可再次应用。"\n                        : shown == Quality.Ultra ? "" : "\\n当前：" + Zh.Text(r.What[shown])));'),
             ('Ui.Tip(tip + (have ? "" : "\\nNot available now: ReShade isn\'t answering, or this effect isn\'t loaded in ReShade."));',
@@ -419,4 +416,5 @@ with zipfile.ZipFile(dest/'SodiumLightPanel-source.zip','w',zipfile.ZIP_DEFLATED
     for p in src.iterdir():
         if p.is_file():z.write(p,p.name)
     z.write(here/'build.py','build.py')
+    z.write(here/'ownership.py','ownership.py')
     z.write(here/'NOTICE.txt','NOTICE.txt')

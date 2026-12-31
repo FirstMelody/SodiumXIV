@@ -263,7 +263,7 @@ internal sealed unsafe partial class FrameGeneration(string dir,Action<string> l
             if(!Enabled){Stop();return;}
             long now=Environment.TickCount64;
             if(trialEnd!=0&&now>=trialEnd){Enabled=false;Rate="";Note($"限时测试结束 · 额外提交 {total} 帧");Stop();return;}
-            if(!InWorld||resetInput||Paused||engine==0)return;
+            if(PlainFrames||resetInput||Paused||engine==0)return;
             var sc=(SwapChain*)swapChain;
             if(sc==null||sc->DXGISwapChain==null)return;
             inside=true;

@@ -137,7 +137,26 @@ internal sealed unsafe partial class FrameGeneration
 {
     internal volatile bool InWorld;
     internal bool WaitingForWorld=>!InWorld&&(Enabled||Combined);
-    internal bool PlainFrames=>Flip||!InWorld||OriginalOnly;
+    internal bool PlainFrames=>Flip||!InWorld||OriginalOnly||LightFrames;
+    internal const string LightFrameMessage="请先关闭 Lightwarden 补帧";
+    private volatile bool lightFrames;
+    internal bool LightFrames=>lightFrames;
+
+    // The standalone plugin owns its settings. Stop our live session through
+    // the normal output queue, without committing a change to the user's preset.
+    internal bool SetLightFrames(bool active,Configuration saved){
+        if(lightFrames==active)return false;
+        lightFrames=active;
+        if(!active)return false;
+        bool conflict=Generates(ActiveMode)||Generates(SelectedMode)||Generates(SettingsMode(saved))||
+            PendingSettings is {Generation:true}||RestartRequest!=null||generationResume!=null||
+            (!autoFlipDone&&saved.UseAutomaticOutput&&AllowsAutoFg(saved)&&!Rtx);
+        if(!conflict)return false;
+        // Preserve an explicit request for non-generating output already in flight.
+        if(pendingMode is not (OutputMode.Native or OutputMode.Flip))
+            RequestMode(Flip?OutputMode.Flip:OutputMode.Native);
+        return true;
+    }
     private bool stopSlow,resetInput=true;
     internal void UpdateGameplay(bool loggedIn,bool playerLoaded,bool stopIfSlow,bool gpose){
         // GPose may temporarily replace the local actor. Never open the
@@ -213,7 +232,7 @@ internal sealed unsafe partial class FrameGeneration
     internal bool? FinishOutput(Configuration saved){
         if(PendingSettings is not {} draft||Changing||deferredOutput!=null)return null;
         bool accepted=ActiveMode==draft.Mode && DlssError.Length==0 &&
-            !(draft.Generation&&budget.Blocked);
+            !(draft.Generation&&(budget.Blocked||LightFrames));
         if(accepted&&draft.Mode!=OutputMode.Native){
             if(Paused)return null;
             if(draft.Mode==OutputMode.Fsr ? Volatile.Read(ref total)==0 :
@@ -310,6 +329,7 @@ internal sealed unsafe partial class FrameGeneration
         RequestMode(wanted);
     }
     internal void RequestMode(OutputMode mode,bool test=false){
+        if(LightFrames&&Generates(mode)){mode=Flip?OutputMode.Flip:OutputMode.Native;test=false;}
         RestartRequest=null;
         tryingOnRestart=false;
         CancelMemoryResume();
@@ -361,6 +381,11 @@ internal sealed unsafe partial class FrameGeneration
         if((pendingMode==null&&retiringWorker==null)||!Monitor.TryEnter(gate))return;
         try{
             if(disposed||inside||Retiring()||pendingMode is not { } mode)return;
+            // A rebuild or recovery can repopulate the queue without RequestMode.
+            if(LightFrames&&Generates(mode)){
+                RequestMode(Flip?OutputMode.Flip:OutputMode.Native);
+                mode=LastRequest;
+            }
             if(Generates(mode)&&budget.Blocked){
                 pendingMode=null;
                 pendingTrial=false;

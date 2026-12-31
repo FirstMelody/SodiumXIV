@@ -218,6 +218,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private void UpdateTrial(Dalamud.Plugin.Services.IFramework _) {
         UpdatePoseWindow(ClientState.IsGPosing);
         trial.Tick();
+        CheckLightFrames();
         UpdateQuality();
         UpdateDtr(Environment.TickCount64);
         UpdateLightLook();
@@ -757,6 +758,7 @@ public sealed partial class Plugin : IDalamudPlugin
         reportCancel.Cancel();
         reportCancel.Dispose();
         cleanup.Run(DisposeLightLook);
+        cleanup.Release(lightFrames);
         cleanup.Run(DisposeQuality);
         Task<ViewportLookup?>? lookup;
         lock(viewportGate)lookup=viewportLookup;

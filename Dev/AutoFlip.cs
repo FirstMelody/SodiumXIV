@@ -148,6 +148,7 @@ internal sealed unsafe partial class FrameGeneration
     private bool CanAutoFlip(Configuration config)=>!autoFlipDone&&(config.PreferFlip||RestartRequest!=null)&&!Changing&&ActiveMode==OutputMode.Native;
     internal void AutoFlip(Configuration config,bool exclusive){
         if(ExclusiveOutput||isolatingDlss||Rebuild!=null)return;
+        if(LightFrames&&(config.PreferGeneration||RestartRequest!=null))return;
         if(RestartRequest is {} requested){
             if(!AdapterReady&&!xeUnavailable)return;
             if(!Rtx||Runtimes.Missing(requested)!=null||budget.Blocked||exclusive){

@@ -1,6 +1,6 @@
-Lightwarden 1.208.9 — Copyright (C) 2026 hbyunjoe
-https://github.com/hbyunjoe/FFXIV-Lightwarden/tree/ae0c4a66aea945c00300131a4d764fc9555b883c/plugin
+Lightwarden 2.2.3 — Copyright (C) 2026 hbyunjoe
+https://github.com/hbyunjoe/FFXIV-Lightwarden/tree/45288e587fcb71f7a3a88414514e53d0059a04b1/plugin
 AGPL-3.0-or-later. No warranty. See LICENSE in the corresponding source archive.
-Modified for SodiumXIV on 2026-12-17: embedded settings page, Chinese UI, separate settings and presets, master toggle, lifecycle.
+Modified for SodiumXIV on 2026-12-31: embedded settings page, Chinese UI, separate settings and presets, master toggle, lifecycle, host-owned upscaling and frame generation.
 Build the supplied source with dotnet build Lightwarden.csproj -p:DalamudLibPath=PATH_TO_DALAMUD.
 No Lightwarden renderer or effects are redistributed.

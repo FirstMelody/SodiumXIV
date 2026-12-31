@@ -33,7 +33,8 @@ NATIVE = "RankFTW/rhi-repo"
 EFFECTS = "Bloom Diffusion DoF Finish Grade Halation Lens LensFlare Light MotionBlur Tonemap".split()
 RESOURCES = ["Lightwarden.addon64", "reshade-shaders/Textures/Lightwarden_LUT.png",
              "reshade-shaders/Textures/Lightwarden_LensDirt.png"] + [
-    f"reshade-shaders/Shaders/Lightwarden_{name}.fx" for name in EFFECTS]
+    f"reshade-shaders/Shaders/Lightwarden_{name}.fx" for name in EFFECTS] + [
+    "Lightwarden-ready.bin", "Lightwarden-sounds.bin", "Lightwarden-picked-textures.txt"]
 
 
 def version(tag):
@@ -88,7 +89,8 @@ def light(current):
     files = {key: asset(release, key) for key in (name, "latest.zip")}
     files.update(unpack(download(LW, release, name), f"Lightwarden-{v}/game folder/", RESOURCES))
     with zipfile.ZipFile(io.BytesIO(download(LW, release, "latest.zip"))) as z:
-        if json.loads(z.read("Lightwarden.json"))["AssemblyVersion"] != v:
+        if (json.loads(z.read("Lightwarden.json"))["AssemblyVersion"] != v
+                or json.loads(z.read("Lightwarden.files.json"))["Label"] != v):
             raise ValueError("Lightwarden renderer and plugin versions differ")
     # Only drive renderers with a compatible shared-memory layout.
     source = download(LW, release, f"Lightwarden-{v}-plugin-source.zip")

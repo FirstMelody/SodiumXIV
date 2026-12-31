@@ -105,10 +105,14 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
             name = entry.filename.removeprefix(f'Lightwarden-{version}/game folder/')
             if name == entry.filename or entry.is_dir():
                 continue
-            if name == 'Lightwarden.addon64' or name.startswith('reshade-shaders/'):
+            if name in ('Lightwarden.addon64', 'Lightwarden-ready.bin', 'Lightwarden-sounds.bin',
+                        'Lightwarden-picked-textures.txt') or name.startswith('reshade-shaders/'):
+                data = package.read(entry)
+                if sha256(data).hexdigest() != light['files'][Path(name).name]['sha']:
+                    raise ValueError(f'Bad renderer file: {name}')
                 dest = stage / name
                 dest.parent.mkdir(exist_ok=True, parents=True)
-                dest.write_bytes(package.read(entry))
+                dest.write_bytes(data)
     shaders = stage / 'reshade-shaders' / 'Shaders'
     shutil.copyfile(header, shaders / 'ReShade.fxh')
     if sys.argv[1:] == ['cold']:

@@ -14,7 +14,9 @@ SodiumLight 是 SodiumXIV 内置的可选光照组件。它采用 ReShade 6.8.0 
 
 未安装的用户首次打开面板时可选择 Lightwarden，忽略后不再提示。默认不勾选。也可以在「运行库与状态」中补装。安装后显示独立的 Lightwarden 标签页。输入 /sodium lw 可直接打开对应页面。原版卫月插件运行时优先由原版接管。多开时暂停内置控制。
 
-Light 包配合 SodiumLight 专用宿主时，使用基于 Lightwarden 1.208.9 的中文面板。首次接入时将原版设置和 .lwpreset 文件复制到 SodiumXIV 配置目录下的 Lightwarden 子目录。原版设置不再随内置控制更新。导入时关闭原版 HDR 和超分接管，避免与 SodiumXIV 重复控制。后期独立保存到游戏目录的 SodiumLightPreset.ini。关闭总开关或对比游戏原画时暂停专用宿主的全部后期绘制，保留预设勾选和参数。游戏版本自检失败的功能会受限。部分动态提示保留英文。
+内置中文面板基于 Lightwarden 2.2.3。超分和补帧统一在 SodiumXIV 设置。若独立版 Lightwarden 开启补帧，SodiumXIV 会关闭自身补帧并提示。关掉独立版补帧后，可在 SodiumXIV 重新开启。
+
+首次接入时将原版设置和 .lwpreset 文件复制到 SodiumXIV 配置目录下的 Lightwarden 子目录，导入时关闭原版 HDR 接管。原版设置不再随内置控制更新。专用宿主的后期独立保存到游戏目录的 SodiumLightPreset.ini。关闭总开关或对比游戏原画时暂停专用宿主的全部后期绘制，保留预设勾选和参数。游戏版本自检失败的功能会受限。部分动态提示保留英文。
 
 外部 ReShade 完整附加组件版配合新版控制组件也可使用中文面板。已识别的旧版控制组件会在退出游戏后自动更新，下次启动生效。仅重载或更新插件不会替换游戏中已加载的控制组件。
 

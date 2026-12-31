@@ -19,10 +19,39 @@ public sealed partial class Plugin
     private string? lwAction;
     private LightwardenSetup.Status? lwUpgrade;
     private string? lwVersion;
+    private readonly LightFrameProbe lightFrames=new();
+    private bool lwCanGenerate;
+    private void CheckLightFrames(){
+        if(shuttingDown!=0)return;
+        try{
+            if(Interlocked.Exchange(ref lightCheckPlugins,0)!=0){
+                ReadLightwardenPlugin();
+                lightPoll=0;
+            }
+            if(fg==null)return;
+            bool active=false;
+            if(lwLoaded&&lwCanGenerate)
+                active=lightFrames.Poll(Environment.TickCount64,static ()=>LightProbe.IsSingleProcess("ffxiv_dx11.exe",Environment.ProcessId))&&
+                    NrModule("Lightwarden.addon64")!=0;
+            if(fg.SetLightFrames(active,quality))
+                WarnLightFrames("检测到 Lightwarden 补帧，已关闭 SodiumXIV 补帧。关闭前者后可重新开启。");
+        }catch(Exception ex){Write("Lightwarden 补帧检测 · "+ex.Message);}
+    }
+    private void WarnLightFrames(string message){
+        Write(message);
+        try{
+            Notifications.AddNotification(new Notification{
+                Title="SodiumXIV · 补帧",Content=message,Type=NotificationType.Warning,
+                InitialDuration=TimeSpan.FromSeconds(10)
+            });
+        }catch(Exception ex){Write("补帧通知失败 · "+ex.Message);}
+    }
     private void ReadLightwardenPlugin(){
-        var installed=pi.InstalledPlugins.FirstOrDefault(p=>p.InternalName=="Lightwarden");
+        var installed=pi.InstalledPlugins.Where(p=>p.InternalName=="Lightwarden").OrderByDescending(p=>p.IsLoaded).FirstOrDefault();
         lwVersion=installed?.Version?.ToString();
+        lwCanGenerate=installed?.Version?.Major>=2;
         lwLoaded=installed?.IsLoaded==true;
+        if(!lwLoaded||!lwCanGenerate)lightFrames.Detach();
     }
     private string lwLive="",lwConflict="";
     private bool KeepLight=>lwStatus?.Newer==true||lwVersion!=null&&RuntimeCatalog.Newer(lwVersion,lwSetup.Version);
